@@ -6,7 +6,8 @@ from collections.abc import Callable
 import torch
 from torch import Tensor, nn
 
-from cipher_lab.representations.tasks import public_features
+from cipher_lab.models.shared_m.router import Route
+from cipher_lab.representations.tasks import public_features, validate_public
 
 from ..present_neighborhood.config import PRESENT_CARD
 from ..present_neighborhood.layout import verified_card
@@ -15,6 +16,7 @@ from .interleave_config import (
     NIBBLE_BUFFERS,
     PRESENT_BUFFER,
     WORD_BUFFERS,
+    BranchMixRecipe,
     FeistelWordRecipe,
     FullStructureInterleaveRecipe,
     InterleaveRecipe,
@@ -84,8 +86,36 @@ class FeistelWordM(StructureCardM):
         return None
 
 
+class BranchMixM(FeistelWordM):
+    learned = False
+
+    def __init__(self, shared: nn.Module) -> None:
+        super().__init__(shared)
+        final = self.shared.router.gate[-1]
+        assert isinstance(final, nn.Linear)
+        nn.init.zeros_(final.weight)
+        nn.init.zeros_(final.bias)
+
+    def _route(self, public: Tensor) -> Route:
+        validate_public(public)
+        indices = torch.tensor([1, 2], dtype=torch.long, device=public.device)
+        if not self.learned:
+            return Route(indices, public.new_full((2,), .5))
+        scores = self.shared.router.gate(public)[1:3]
+        if not bool(torch.isfinite(scores).all()):
+            raise ValueError('ROUTE_SCORE')
+        return Route(indices, scores.softmax(dim=0))
+
+
+class LearnedBranchMixM(BranchMixM):
+    learned = True
+
+
 class InterleaveRuntime(Runtime):
     def _build(self) -> SinglePairM:
+        if isinstance(self.contract, BranchMixRecipe):
+            cls = LearnedBranchMixM if self.contract.arm == 'learned' else BranchMixM
+            return build(self.contract, cls)
         if isinstance(self.contract, FeistelWordRecipe):
             return build(self.contract, FeistelWordM)
         if isinstance(self.contract, StructureInterleaveRecipe):
@@ -94,6 +124,6 @@ class InterleaveRuntime(Runtime):
 
 
 def assemble_pools(recipe: InterleaveRecipe, check: Callable[[], None]) -> ReplayPools:
-    if isinstance(recipe, FullStructureInterleaveRecipe):
+    if isinstance(recipe, FullStructureInterleaveRecipe) and recipe.full_pool:
         return ReplayPools(recipe.archive_reader_recipe(), check)
     return SerialPools(recipe.subset_recipe(), check, defer_activate=True)

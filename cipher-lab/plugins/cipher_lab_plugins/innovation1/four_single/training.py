@@ -33,7 +33,12 @@ from .config import (
     official,
 )
 from .data import Pools, encode_panel
-from .interleave_config import FeistelWordRecipe, FeistelWordRetryRecipe, InterleaveRecipe
+from .interleave_config import (
+    BranchMixRecipe,
+    FeistelWordRecipe,
+    FeistelWordRetryRecipe,
+    InterleaveRecipe,
+)
 from .replay import ReplayPools, TestSourceError
 from .runtime import Runtime
 
@@ -85,7 +90,8 @@ def _fit(recipe: FourSingleRecipe, pools: Pools | ReplayPools, runtime: Runtime,
             observation['word_lookup'] = recipe.word_lookup(routes)
         return observation
     tracker = (EarlyStopping((SLOT,), recipe.early_stopping, epoch_ceiling=tr.epochs)
-               if isinstance(recipe, ReplayRecipe) else None)
+               if isinstance(recipe, ReplayRecipe) and not isinstance(recipe, BranchMixRecipe)
+               else None)
     cosine_epochs = recipe.cosine_epochs if isinstance(recipe, ReplayRecipe) else None
 
     def check_source() -> None:
@@ -255,6 +261,9 @@ def _fit(recipe: FourSingleRecipe, pools: Pools | ReplayPools, runtime: Runtime,
             summary['training_termination'] = dict(reason=reason, completed_epochs=epoch)
             break
 
+    if isinstance(recipe, BranchMixRecipe):
+        summary['training_termination'] = dict(reason='EPOCH_CEILING',
+                                               completed_epochs=completed_epochs)
     summary['location'] = dict(phase='persisted-best-reload')
     check_source()
     if tracker is not None:
@@ -373,7 +382,7 @@ def execute(recipe: FourSingleRecipe, store: RunStore, res: Resources, *,
         status = 'STOPPED'
         summary['reason'] = 'INTERRUPTED' if isinstance(error, KeyboardInterrupt) else error.reason
     except Exception:
-        if isinstance(recipe, FeistelWordRetryRecipe):
+        if isinstance(recipe, (FeistelWordRetryRecipe, BranchMixRecipe)):
             # Diagnostics must not prevent the owner from sealing the failed run.
             try:
                 traceback.print_exc()

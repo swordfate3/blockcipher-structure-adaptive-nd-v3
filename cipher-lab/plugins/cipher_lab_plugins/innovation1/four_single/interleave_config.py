@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import PurePath
-from typing import Any
+from typing import Any, ClassVar, Literal
 
 from cipher_lab.config import Policy
 from cipher_lab.execution import Clocks, Stopped
@@ -38,7 +38,13 @@ FULL_ROOT = r'G:\lxy\shared-m-cipher-nd-runs\20261127-four-task-card-10m-01'
 WORD_METHOD = 'innovation1-feistel-word-tables-10m-v1'
 WORD_ID = 'innovation1-feistel-word-tables-10m-20261128-01'
 WORD_ROOT = r'G:\lxy\shared-m-cipher-nd-runs\20261128-feistel-word-tables-10m-01'
-INTERLEAVE_METHODS = frozenset({METHOD, STRUCTURE_METHOD, FULL_METHOD, WORD_METHOD})
+BRANCH_MIX_METHOD = 'innovation1-branch-mix-1m-v1'
+BRANCH_MIX_NAMESPACE = 'innovation1-branch-mix-1m-v1-20261129'
+BRANCH_MIX_ROOT = r'G:\lxy\shared-m-cipher-nd-runs\20261129-branch-mix-1m'
+MixArm = Literal['fixed', 'learned']
+INTERLEAVE_METHODS = frozenset({
+    METHOD, STRUCTURE_METHOD, FULL_METHOD, WORD_METHOD, BRANCH_MIX_METHOD,
+})
 DEFAULT_WORD_BUFFER = 'shared.stems.word.indices'
 WORD_BUFFERS = {'SIMECK': 'simeck_word', 'SIMON': 'simon_word'}
 PRESENT_BUFFER = 'present_structure'
@@ -113,6 +119,7 @@ class FullStructureInterleaveRecipe(StructureInterleaveRecipe):
     method: str = FULL_METHOD
     namespace: str = 'innovation1-four-task-card-10m-v1-20261127'
     run_id: str = FULL_ID
+    full_pool: ClassVar[bool] = True
     training: Training = replace(FOUR_SINGLE.training, epochs=30)
     resources: Resources = replace(FOUR_SINGLE.resources, wall_seconds=16 * 3600)
 
@@ -121,11 +128,15 @@ class FullStructureInterleaveRecipe(StructureInterleaveRecipe):
         return FULL_ROOT
 
     def archive_reader_recipe(self) -> ReplayRecipe:
+        if not self.full_pool:
+            return super().archive_reader_recipe()
         return replace(ReplayRecipe(), namespace=NAMESPACE, archive=self.archive,
                        skinny_source=self.skinny_source, training=self.training)
 
     def to_dict(self) -> dict[str, Any]:
         value = super().to_dict()
+        if not self.full_pool:
+            return value
         data = value['data']
         del data['subset_namespace']
         data.update(protocol='reuse-original-90-10-full-v1', shuffle_namespace=NAMESPACE,
@@ -171,6 +182,31 @@ class FeistelWordRetryRecipe(FeistelWordRecipe):
         return WORD_ROOT.removesuffix('-01') + '-02'
 
 
+@dataclass(frozen=True)
+class BranchMixRecipe(FeistelWordRecipe):
+    method: str = BRANCH_MIX_METHOD
+    namespace: str = BRANCH_MIX_NAMESPACE
+    run_id: str = 'innovation1-branch-mix-1m-20261129-fixed'
+    arm: MixArm = 'fixed'
+    full_pool: ClassVar[bool] = False
+    training: Training = replace(InterleaveRecipe.training, epochs=10)
+    resources: Resources = InterleaveRecipe.resources
+    cosine_epochs: int = 10
+
+    @property
+    def output_root(self) -> str:
+        return f'{BRANCH_MIX_ROOT}-{self.arm}'
+
+    def to_dict(self) -> dict[str, Any]:
+        value = super().to_dict()
+        value['routing'] = dict(mode=f'{self.arm}-word-nibble', features=13,
+                                branches=['word', 'nibble'], initial_weights=[.5, .5])
+        value['selection']['early_stopping'] = False
+        return value
+
+
+BRANCH_MIX_RECIPES = dict(fixed=BranchMixRecipe(), learned=BranchMixRecipe(
+    arm='learned', run_id='innovation1-branch-mix-1m-20261129-learned'))
 INTERLEAVE = InterleaveRecipe()
 STRUCTURE_INTERLEAVE = StructureInterleaveRecipe()
 FULL_INTERLEAVE = FullStructureInterleaveRecipe()
@@ -179,8 +215,13 @@ WORD_RETRY = FeistelWordRetryRecipe()
 
 
 def official(recipe: InterleaveRecipe, run_id: str) -> InterleaveRecipe:
-    if type(recipe) is FeistelWordRetryRecipe:
-        expected: InterleaveRecipe = WORD_RETRY
+    if type(recipe) is BranchMixRecipe:
+        variant = BRANCH_MIX_RECIPES.get(recipe.arm)
+        if variant is None:
+            raise ValueError('CONFIG_EXACT')
+        expected: InterleaveRecipe = variant
+    elif type(recipe) is FeistelWordRetryRecipe:
+        expected = WORD_RETRY
     elif type(recipe) is FeistelWordRecipe:
         expected = WORD_INTERLEAVE
     elif type(recipe) is FullStructureInterleaveRecipe:
