@@ -1,0 +1,76 @@
+{
+  "cipher": "SIMON32/64",
+  "plaintext_bits": 32,
+  "target_column_msb0": 0,
+  "label": "absolute-cipher-bit",
+  "dense_layers": [
+    32,
+    128,
+    187,
+    1
+  ],
+  "optimizer": "Adam",
+  "lr": 0.001,
+  "betas": [
+    0.9,
+    0.999
+  ],
+  "eps": 1e-08,
+  "clip": 1.0,
+  "weight_decay": 0.0,
+  "dtype": "FP32",
+  "tf32": false,
+  "amp": false,
+  "gpu_device": "cuda:0",
+  "gpu_uuid": "GPU-f80e8056-5b1a-a0c7-9b34-fb86b20206d5",
+  "retry_count": 0,
+  "method": "direct-block-simon32-r56-mlp-10m-v1",
+  "rounds": [
+    5,
+    6
+  ],
+  "model_rounds_for_width": 4,
+  "slots": [
+    "r5",
+    "r6"
+  ],
+  "fits": 2,
+  "panels": 1,
+  "parameters": 28535,
+  "train_unique_rows": 10000000,
+  "train_presentations_per_fit": 10000000,
+  "updates_per_fit": 39063,
+  "dev_rows": 8192,
+  "test_rows": 32768,
+  "batch_size": 256,
+  "allow_partial_batch": true,
+  "dev_steps": [
+    256,
+    2048,
+    4608,
+    7680,
+    16384,
+    32768,
+    39063
+  ],
+  "selection": "single-bit-DEV-BCE/earliest-min",
+  "key_policy": "one-fixed-synthetic-key/shared-by-rounds/data-only",
+  "sampling": "unique-uint32/disjoint-splits/reused-across-rounds",
+  "order": "same-as-drawn-once-per-round",
+  "data_seed": 2026113056,
+  "init_seed": 71,
+  "test_admission": "after-both-strict-disk-restores",
+  "baseline": "per-round TRAIN frequency and majority/tie-zero",
+  "kat_real_blocks": 2,
+  "count_caps": {
+    "real_blocks": 20081922,
+    "null_words": 0,
+    "optimizer_updates": 78126,
+    "forward_rows": 20180224
+  },
+  "wall_seconds": 1800,
+  "cpu_seconds": 7200,
+  "rss_bytes": 8589934592,
+  "output_bytes": 268435456,
+  "checkpoint_bytes": 16777216
+}
