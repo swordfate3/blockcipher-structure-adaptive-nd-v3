@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from hashlib import sha256
-from typing import cast
+from typing import Any, cast
 
 import torch
 from torch import Tensor, nn
@@ -16,7 +16,7 @@ from .config import SLOT
 from .interleave_runtime import fixed_word_nibble_route
 from .models import SinglePairM, build
 from .runtime import Runtime
-from .speck_config import NIBBLE_BUFFER, WORD_BUFFER, expected_tables
+from .speck_config import NIBBLE_BUFFER, WORD_BUFFER, SpeckRecipe, expected_tables
 
 
 class SpeckM(SinglePairM):
@@ -52,6 +52,15 @@ class SpeckM(SinglePairM):
 class SpeckRuntime(Runtime):
     def _build(self) -> SinglePairM:
         return build(self.contract, SpeckM)
+
+    def _initialize(self, model: SinglePairM,
+                    check: Callable[[], None]) -> dict[str, Any] | None:
+        recipe = cast(SpeckRecipe, self.contract)
+        if recipe.initialization is None:
+            return None
+        from .speck_weights import load_initialization
+
+        return load_initialization(model, recipe.initialization, check)
 
     def read_tables(self) -> dict[str, dict[str, dict[str, str]]]:
         return cast(SpeckM, self.models[SLOT]).read_tables()

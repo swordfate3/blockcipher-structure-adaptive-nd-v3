@@ -133,6 +133,13 @@ def render(saved: dict[str, Any]) -> dict[str, bytes]:
                 '按最低 DEV BCE 选模（并列取早） → 磁盘严格重载 → 生成并评分独立 TEST。'
                 '字分支与小块分支各占 0.5。随机猜测参照为 50% ACC 和 ln(2) BCE。'
                 '本次结果仅对应一个候选、一次初始化。')
+        if 'initialization' in saved['recipe']:
+            flow = ('只读核验六轮最佳 M 并严格继承全部状态（跨轮、跨差分初始化） → '
+                    '新 Adam；只读复用八轮 TRAIN 900 万对和 DEV 100 万对，保持来源 shuffle → '
+                    '固定 10 轮，按最低 DEV BCE 选模（并列取早） → 严格重载目标磁盘最佳权重 → '
+                    '在新 namespace 生成并评分全新 TEST。旧 TEST 不读取。'
+                    '字分支与通用小块分支各占 0.5；新旧 TEST 非配对，单 seed 探索不证明迁移因果，'
+                    '不等同逐轮同差分的完整 AutoND 协议。')
         termination = f'终态原因：{summary.get("reason", "未保存")}。'
     if method == SERIAL_METHOD or independent:
         best = summary.get('persisted_reload', {})

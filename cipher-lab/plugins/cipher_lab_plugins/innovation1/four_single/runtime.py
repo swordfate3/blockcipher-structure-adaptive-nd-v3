@@ -24,6 +24,7 @@ class Runtime(TorchRuntime):
         check()
         model = self._build()
         self.tables = geometry(model)
+        self.initialization = self._initialize(model, check)
         self.models[SLOT] = model.to(self.device, dtype=torch.float32)
         self.public = {t: torch.tensor(public_features(t.cipher), device=self.device,
                                        dtype=torch.float32) for t in recipe.tasks}
@@ -33,6 +34,11 @@ class Runtime(TorchRuntime):
 
     def _build(self) -> SinglePairM:
         return build(self.contract)
+
+    def _initialize(self, model: SinglePairM,
+                    check: Callable[[], None]) -> dict[str, Any] | None:
+        """One construction-only seam; restore deliberately calls only _build/load_state."""
+        return None
 
     def metadata(self) -> dict[str, Any]:
         value = super().metadata()

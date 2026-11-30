@@ -4,6 +4,8 @@ from __future__ import annotations
 import math
 import traceback
 from collections.abc import Callable
+from copy import deepcopy
+from dataclasses import asdict
 from hashlib import sha256
 from typing import Any, cast
 
@@ -42,6 +44,8 @@ from .interleave_config import (
 from .replay import ReplayPools, TestSourceError
 from .runtime import Runtime
 from .speck_config import SpeckRecipe, expected_tables
+from .speck_replay import SpeckPools
+from .speck_weights import WeightSourceError
 
 
 def assemble(recipe: FourSingleRecipe, resources: Resources) -> tuple[Pools, Runtime]:
@@ -52,8 +56,10 @@ def assemble(recipe: FourSingleRecipe, resources: Resources) -> tuple[Pools, Run
 
         from .speck_runtime import SpeckRuntime
 
-        return (Pools(recipe, {'SPECK': speck64.encrypt_many}, token_bytes, resources),
-                SpeckRuntime(recipe, resources.check))
+        pools = (SpeckPools(recipe, speck64.encrypt_many, token_bytes, resources)
+                 if recipe.pool_source is not None else
+                 Pools(recipe, {'SPECK': speck64.encrypt_many}, token_bytes, resources))
+        return pools, SpeckRuntime(recipe, resources.check)
 
     from cipher_lab.ciphers import present, simeck, simon, skinny
 
@@ -90,6 +96,16 @@ def _fit(recipe: FourSingleRecipe, pools: Pools | ReplayPools, runtime: Runtime,
     test_results: dict[str, Any] = summary['test']
     interleave = isinstance(recipe, InterleaveRecipe)
     speck = type(recipe) is SpeckRecipe
+    warm = isinstance(recipe, SpeckRecipe) and recipe.initialization is not None
+    if warm:
+        lineage = deepcopy(runtime.initialization)
+        assert isinstance(recipe, SpeckRecipe) and recipe.initialization is not None
+        if (not lineage or lineage.get('status') != 'LOADED_STRICT'
+                or lineage.get('source') != asdict(recipe.initialization)
+                or lineage.get('before_optimizer') is not True
+                or lineage.get('optimizer_state_inherited') is not False):
+            raise WeightSourceError('INITIALIZATION_SOURCE_INVALID')
+        summary['initialization'] = lineage
 
     def route_observation() -> dict[str, Any]:
         routes = runtime.routes()
@@ -162,12 +178,15 @@ def _fit(recipe: FourSingleRecipe, pools: Pools | ReplayPools, runtime: Runtime,
 
     def identity(epoch: int, value: float) -> dict[str, Any]:
         assert recipe.run_id is not None
-        return dict(bound_identity(recipe, source, BACKEND, SLOT, epoch, value,
+        value_identity = dict(bound_identity(recipe, source, BACKEND, SLOT, epoch, value,
                                     slots=(SLOT,), fixed=recipe, schema=1,
                                     method=recipe.method, run_id=recipe.run_id),
                     family=('speck64-single-pair-M' if speck else 'four-task-single-pair-shared-M'),
                     pools=bindings,
                     geometry=summary['models'][SLOT]['geometry'])
+        if warm:
+            value_identity['initialization'] = summary['initialization']
+        return value_identity
 
     check_source()
     summary['models'] = runtime.metadata()
@@ -175,7 +194,7 @@ def _fit(recipe: FourSingleRecipe, pools: Pools | ReplayPools, runtime: Runtime,
     summary['location'] = (dict(phase='pool-setup', task='SPECK') if speck
                            else dict(phase='pool-source-verify', task='SKINNY'))
     snapshot()
-    if isinstance(pools, ReplayPools):
+    if isinstance(pools, (ReplayPools, SpeckPools)):
         def visit_pool(cipher: str) -> None:
             summary['location'] = dict(phase='pool-source-verify', task=cipher)
 
@@ -401,6 +420,8 @@ def execute(recipe: FourSingleRecipe, store: RunStore, res: Resources, *,
         return
     except TestSourceError:
         summary['reason'] = 'TEST_SOURCE_INVALID'
+    except WeightSourceError:
+        summary['reason'] = 'INITIALIZATION_SOURCE_INVALID'
     except PoolSourceError:
         summary['reason'] = 'POOL_SOURCE_INVALID'
     except (ResourceStop, Stopped, KeyboardInterrupt) as error:

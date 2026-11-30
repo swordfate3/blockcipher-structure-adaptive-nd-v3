@@ -169,8 +169,9 @@ def estimate(recipe: FourSingleRecipe) -> dict[str, int]:
     cycles = n['cycles']
     tr = recipe.training
     replay = isinstance(recipe, ReplayRecipe)
+    warm = speck and isinstance(recipe, SpeckRecipe) and recipe.pool_source is not None
     tasks = len(recipe.tasks)
-    fresh = 1 if speck else 0 if replay else tasks - 1
+    fresh = 0 if warm else 1 if speck else 0 if replay else tasks - 1
     pool = n['pool_groups']
     fresh_blocks, test_blocks = 2 * fresh * pool, 2 * tasks * tr.test_groups
     if replay:
@@ -184,7 +185,7 @@ def estimate(recipe: FourSingleRecipe) -> dict[str, int]:
     retained_panel_bound = panels + (2 * fresh + tasks) * PANEL_OVERHEAD
     output = retained_panel_bound + ledger + 2 * MAX_CHECKPOINT + RECORD_REPORT_RESERVE
     forward_rows = tasks * (n['train_groups'] + tr.epochs * tr.dev_groups + tr.test_groups)
-    return dict(fits=1, retries=0, cycles=cycles, optimizer_updates=updates,
+    result = dict(fits=1, retries=0, cycles=cycles, optimizer_updates=updates,
                 updates_each=cycles, train_rows=tasks * n['train_groups'],
                 fixed_train_rows_each=n['train_groups_per_epoch'],
                 fixed_dev_rows_each=tr.dev_groups,
@@ -194,6 +195,11 @@ def estimate(recipe: FourSingleRecipe) -> dict[str, int]:
                 forward_rows=forward_rows,
                 panel_bound_bytes=retained_panel_bound, batch_ledger_bound_bytes=ledger,
                 artifact_peak_bound_bytes=output)
+    if warm:
+        batches = tr.epochs * ((tr.batches_per_epoch * tasks + BATCH_LEDGER_ROWS - 1)
+                               // BATCH_LEDGER_ROWS)
+        result.update(batch_artifacts=batches, registered_artifacts=batches + tasks + 1)
+    return result
 
 
 def make_policy(recipe: FourSingleRecipe, clocks: Clocks, *,
