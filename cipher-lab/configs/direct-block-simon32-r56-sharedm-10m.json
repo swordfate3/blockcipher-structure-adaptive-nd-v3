@@ -86,7 +86,7 @@
   "train_presentations_per_fit": 10000000,
   "train_unique_rows": 10000000,
   "updates_per_fit": 39063,
-  "wall_seconds": 5400,
+  "wall_seconds": 18000,
   "weight_decay": 0.0,
   "word_bits": 16,
   "word_cross_slot": "same bit in the other word",

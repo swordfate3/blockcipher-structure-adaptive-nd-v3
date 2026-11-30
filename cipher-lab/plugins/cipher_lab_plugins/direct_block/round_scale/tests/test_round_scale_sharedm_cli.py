@@ -11,7 +11,8 @@ def test_sharedm_recipe_binding() -> None:
     recipe = sharedm_config.recipe()
     assert json.loads(file.read_bytes()) == recipe
     assert recipe['parameters'] == 872_578
-    assert recipe['wall_seconds'] == 5_400 and recipe['data_seed'] != config.DATA_SEED
+    assert recipe['wall_seconds'] == 18_000 and recipe['cpu_seconds'] == 21_600
+    assert recipe['data_seed'] != config.DATA_SEED
     assert recipe['count_caps'] == config.CAPS and recipe['rounds'] == [5, 6]
     assert recipe['route'] == {'nibble': .5, 'word': .5}
     assert 'dense_layers' not in recipe

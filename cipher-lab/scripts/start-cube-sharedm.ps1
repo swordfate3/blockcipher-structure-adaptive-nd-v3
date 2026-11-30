@@ -129,7 +129,7 @@ if ($roundScale) {
     $plugin = 'cipher_lab_plugins.direct_block.round_scale.cli'
 }
 if ($roundShared) {
-    $wallSeconds = 5400
+    $wallSeconds = 18000
     $plugin = 'cipher_lab_plugins.direct_block.round_scale.sharedm_cli'
 }
 if ($prefixBridge) { $wallSeconds = 14400 }
