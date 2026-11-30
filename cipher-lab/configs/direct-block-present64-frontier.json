@@ -1,0 +1,90 @@
+{
+  "method": "direct-block-present64-frontier-v1",
+  "cipher": "PRESENT-80",
+  "rounds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7
+  ],
+  "slots": [
+    "c1-r1",
+    "c1-r2",
+    "c2-r1",
+    "c2-r2",
+    "c3-r1",
+    "c3-r2",
+    "c4-r1",
+    "c4-r2",
+    "c5-r1",
+    "c5-r2",
+    "c6-r1",
+    "c6-r2",
+    "c7-r1",
+    "c7-r2"
+  ],
+  "fits": 14,
+  "repeats": 2,
+  "plaintext_bits": 64,
+  "output_bits": 64,
+  "label": "absolute-ciphertext-with-final-whitening/MSB0",
+  "input": "MSB0 plaintext plus two zero channels",
+  "route": {
+    "nibble": 0.5,
+    "word": 0.5
+  },
+  "head": "64-bit linear plus 64-bit residual",
+  "key_policy": "two independent synthetic keys fixed across rounds",
+  "panels": "disjoint plaintexts; shared TRAIN/DEV across rounds; separate TEST per round",
+  "train_rows": 16384,
+  "dev_rows": 4096,
+  "test_rows": 65536,
+  "epochs": 8,
+  "init_seeds": [
+    71,
+    73
+  ],
+  "order_seed": 20261130,
+  "batch_size": 128,
+  "order": "SeedSequence([order_seed, zero_based_repeat, zero_based_epoch])",
+  "optimizer": "Adam",
+  "lr": 0.001,
+  "betas": [
+    0.9,
+    0.999
+  ],
+  "eps": 1e-08,
+  "clip": 1.0,
+  "weight_decay": 0.0,
+  "dtype": "FP32",
+  "tf32": false,
+  "amp": false,
+  "selection": "all-bit DEV BCE; earliest minimum",
+  "test_admission": "after both strict disk restores for the current round",
+  "ci": {
+    "method": "Hoeffding-Bonferroni",
+    "alpha": 0.05,
+    "family": 14,
+    "unit": "plaintext"
+  },
+  "positive": "both round-one lower bounds > .51",
+  "near_random": "both intervals contained in [.49,.51]; finish fixed matrix",
+  "kat_real_blocks": 16,
+  "count_caps": {
+    "real_blocks": 1204240,
+    "null_words": 0,
+    "optimizer_updates": 14336,
+    "forward_rows": 3211264
+  },
+  "wall_seconds": 3600,
+  "cpu_seconds": 14400,
+  "rss_bytes": 8589934592,
+  "output_bytes": 536870912,
+  "checkpoint_bytes": 16777216,
+  "gpu_uuid": "GPU-f80e8056-5b1a-a0c7-9b34-fb86b20206d5",
+  "gpu_device": "cuda:0",
+  "retry_count": 0
+}
