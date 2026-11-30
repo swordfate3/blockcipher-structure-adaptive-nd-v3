@@ -3,8 +3,9 @@ from unittest.mock import Mock, call
 import numpy as np
 import pytest
 from cipher_lab_plugins.direct_block.bit_scale import data
-from cipher_lab_plugins.direct_block.bit_structure.data import Panel
+from cipher_lab_plugins.direct_block.bit_structure.data import Key, Panel, Words
 
+from cipher_lab.ciphers.simon32 import _batch_input
 from cipher_lab.execution import Stopped
 
 
@@ -28,6 +29,28 @@ def test_lazy_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(Stopped):
         panels.label(0, 'train')
     assert oracle.call_count == 2
+
+
+def test_default_chunks_respect_backend_limit() -> None:
+    train_rows = 65_537
+    meter = Mock()
+    chunk_sizes: list[int] = []
+
+    def oracle(points: Words, _key: Key, _rounds: int) -> Words:
+        _batch_input(points)
+        chunk_sizes.append(len(points))
+        return (points & np.uint32(1)) << np.uint32(31)
+
+    panels = data.make_panels(meter, Mock(side_effect=[1, 2]), oracle,
+                              sizes=(train_rows, 2, 1),
+                              sample=lambda n, _: np.arange(n, dtype=np.uint32))
+    meter.reset_mock()
+    labels = panels.label(0, 'train')
+    assert chunk_sizes == [65_536, 1]
+    expected = (np.arange(train_rows, dtype=np.uint32) % 2).astype(np.uint8)
+    np.testing.assert_array_equal(labels[:, 0], expected)
+    assert meter.mock_calls == [c for n in chunk_sizes for c in (
+        call.reserve('real_blocks', n), call.complete('real_blocks', n), call.check())]
 
 
 def test_global_duplicate() -> None:

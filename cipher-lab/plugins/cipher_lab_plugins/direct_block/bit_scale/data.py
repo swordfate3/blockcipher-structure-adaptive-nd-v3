@@ -18,7 +18,8 @@ from ..bit_structure.data import (
 )
 from . import config
 
-_CHUNK = 262144
+# Maximum accepted by simon32.encrypt_batch.
+_CHUNK = 65_536
 
 
 def sample_points(total: int, meter: Meter) -> Words:
