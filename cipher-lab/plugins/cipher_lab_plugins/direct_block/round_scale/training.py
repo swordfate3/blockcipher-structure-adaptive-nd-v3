@@ -35,11 +35,13 @@ class PanelAccess(Protocol):
 def run(meter: Meter, store: RunStore, summary: dict[str, object], *,
         gate: Callable[[Meter], None], make_panel: Callable[[Meter], PanelAccess],
         make: Callable[[str, dict[str, object], int], Engine],
-        peaks: Callable[[], dict[str, int]] | None = None) -> None:
+        peaks: Callable[[], dict[str, int]] | None = None,
+        method: str = config.METHOD, parameters: int = config.PARAMS,
+        checkpoint_bytes: int = config.CHECKPOINT_BYTES) -> None:
     started = perf_counter()
     arms: dict[str, dict[str, object]] = {}
     hashes: dict[str, dict[str, str]] = {}
-    summary.update(method=config.METHOD, rounds=list(config.ROUNDS), phase='KAT', arms=arms,
+    summary.update(method=method, rounds=list(config.ROUNDS), phase='KAT', arms=arms,
                    split_hashes=hashes)
     assert_source(store)
     meter.check()
@@ -51,7 +53,7 @@ def run(meter: Meter, store: RunStore, summary: dict[str, object], *,
     panel = make_panel(meter)
     pending: dict[str, tuple[Engine, Best]] = {}
     probabilities: dict[str, float] = {}
-    settings = FitSettings(1, config.BATCH, config.CHECKPOINT_BYTES, allow_partial_batch=True,
+    settings = FitSettings(1, config.BATCH, checkpoint_bytes, allow_partial_batch=True,
                            dev_steps=config.DEV_STEPS)
     initial = None
 
@@ -85,7 +87,7 @@ def run(meter: Meter, store: RunStore, summary: dict[str, object], *,
         meter.check()
         engine = make(slot, arm, config.INIT_SEED)
         digest = arm.get('initial_sha256')
-        if (arm.get('parameters') != config.PARAMS or not isinstance(digest, str)
+        if (arm.get('parameters') != parameters or not isinstance(digest, str)
                 or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest)
                 or (initial is not None and initial != digest)
                 or any(engine is other for other, _ in pending.values())):
@@ -104,7 +106,7 @@ def run(meter: Meter, store: RunStore, summary: dict[str, object], *,
     _assert_counts(meter, dict(config.counts(test=False)))
     for slot, (engine, best) in pending.items():
         summary['active_slot'] = slot
-        reload_best(engine, best, arms[slot], summary, config.CHECKPOINT_BYTES, meter, store,
+        reload_best(engine, best, arms[slot], summary, checkpoint_bytes, meter, store,
                     phase=phase)
     phase('TEST')
     tests: dict[str, object] = {}

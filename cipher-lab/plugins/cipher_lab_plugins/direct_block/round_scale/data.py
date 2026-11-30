@@ -1,6 +1,7 @@
 """One immutable plaintext panel with on-demand round-specific labels."""
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 
 import numpy as np
 
@@ -18,9 +19,9 @@ class RoundPanel:
     label: Callable[[int, str], Bytes]
 
 
-def sample_points(n: int, meter: Meter) -> Words:
+def sample_points(n: int, meter: Meter, *, seed: int = config.DATA_SEED) -> Words:
     meter.check()
-    points = np.random.default_rng(config.DATA_SEED).choice(
+    points = np.random.default_rng(seed).choice(
         2**32, size=n, replace=False, shuffle=True).astype(np.uint32)
     meter.check()
     return points
@@ -87,9 +88,10 @@ def make_panel(meter: Meter, draw: Callable[[int], int], encrypt: BatchOracle, *
     return RoundPanel(points, label)
 
 
-def production_panel(meter: Meter) -> RoundPanel:
+def production_panel(meter: Meter, *, seed: int = config.DATA_SEED) -> RoundPanel:
     import secrets
 
     from cipher_lab.ciphers import simon32
 
-    return make_panel(meter, secrets.randbits, simon32.encrypt_batch)
+    return make_panel(meter, secrets.randbits, simon32.encrypt_batch,
+                      sample=partial(sample_points, seed=seed))

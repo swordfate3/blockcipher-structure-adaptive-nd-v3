@@ -8,7 +8,7 @@ from typing import Any, cast
 TITLE = 'SIMON32/64 五、六轮单比特预测'
 METHOD = (
     '两轮共用一把固定合成密钥和一套互斥的 TRAIN、DEV、TEST 明文。',
-    '每轮从同一初值训练普通 MLP，使用 1,000 万条 TRAIN，各更新 39,063 步。',
+    '每轮从同一初值训练{model}，使用 1,000 万条 TRAIN，各更新 39,063 步。',
     '七次 DEV 中取 BCE 最低的权重，平局取最早步。',
     '两份权重严格回读后再构造 TEST 标签，比较准确率和 BCE。',
 )
@@ -16,7 +16,8 @@ HEADERS = ('轮数', 'TEST 命中', 'TEST 准确率', 'TEST BCE', '多数准确�
            '频率 BCE', 'TRAIN 标签 1 频率（平滑）', '选中步')
 
 
-def report_files(saved: dict[str, object]) -> dict[str, bytes]:
+def report_files(saved: dict[str, object], *, model_name: str = '普通 MLP') -> dict[str, bytes]:
+    method = tuple(line.format(model=model_name) for line in METHOD)
     summary = cast('dict[str, Any]', saved['summary'])
     rows: list[tuple[str, ...]] = []
     for slot, scores in sorted(summary['test'].items()):
@@ -31,7 +32,7 @@ def report_files(saved: dict[str, object]) -> dict[str, bytes]:
               if 'elapsed_seconds' in summary else '')
     newline = chr(10)
     markdown = newline.join([
-        f'# {TITLE}', '', *(f'- {x}' for x in METHOD), '',
+        f'# {TITLE}', '', *(f'- {x}' for x in method), '',
         '| ' + ' | '.join(HEADERS) + ' |', '| ' + ' | '.join('---' for _ in HEADERS) + ' |',
         *('| ' + ' | '.join(row) + ' |' for row in rows), '', scope, timing, '',
         f"运行记录 {source['run_ref']}。", f"SHA-256 {source['run_sha256']}。", '',
@@ -40,7 +41,7 @@ def report_files(saved: dict[str, object]) -> dict[str, bytes]:
     def row_html(row: tuple[str, ...], tag: str) -> str:
         return '<tr>' + ''.join(f'<{tag}>{escape(cell)}</{tag}>' for cell in row) + '</tr>'
 
-    flow = ''.join(f'<li>{escape(item)}</li>' for item in METHOD)
+    flow = ''.join(f'<li>{escape(item)}</li>' for item in method)
     table = (f'<table><thead>{row_html(HEADERS, "th")}</thead><tbody>'
              + ''.join(row_html(row, 'td') for row in rows) + '</tbody></table>')
     page = ('<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
