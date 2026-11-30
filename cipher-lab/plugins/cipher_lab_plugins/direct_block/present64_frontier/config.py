@@ -14,6 +14,18 @@ WALL_SECONDS, CPU_SECONDS = 3600, 14400
 RSS_BYTES, OUTPUT_BYTES, CHECKPOINT_BYTES = cube.RSS_BYTES, cube.OUTPUT_BYTES, cube.CHECKPOINT_BYTES
 
 
+LSTM_METHOD = 'direct-block-present64-lstm-v1'
+
+
+def lstm_recipe() -> dict[str, object]:
+    result = recipe()
+    del result['route']
+    result.update(method=LSTM_METHOD, input='64 MSB0 plaintext bit steps',
+                  model='DirectLSTM64: unidirectional, two layers of width 128',
+                  head='final hidden state to 64-bit linear output')
+    return result
+
+
 def counts(completed: int) -> Counts:
     if type(completed) is not int or not 0 <= completed <= len(ROUNDS):
         raise ValueError('invalid completed rounds')

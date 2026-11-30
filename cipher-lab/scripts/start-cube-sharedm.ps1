@@ -11,6 +11,7 @@ param(
                  'direct-block-lstm-direct64-r1r3.json',
                  'direct-block-simon32-split8.json',
                  'direct-block-present64-frontier.json',
+                 'direct-block-present64-lstm.json',
                  'innovation1-present-prefix2-bridge.json',
                  'innovation1-present-s2-window.json',
                  'innovation1-present-mask-aux.json',
@@ -35,7 +36,8 @@ $python = 'C:\Python313\python.exe'
 $config = Join-Path (Join-Path $lab 'configs') $ConfigName
 $split8 = $ConfigName -ieq 'direct-block-simon32-split8.json'
 $present64Frontier = $ConfigName -ieq 'direct-block-present64-frontier.json'
-if ($present64Frontier -and $PSBoundParameters.ContainsKey('SourceRoot')) { throw 'INVALID_SOURCE_ROOT' }
+$present64Lstm = $ConfigName -ieq 'direct-block-present64-lstm.json'
+if (($present64Frontier -or $present64Lstm) -and $PSBoundParameters.ContainsKey('SourceRoot')) { throw 'INVALID_SOURCE_ROOT' }
 $prefixBridge = $ConfigName -ieq 'innovation1-present-prefix2-bridge.json'
 $s2Window = $ConfigName -ieq 'innovation1-present-s2-window.json'
 $maskAux = $ConfigName -ieq 'innovation1-present-mask-aux.json'
@@ -111,6 +113,7 @@ $wallSeconds = if ($reuse) { 10800 } else { 7200 }
 $plugin = 'cipher_lab_plugins.direct_block.cube_compare.cli'
 if ($split8) { $wallSeconds = 10800 }
 if ($split8) { $plugin = 'cipher_lab_plugins.direct_block.split8.cli' }
+if ($present64Lstm) { $wallSeconds = 3600; $plugin = 'cipher_lab_plugins.direct_block.present64_frontier.lstm_cli' }
 if ($present64Frontier) { $wallSeconds = 3600; $plugin = 'cipher_lab_plugins.direct_block.present64_frontier.cli' }
 if ($prefixBridge) { $wallSeconds = 14400 }
 if ($prefixBridge) { $plugin = 'cipher_lab_plugins.innovation1.prefix_bridge.cli' }

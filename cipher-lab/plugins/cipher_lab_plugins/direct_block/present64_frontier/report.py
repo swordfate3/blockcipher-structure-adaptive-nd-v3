@@ -5,6 +5,8 @@ import html
 import json
 from typing import Any, cast
 
+from .config import LSTM_METHOD
+
 TITLE = 'PRESENT-80 完整 64 位密文预测'
 METHOD = ('明文 → 公开小块与字取数表等权融合 → Shared-M 残差主干 → 64 位绝对密文预测',
           '两套固定合成密钥面板 → 每轮训练 → DEV BCE 选模',
@@ -15,6 +17,10 @@ METHOD = ('明文 → 公开小块与字取数表等权融合 → Shared-M 残�
 def report_files(saved: dict[str, object]) -> dict[str, bytes]:
     record = cast('dict[str, Any]', saved)
     summary = record['summary']
+    title, steps = TITLE, METHOD
+    if summary.get('method') == LSTM_METHOD:
+        title += '（LSTM 对照）'
+        steps = ('MSB0 明文逐位输入 → 双层单向 LSTM → 末隐藏态线性预测 64 位绝对密文', *METHOD[1:])
     rounds = summary['rounds']
     first = summary['first_near_random_round']
     reason = summary['stop_reason']
@@ -25,8 +31,8 @@ def report_files(saved: dict[str, object]) -> dict[str, bytes]:
     else:
         near = '、'.join(str(r) for r in sorted(rounds, key=int) if rounds[r]['near_random'])
         result = f'首次达到近随机判据的是第 {first} 轮。达标轮数为 {near}。'
-    body = [f'# {TITLE}', '', result, '', '## 方法', '',
-            *(f'- {step}' for step in METHOD), '',
+    body = [f'# {title}', '', result, '', '## 方法', '',
+            *(f'- {step}' for step in steps), '',
             '每套面板使用一把固定合成密钥和 65,536 条测试明文。'
             '标签为含末轮白化的缩减轮密文。逐比特准确率为命中位数除以全部测试位数。'
             '两套面板的同时 95% 区间均落入 49%–51% 时记为达标。'
@@ -55,15 +61,15 @@ def report_files(saved: dict[str, object]) -> dict[str, bytes]:
                  f"结果来源为运行 {record['run_id']} 保存的 {record['run_ref']}。", '',
                  f"来源 SHA-256 为 \x60{record['run_sha256']}\x60。", '',
                  '## 逐位命中（MSB0，描述统计）', *bits, ''])
-    flow = ''.join(f'<li>{html.escape(step)}</li>' for step in METHOD)
+    flow = ''.join(f'<li>{html.escape(step)}</li>' for step in steps)
     markdown = '\n'.join(body)
     page = ('<!doctype html><html lang="zh"><meta charset="utf-8">'
-            f'<title>{TITLE}</title><style>body{{max-width:1000px;margin:36px auto;padding:0 20px;'
+            f'<title>{title}</title><style>body{{max-width:1000px;margin:36px auto;padding:0 20px;'
             'font:16px system-ui;color:#13243a}pre{white-space:pre-wrap}meter{width:320px}'
             '.flow{display:grid;gap:8px;padding:0;list-style:none}'
             '.flow li{padding:10px 14px;background:#e5edf7;border-left:3px solid #255aa4}'
             '.flow li+li::before{content:"↓ ";color:#255aa4}</style>'
-            f'<main><h1>{TITLE}</h1><p>{html.escape(result)}</p>'
+            f'<main><h1>{title}</h1><p>{html.escape(result)}</p>'
             f'<ol class="flow">{flow}</ol><h2>逐轮逐比特准确率</h2>'
             + ''.join(bars) + f'<pre>{html.escape(markdown)}</pre></main></html>')
     source = {key: record[key] for key in ('run_id', 'run_ref', 'run_sha256')}

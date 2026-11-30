@@ -66,10 +66,10 @@ def _check_counts(meter: Meter, completed: int) -> None:
 def run(meter: Meter, store: RunStore, summary: dict[str, object], *, gate: Callable[[Meter], None],
         make_panels: Callable[[Meter], Panels], make: Callable[[int, str, Score, int], Engine],
         read_snapshot: Callable[[], dict[str, object]], metrics: Scoring,
-        peaks: Callable[[], dict[str, int]] | None = None) -> None:
+        peaks: Callable[[], dict[str, int]] | None = None, method: str = config.METHOD) -> None:
     start = perf_counter()
     rounds: dict[str, Score] = {}
-    summary.update(rounds=rounds, first_near_random_round=None, phase='KAT', method=config.METHOD)
+    summary.update(rounds=rounds, first_near_random_round=None, phase='KAT', method=method)
     assert_source(store)
     meter.check()
     gate(meter)
