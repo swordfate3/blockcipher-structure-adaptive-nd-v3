@@ -20,8 +20,13 @@ _STRUCTURE = {
 }
 
 
+_SPECK = (1., 0., 0., .5, 1., 1., .125, 0., 8 / 32, 3 / 32, 0., 0., 0.)
+
+
 def public_features(cipher: str) -> tuple[float, ...]:
     """Exactly one reviewed structural card; accepts no sample/label metadata."""
+    if cipher == 'SPECK':
+        return _SPECK
     family = next((family for family in TASK_FAMILIES if family.cipher == cipher), None)
     if family is None:
         raise ValueError("unsupported public family")
@@ -37,7 +42,7 @@ def validate_public(public: Tensor) -> None:
             or public.shape != (13,) or not public.is_floating_point()
             or not bool(torch.isfinite(public).all())):
         raise ValueError("one finite floating public structure vector [13] required")
-    cards = torch.tensor([public_features(f.cipher) for f in TASK_FAMILIES],
+    cards = torch.tensor([*(public_features(f.cipher) for f in TASK_FAMILIES), _SPECK],
                          dtype=torch.float64, device=public.device)
     if not bool((cards == public.to(torch.float64)).all(dim=1).any()):
         raise ValueError("unreviewed public card")
@@ -46,8 +51,8 @@ def validate_public(public: Tensor) -> None:
 def validate_rounds(public: Tensor, rounds: int) -> None:
     """Public rounds are representation context, never a fourteenth router input."""
     validate_public(public)
-    family = next(f for f in TASK_FAMILIES if bool(torch.equal(
-        public.double(), torch.tensor(public_features(f.cipher), dtype=torch.float64,
-                                      device=public.device))))
-    if type(rounds) is not int or not 1 <= rounds <= family.max_rounds:
+    maximum = 27 if bool(public[0] == 1) else next(
+        f.max_rounds for f in TASK_FAMILIES if torch.equal(
+            public.double(), public.new_tensor(public_features(f.cipher), dtype=torch.float64)))
+    if type(rounds) is not int or not 1 <= rounds <= maximum:
         raise ValueError("unsupported public rounds for family")

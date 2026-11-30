@@ -2,6 +2,29 @@
   "schema": 1,
   "extractions": [
     {
+      "source_path": "https://nsacyber.github.io/simon-speck/implementations/ImplementationGuide1.1.pdf",
+      "source_sections": [5, 15],
+      "related_read_only_sources": [
+        {
+          "path": "/tmp/pi-web-pdf/implementationguide11.md",
+          "sha256": "460a6ca2dcf577dcaa3181ac112cbc0049ba86ec8d60c9996f5c7ace9bc571e3"
+        }
+      ],
+      "destination": "src/cipher_lab/ciphers/speck64.py",
+      "algorithms": ["SPECK64/128 ARX round and 27-round key schedule"],
+      "changes": ["Independent Python block adapter: high-X/low-Y packing, four low-first key words and explicit reduced rounds."],
+      "validation": "Two public §15 blocks exercised once locally, at rounds 6 and 27. Other tests use invalid inputs, fake oracles or artificial tensors.",
+      "known_answer_check": {
+        "python_call": "encrypt_many((0x3b7265747475432d,), (0x03020100, 0x0b0a0908, 0x13121110, 0x1b1a1918), rounds)",
+        "block_packing": "high X, low Y; key words low first",
+        "cases": [
+          {"rounds": 6, "expected": "8155ec1c868c0ec7", "observed": "8155ec1c868c0ec7"},
+          {"rounds": 27, "expected": "8c6fa548454e028b", "observed": "8c6fa548454e028b"}
+        ],
+        "stdout_sha256": "b66e0c669962b3a0e632145da7ba95bd031fa3ae914afec7ed1e698804c67526"
+      }
+    },
+    {
       "source_path": "/workspace/backups/v3-before-rebuild-20261019/src/cipher_output_prediction/bit_algebra.py",
       "source_sha256": "d10b45e8a9baa41051eaffd5347a3404207ce0c9f3394a475550d9476256f6ea",
       "related_read_only_sources": [

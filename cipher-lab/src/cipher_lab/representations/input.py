@@ -40,7 +40,7 @@ def input_view(bits: torch.Tensor, public: torch.Tensor, *, rounds: int) -> torc
 
 def public_rotations(public: torch.Tensor) -> tuple[int, int, int] | None:
     validate_public(public)
-    if bool(public[2] == 1):
+    if bool(public[1] == 0):
         return None
     return cast(tuple[int, int, int], tuple(int(float(x) * 32) for x in public[8:11]))
 

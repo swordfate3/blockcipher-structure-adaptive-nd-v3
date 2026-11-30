@@ -243,6 +243,8 @@ def test_different_router_input_only(monkeypatch: pytest.MonkeyPatch) -> None:
             super().__init__()
             self._route = partial(variant._route, self)  # type: ignore[arg-type]
             self._column = partial(SinglePairM._column, self)  # type: ignore[arg-type]
+            self._nibble = partial(SinglePairM._nibble, self)  # type: ignore[arg-type]
+            self._word = partial(SinglePairM._word, self)  # type: ignore[arg-type]
             with torch.random.fork_rng(devices=[]):
                 torch.default_generator.manual_seed(321)
                 router = PublicRouter(1)

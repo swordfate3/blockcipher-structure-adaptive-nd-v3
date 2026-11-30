@@ -16,6 +16,7 @@ from ..layout_probe.reuse import PoolSourceError, ReusedPoolProvider
 from ..single_train.data import FixedPairPool, PairBatch, Provider
 from .config import PANEL_OVERHEAD, FourSingleRecipe, ReplayRecipe
 from .interleave_config import InterleaveRecipe
+from .speck_config import SpeckRecipe
 
 
 def skinny_pool_recipe(recipe: FourSingleRecipe) -> LayoutRecipe:
@@ -33,18 +34,23 @@ class Pools:
     def __init__(self, recipe: FourSingleRecipe, oracles: Mapping[str, Oracle],
                  private: PrivateSource, meter: BlockMeter) -> None:
         self.recipe, self.oracles, self.private, self.meter = recipe, oracles, private, meter
-        self.reused = ReusedPoolProvider(skinny_pool_recipe(recipe), oracles['SKINNY'],
-                                         private, meter)
-        self.fixed: dict[str, FixedPairPool] = {'SKINNY': self.reused}
+        self.fresh_tasks = recipe.tasks if type(recipe) is SpeckRecipe else recipe.tasks[:-1]
+        self.reused = (None if type(recipe) is SpeckRecipe else ReusedPoolProvider(
+            skinny_pool_recipe(recipe), oracles['SKINNY'], private, meter))
+        self.fixed: dict[str, FixedPairPool] = (
+            {} if self.reused is None else {'SKINNY': self.reused})
+        self._released = False
         self._test: set[str] = set()
 
     def bind_reused(self) -> tuple[PairBatch, dict[str, Any]]:
+        if self.reused is None:
+            raise ValueError('POOL_ORDER')
         self.reused.prepare_pool()
         panel = self.reused.panel('dev')
         return panel, self.reused.pool_provenance()
 
     def collect(self, task: Task, progress: Callable[[int], None]) -> tuple[PairBatch, PairBatch]:
-        if task not in self.recipe.tasks[:-1] or task.cipher in self.fixed:
+        if self._released or task not in self.fresh_tasks or task.cipher in self.fixed:
             raise ValueError('POOL_ORDER')
         pool = FixedPairPool(self.recipe, self.oracles[task.cipher], self.private, self.meter,
                              streams=self.recipe.streams, task=task,
@@ -63,10 +69,11 @@ class Pools:
     def release_train(self) -> None:
         # No more replay, and do not retain duplicate TEST data across tasks.
         self.fixed.clear()
-        del self.reused
+        self._released = True
+        self.reused = None
 
     def test(self, task: Task, progress: Callable[[int], None]) -> PairBatch:
-        if self.fixed or task.cipher in self._test:
+        if not self._released or task not in self.recipe.tasks or task.cipher in self._test:
             raise ValueError('TEST_ORDER')
         self._test.add(task.cipher)
         provider = Provider(self.recipe, self.oracles[task.cipher], self.private, self.meter,

@@ -6,6 +6,7 @@ import json
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from datetime import UTC, datetime
 from hashlib import sha256
 from math import isfinite
 from pathlib import Path, PureWindowsPath
@@ -19,6 +20,9 @@ from .four_single.config import estimate as estimate_four_single
 from .four_single.config import official as official_four_single
 from .four_single.interleave_config import INTERLEAVE_METHODS, InterleaveRecipe
 from .four_single.interleave_config import validate_launch as validate_interleave_launch
+from .four_single.speck_config import METHOD as SPECK_METHOD
+from .four_single.speck_config import SpeckRecipe
+from .four_single.speck_config import validate_launch as validate_speck_launch
 from .layout_probe.config import LAYOUT_NAMESPACES, LayoutRecipe, official
 from .present_neighborhood.config import CARD_METHOD as PRESENT_CARD_METHOD
 from .present_neighborhood.config import GPU_UUID as NEIGHBORHOOD_GPU_UUID
@@ -239,7 +243,7 @@ def _finish(store: RunStore, root: Path, run_id: str, *, resources: Resources,
                     method = saved['recipe'].get('method')
                     if method in LAYOUT_NAMESPACES:
                         from .layout_probe.report import render
-                    elif method in (FOUR_SINGLE_METHOD, REPLAY_METHOD, SERIAL_METHOD,
+                    elif method in (FOUR_SINGLE_METHOD, REPLAY_METHOD, SERIAL_METHOD, SPECK_METHOD,
                                     INDEPENDENT_METHOD, VOLUME_METHOD, *INTERLEAVE_METHODS):
                         from .four_single.report import render
                     elif method in (NEIGHBORHOOD_METHOD, PRESENT_CARD_METHOD):
@@ -289,6 +293,7 @@ def _finish(store: RunStore, root: Path, run_id: str, *, resources: Resources,
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    started_at = datetime.now(UTC)
     parser = argparse.ArgumentParser(prog='cipher-lab --plugin cipher_lab_plugins.innovation1.cli',
                                      allow_abbrev=False)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -349,7 +354,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             pool_source = recipe.skinny_source
         elif isinstance(recipe, FourSingleRecipe):
             recipe = official_four_single(replace(recipe, run_id=args.id), args.id)
-            if isinstance(recipe, InterleaveRecipe):
+            if isinstance(recipe, SpeckRecipe):
+                validate_speck_launch(args.root, args.gpu_uuid)
+            elif isinstance(recipe, InterleaveRecipe):
                 validate_interleave_launch(args.root, args.gpu_uuid, recipe=recipe)
             elif isinstance(recipe, ReplayRecipe):
                 validate_replay_root(args.root)
@@ -378,7 +385,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         # Start the inherited wall budget before touching the output/source owner.
         inherited = (SerialRecipe, CardRecipe, NeighborhoodRecipe, InterleaveRecipe)
-        inherited_resources = make_resources(recipe) if isinstance(recipe, inherited) else None
+        inherited_resources: Resources | None
+        if isinstance(recipe, SpeckRecipe):
+            inherited_resources = make_resources(recipe, started_at=started_at)
+        else:
+            inherited_resources = make_resources(recipe) if isinstance(recipe, inherited) else None
         root = no_reparse(args.root)
         needs_models = not isinstance(recipe, VolumeRecipe)
         for kind in (('data', 'models', 'result') if needs_models else ('data', 'result')):
@@ -396,7 +407,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 resources.check()
             return identity
 
-        claim_checked = (VolumeRecipe, CardRecipe, NeighborhoodRecipe, InterleaveRecipe)
+        claim_checked = (VolumeRecipe, CardRecipe, NeighborhoodRecipe, InterleaveRecipe,
+                         SpeckRecipe)
         source_supplier = (deadline_claim_source if isinstance(recipe, claim_checked)
                            else source_identity)
         store = RunStore.claim(root, args.id, output_bytes=recipe.resources.artifact_bytes,

@@ -1,0 +1,330 @@
+"""Guarded single-pair CLI and lifecycle, with artificial data and runtime."""
+from __future__ import annotations
+
+import io
+import json
+import random
+from dataclasses import replace
+from hashlib import sha256
+from pathlib import Path, PureWindowsPath
+from typing import Any, cast
+
+import numpy as np
+import pytest
+from plugin_isolation import forbidden
+
+CONFIG = Path('configs/innovation1-speck64-single-pair.json')
+SLOT = 'M-best'
+WORD_SHA = 'e0e530e07ac1b55336efb31d72baca1078fa35af0626ef8a15b1bce157fb2daf'
+NIBBLE_SHA = '8e83f4f7e30d817d7f161c67bf85a8320477bd537097d8f241db3add56d38122'
+LOOKUP = {'SPECK': {
+    'word': {'buffer': 'speck_word', 'sha256': WORD_SHA},
+    'nibble': {'buffer': 'shared.stems.nibble.indices', 'sha256': NIBBLE_SHA},
+}}
+
+
+def test_speck_check_and_admission(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                   capsys: pytest.CaptureFixture[str]) -> None:
+    from cipher_lab_plugins.innovation1 import application, cli
+    from cipher_lab_plugins.innovation1.four_single.speck_config import SPECK, validate_launch
+
+    from cipher_lab.artifacts import RunStore
+
+    main = cli.main
+    args = ['check', '--config', str(CONFIG)]
+    assert main(args) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out['scope'] == 'STATIC_ONLY_NO_DEVICE_ADMISSION'
+    n, recipe = out['estimate'], out['recipe']
+    assert [n[k] for k in ('fits', 'retries', 'optimizer_updates', 'train_rows',
+                           'forward_rows', 'real_blocks', 'dev_tail_rows')] == [
+                               1, 0, 1800, 9_000_000, 10_262_144, 2_524_288, 160]
+    assert recipe['tasks'] == [{'cipher': 'SPECK', 'rounds': 6, 'difference': 0x8000000000}]
+    assert recipe['resources']['wall_seconds'] == 3600
+    assert recipe['routing']['read_tables'] == LOOKUP
+    monkeypatch.setattr(RunStore, 'claim', forbidden)
+    args = ['run', '--config', str(CONFIG), '--root', str(tmp_path),
+            '--id', SPECK.run_id, '--gpu-uuid', recipe['gpu_uuid']]
+    assert main(args) == 2  # POSIX/other root
+    assert capsys.readouterr().err == 'innovation1: invalid settings\n'
+    validate_launch(PureWindowsPath(recipe['output_root']), recipe['gpu_uuid'])
+    monkeypatch.setattr(cli, 'validate_speck_launch',
+                        lambda root, gpu: validate_launch(PureWindowsPath(root), gpu))
+    monkeypatch.setattr(application, 'make_resources', forbidden)
+    for index, value in ((6, 'incorrect-id'), (8, 'GPU-00000000-0000-0000-0000-000000000000')):
+        wrong = args.copy()
+        wrong[4] = recipe['output_root']
+        wrong[index] = value
+        assert main(wrong) == 2
+        assert capsys.readouterr().err == 'innovation1: invalid settings\n'
+    assert not list(tmp_path.iterdir())
+    recipe['routing']['weights']['word'] = .6
+    bad = tmp_path / 'bad.json'
+    bad.write_text(json.dumps(recipe), encoding='ascii')
+    assert main(['check', '--config', str(bad)]) == 2
+
+
+@pytest.mark.parametrize('fault', ['', 'dev-save', 'reload-table'])
+def test_speck_fresh_fit_owner_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                       capsys: pytest.CaptureFixture[str], fault: str) -> None:
+    from cipher_lab_plugins.innovation1 import application, cli
+    from cipher_lab_plugins.innovation1.config import Task
+    from cipher_lab_plugins.innovation1.four_single import training
+    from cipher_lab_plugins.innovation1.four_single.config import make_policy
+    from cipher_lab_plugins.innovation1.four_single.data import Pools
+    from cipher_lab_plugins.innovation1.four_single.speck_config import SPECK
+    from cipher_lab_plugins.innovation1.resources import Resources
+    from cipher_lab_plugins.innovation1.single_train import data
+
+    from cipher_lab.artifacts import RunStore
+    from cipher_lab.execution import Clocks, Meter
+
+    # Nine balanced training chunks and one held-out chunk. Eval has 8+4 DEV rows.
+    recipe = replace(SPECK, training=replace(SPECK.training, epochs=3, batches_per_epoch=9,
+                     batch_groups=12, dev_groups=12, test_groups=16, eval_batch_groups=8))
+    clock = Clocks()
+    res = Resources(Meter(make_policy(recipe, clock), clock, lambda: 0))
+    source = {'fake/test.py': 'a' * 64}
+    store = RunStore.claim(tmp_path, recipe.run_id, output_bytes=2**30,
+                           needs_models=True, model_slots=(SLOT,), source_supplier=lambda: source)
+    run = tmp_path / 'data' / recipe.run_id / 'run.json'
+    model = tmp_path / 'models' / recipe.run_id / f'{SLOT}.pt'
+    draws: list[bytes] = []
+    oracle_calls: list[tuple[int, ...]] = []
+    domains: list[tuple[str, int, str]] = []
+    seen: dict[int, list[int]] = {}
+    dev_shape: list[int] = []
+    checkpoint_epochs: list[int] = []
+    rates: list[float] = []
+    restored = False
+
+    # No real random generators. Plaintext and class-shuffle streams are artificial.
+    class FakeRandom:
+        def __init__(self, seed: int) -> None:
+            self.word = seed * 10000
+
+        def getrandbits(self, width: int) -> int:
+            assert width == 64
+            self.word += 1
+            return self.word
+
+        def shuffle(self, values: list[int]) -> None:
+            values.reverse()
+
+    class FakeReplayRng:
+        def __init__(self, seed: int) -> None:
+            self.seed = seed
+
+        def permutation(self, values: Any) -> Any:
+            return np.roll(values, self.seed % len(values))
+
+        def shuffle(self, values: Any) -> None:
+            values[:] = values[::-1]
+
+    def fake_seed(streams: Any, task: Task, split: str, index: int, purpose: str) -> int:
+        assert streams.namespace == recipe.namespace and task == recipe.tasks[0]
+        domains.append((split, index, purpose))
+        if split == 'test':
+            assert restored
+        return len(domains)
+
+    def fake_private(width: int) -> bytes:
+        assert width == 16 and len(draws) == len(oracle_calls)
+        assert not rates or restored
+        raw = bytes.fromhex('1b1a1918131211100b0a0908') + (len(draws) + 1).to_bytes(4, 'big')
+        draws.append(raw)
+        return raw
+
+    def fake_oracle(points: tuple[int, ...], key: tuple[int, ...], rounds: int) -> tuple[int, ...]:
+        assert len(points) == 2 and rounds == 6
+        assert key == (len(draws), 0x0b0a0908, 0x13121110, 0x1b1a1918)
+        oracle_calls.append(points)
+        return (len(draws), points[1])
+
+    monkeypatch.setattr(data, 'derive_seed', fake_seed)
+    monkeypatch.setattr(random, 'Random', FakeRandom)
+    monkeypatch.setattr(np.random, 'default_rng', FakeReplayRng)
+
+    class FakeRuntime:
+        def metadata(self) -> dict[str, Any]:
+            return {SLOT: {'geometry': {v['buffer']: v['sha256']
+                                       for v in LOOKUP['SPECK'].values()}}}
+
+        def prepare(self, batch: data.PairBatch) -> tuple[Any, Any]:
+            if batch.split == 'train':
+                seen.setdefault(batch.index // 9, []).extend(
+                    int.from_bytes(row[0, 0], 'big') for row in batch.ciphertext)
+            else:
+                assert (batch.split == 'test') == restored
+                if not restored:
+                    dev_shape.append(batch.groups)
+            return batch.labels.astype('float64'), batch.labels
+
+        def update(self, slot: str, task: Task, x: Any, y: Any, lr: float,
+                   resources: Resources) -> float:
+            assert slot == SLOT and task == recipe.tasks[0] and len(draws) == 120
+            if not rates:
+                assert json.loads(run.read_bytes())['summary']['pool_status'] == 'READY'
+            rates.append(lr)
+            resources.reserve('forward_rows', len(x))
+            resources.complete('forward_rows', len(x))
+            return .7
+
+        def predict(self, slot: str, task: Task, x: Any) -> Any:
+            assert slot == SLOT and task == recipe.tasks[0]
+            return (2 * x - 1) * (2 if restored or len(rates) >= 18 else 1)
+
+        def routes(self) -> dict[str, dict[str, float]]:
+            return {'SPECK': {'word': .5, 'nibble': .5}}
+
+        def read_tables(self) -> dict[str, Any]:
+            if restored and fault == 'reload-table':
+                return {}
+            return LOOKUP
+
+        def checkpoint(self, slot: str, identity: dict[str, Any]) -> bytes:
+            assert slot == SLOT and identity['source'] == source
+            checkpoint_epochs.append(identity['epoch'])
+            return json.dumps(identity, sort_keys=True).encode()
+
+        def release(self) -> None:
+            assert len(rates) == 27
+
+        def restore(self, slot: str, raw: bytes, identity: dict[str, Any]) -> None:
+            nonlocal restored
+            assert slot == SLOT and raw == model.read_bytes() and json.loads(raw) == identity
+            assert identity['epoch'] == 2
+            restored = True
+
+    atomic = RunStore._atomic
+
+    def fake_atomic(self: RunStore, path: Path, raw: bytes) -> None:
+        if fault == 'dev-save' and path.name == 'dev-SPECK.npz':
+            raise OSError('synthetic write failure')
+        atomic(self, path, raw)
+
+    monkeypatch.setattr(RunStore, '_atomic', fake_atomic)
+    monkeypatch.setattr(training, 'assemble', lambda rec, meter: (
+        Pools(rec, {'SPECK': fake_oracle}, fake_private, meter), FakeRuntime()))
+    monkeypatch.setattr(training, 'official', lambda rec, _: rec)
+    monkeypatch.setattr(application, 'official_four_single', lambda rec, _: rec)
+    monkeypatch.setattr(application, 'validate_speck_launch', lambda *_: None)
+    monkeypatch.setattr(application, 'prepare_device', lambda *_: None)
+    application.execute(recipe, store, res, gpu_uuid=recipe.to_dict()['gpu_uuid'],
+                        run_id=recipe.run_id)
+    assert cli._finish(store, tmp_path, recipe.run_id, resources=res) == (4 if fault else 0)
+    assert json.loads(capsys.readouterr().out)['report_status'] == 'SAVED'
+    saved = json.loads(run.read_bytes())
+    summary = saved['summary']
+    if fault:
+        assert saved['status'] == 'FAILED'
+        assert len(draws) == 120 and not summary.get('test') and 'persisted_reload' not in summary
+        assert 'dataset/test-SPECK.npz' not in saved['artifacts']
+        assert not any(split == 'test' for split, _, _ in domains)
+        return
+    assert saved['status'] == 'SUCCEEDED' and summary['reason'] == 'COMPLETE'
+    assert checkpoint_epochs == [1, 2] and summary['best']['epoch'] == 2
+    assert dev_shape == [8, 4] * 3
+    assert rates[0] == .001 and rates[-1] == .0001
+    assert all(len(rows) == len(set(rows)) == 108 for rows in seen.values())
+    assert set(seen[0]) == set(seen[1]) == set(seen[2]) and seen[0] != seen[1]
+    assert [c['read_tables'] for c in summary['curves']] == [LOOKUP] * 3
+    reload = summary['persisted_reload']
+    assert reload['read_tables'] == LOOKUP
+    assert reload['sha256'] == sha256(model.read_bytes()).hexdigest()
+    for counter, total in (('real_blocks', 272), ('forward_rows', 376), ('optimizer_updates', 27)):
+        assert all(saved['counts'][f'{k}_{counter}'] == total for k in ('attempted', 'completed'))
+    panel = summary['test']['SPECK']['panel']
+    raw = (run.parent / panel['ref']).read_bytes()
+    assert sha256(raw).hexdigest() == panel['sha256'] and len(raw) == panel['bytes']
+    with np.load(io.BytesIO(raw), allow_pickle=False) as packed:
+        meta = json.loads(packed['metadata'].tobytes())
+        assert meta['split'] == 'test' and meta['best'] == reload
+        assert np.array_equal(packed['logits'] >= 0, packed['labels'])
+        labels = cast(np.ndarray[Any, Any], packed['labels'])
+        assert [a ^ b == recipe.tasks[0].difference for a, b in oracle_calls[-16:]] == [
+            bool(v) for v in labels[:, 0]]
+    assert {(i, purpose) for s, i, purpose in domains if s == 'test'} == {
+        (0, 'sample'), (0, 'shuffle'), (1, 'sample'), (1, 'shuffle')}
+
+
+def test_speck_model_gathers_three_views_and_binds_tables(monkeypatch: pytest.MonkeyPatch) -> None:
+    import torch
+    from cipher_lab_plugins.innovation1.checkpoint import encode
+    from cipher_lab_plugins.innovation1.four_single.models import build, geometry, load_state
+    from cipher_lab_plugins.innovation1.four_single.speck_config import SPECK
+    from cipher_lab_plugins.innovation1.four_single.speck_runtime import SpeckM
+    from torch import Tensor, nn
+
+    from cipher_lab.representations.neighborhoods import neighborhood_indices
+    from cipher_lab.representations.speck import speck_word_table
+    from cipher_lab.representations.tasks import public_features
+
+    # Instantiate the real geometry without random initialization or optimizer.
+    def zero_parameters(module: nn.Module) -> None:
+        with torch.no_grad():
+            for param in module.parameters():
+                param.zero_()
+
+    monkeypatch.setattr(nn.Conv1d, 'reset_parameters', zero_parameters)
+    monkeypatch.setattr(nn.Linear, 'reset_parameters', zero_parameters)
+    model = cast(SpeckM, build(SPECK, SpeckM))
+    assert model.read_tables() == LOOKUP
+    identity: dict[str, object] = {'geometry': geometry(model)}
+    state = model.state_dict()
+    raw = encode(identity, state)
+    loaded = cast(SpeckM, build(SPECK, SpeckM))
+    load_state(loaded, raw, identity)
+    assert loaded.read_tables() == LOOKUP
+    changed = state['speck_word'].clone()
+    changed[0, 0] = 64
+    with pytest.raises(ValueError, match='CHECKPOINT_INVALID'):
+        load_state(loaded, encode(identity, {**state, 'speck_word': changed}), identity)
+
+    gathered: dict[str, Tensor] = {}
+    relations: dict[str, Tensor] = {}
+
+    class Capture(nn.Module):
+        def __init__(self, name: str, evidence: dict[str, Tensor], value: float) -> None:
+            super().__init__()
+            self.name, self.evidence, self.value = name, evidence, value
+
+        def forward(self, x: Tensor) -> Tensor:
+            assert not torch.is_grad_enabled() and self.name not in self.evidence
+            self.evidence[self.name] = x
+            return x.new_full((len(x), 96, 64), self.value)
+
+    class First(nn.Module):
+        def forward(self, x: Tensor) -> Tensor:
+            return x[:, :1]
+
+    class Zero(nn.Module):
+        def forward(self, x: Tensor) -> Tensor:
+            return torch.zeros_like(x[:, :1])
+
+    for name, strength in (('word', 2.), ('nibble', 6.)):
+        stem = loaded.shared.stems[name]
+        stem.network = nn.Sequential(Capture(name, gathered, strength), nn.Identity())
+        stem.relation_projection = Capture(name, relations, 0.)
+    monkeypatch.setattr(loaded.shared, 'suffix', nn.Identity())
+    monkeypatch.setattr(loaded.shared.readout, 'base', First())
+    monkeypatch.setattr(loaded.shared.readout, 'residual', Zero())
+    bits = torch.zeros(4, 1, 2, 64)
+    bits[0, 0, 0, [0, 9, 24, 35, 63]] = 1
+    bits[0, 0, 1, [0, 17, 32, 52, 63]] = 1
+    bits[1, 0, 0, 25] = 1
+    bits[2, 0, 1, 49] = 1
+    card = torch.tensor(public_features('SPECK'))
+    with torch.no_grad():
+        assert torch.equal(loaded(bits, card, rounds=6), torch.full((4, 1), 4.))
+    triplet = torch.cat((bits[:, 0], (bits[:, 0, :1] != bits[:, 0, 1:]).float()), dim=1)
+    for branch, table in (('word', speck_word_table()),
+                          ('nibble', neighborhood_indices('nibble').tolist())):
+        expected = torch.zeros(4, 3, 9, 64)
+        for center, row in enumerate(table):
+            for slot, bit in enumerate(row):
+                if bit != 64:
+                    expected[:, :, slot, center] = triplet[:, :, bit]
+        assert torch.equal(gathered[branch], expected.reshape(4, 27, 64))
+        assert relations[branch].shape == (4, 9, 64)
+        assert torch.count_nonzero(relations[branch]).item() == 0

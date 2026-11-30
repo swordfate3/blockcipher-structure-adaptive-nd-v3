@@ -5,6 +5,7 @@ import os
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime
 from typing import Any
 
 from cipher_lab.artifacts import ArtifactError, RunStore
@@ -18,6 +19,8 @@ from .four_single.config import official as official_four_single
 from .four_single.interleave_config import InterleaveRecipe
 from .four_single.interleave_config import make_policy as make_interleave_policy
 from .four_single.interleave_config import validate_launch as validate_interleave_launch
+from .four_single.speck_config import SpeckRecipe
+from .four_single.speck_config import validate_launch as validate_speck_launch
 from .layout_probe.config import LayoutRecipe, official
 from .present_neighborhood.config import GPU_UUID as NEIGHBORHOOD_GPU_UUID
 from .present_neighborhood.config import NeighborhoodRecipe, PresentCardRecipe
@@ -45,7 +48,8 @@ from .skinny_card.config import official as official_card
 from .skinny_card.config import validate_root as validate_card_root
 
 
-def make_resources(recipe: Recipe | LayoutRecipe | FourSingleRecipe) -> Resources:
+def make_resources(recipe: Recipe | LayoutRecipe | FourSingleRecipe, *,
+                   started_at: datetime | None = None) -> Resources:
     clocks = Clocks()
     policy = (make_card_policy(recipe, clocks, os.environ.get(DEADLINE_ENV))
               if isinstance(recipe, CardRecipe)
@@ -56,7 +60,8 @@ def make_resources(recipe: Recipe | LayoutRecipe | FourSingleRecipe) -> Resource
               else make_serial_policy(recipe, clocks, os.environ.get(DEADLINE_ENV))
               if isinstance(recipe, SerialRecipe)
               else make_policy(recipe, clocks) if isinstance(recipe, LayoutRecipe)
-              else make_four_single_policy(recipe, clocks) if isinstance(recipe, FourSingleRecipe)
+              else make_four_single_policy(recipe, clocks, started_at=started_at)
+              if isinstance(recipe, FourSingleRecipe)
               else resources.policy(recipe, clocks))
     return Resources(Meter(policy, clocks, resources.production_rss_bytes))
 
@@ -154,7 +159,9 @@ def execute(recipe: Recipe | LayoutRecipe | FourSingleRecipe, store: RunStore, r
             raise ValueError('CARD_GPU_UUID')
     elif isinstance(recipe, FourSingleRecipe):
         official_four_single(recipe, run_id)
-        if isinstance(recipe, InterleaveRecipe):
+        if isinstance(recipe, SpeckRecipe):
+            validate_speck_launch(store._root, gpu_uuid)
+        elif isinstance(recipe, InterleaveRecipe):
             validate_interleave_launch(store._root, gpu_uuid, recipe=recipe)
         elif isinstance(recipe, ReplayRecipe):
             validate_replay_root(store._root)
@@ -165,7 +172,8 @@ def execute(recipe: Recipe | LayoutRecipe | FourSingleRecipe, store: RunStore, r
     # request is the stable saved request identity; a later storage seal keeps policy
     # even when the reduced failure summary drops launch.
     policy = dict(vars(recipe.resources), request=dict(launch))
-    if isinstance(recipe, (SerialRecipe, CardRecipe, NeighborhoodRecipe, InterleaveRecipe)):
+    deadline_recipes = (SerialRecipe, CardRecipe, NeighborhoodRecipe, InterleaveRecipe, SpeckRecipe)
+    if isinstance(recipe, deadline_recipes):
         policy['deadline_utc'] = res.meter._policy.deadline_utc
     summary = dict(method=recipe.method, backend_identity=BACKEND, synthetic=False,
                    scientific_validation=False, launch=launch, location=dict(phase='device-setup'))

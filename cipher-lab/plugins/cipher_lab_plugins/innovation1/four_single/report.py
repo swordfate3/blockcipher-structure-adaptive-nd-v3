@@ -9,6 +9,7 @@ from ..serial_bc.config import INDEPENDENT_METHOD, VOLUME_METHOD
 from ..serial_bc.config import METHOD as SERIAL_METHOD
 from .config import REPLAY_METHOD
 from .interleave_config import BRANCH_MIX_METHOD, FULL_METHOD, INTERLEAVE_METHODS, WORD_METHOD
+from .speck_config import METHOD as SPECK_METHOD
 
 
 def _volume_text(saved: dict[str, Any]) -> str:
@@ -62,7 +63,9 @@ def render(saved: dict[str, Any]) -> dict[str, bytes]:
         return _report_files(saved, text, html)
     independent = method == INDEPENDENT_METHOD
     interleave = method in INTERLEAVE_METHODS
-    title = '创新1 · 单算法独立 B/C' if independent else '创新1 · 四任务单对共享 M'
+    speck = method == SPECK_METHOD
+    title = ('创新1 · SPECK64/128 六轮单对' if speck else '创新1 · 单算法独立 B/C'
+             if independent else '创新1 · 四任务单对共享 M')
     best = summary.get('best', {})
     tests = summary.get('test', {})
     rows, bars = [], []
@@ -121,6 +124,12 @@ def render(saved: dict[str, Any]) -> dict[str, bytes]:
                     entries += f'（字表 {word}）' if word else '（未选字）'
                 route_table += f'|{name}|{entries}|\n'
             route_table += '\n'
+    if speck:
+        flow = ('固定 90 万对 TRAIN 和 10 万对 DEV → 新 M、新 Adam 更新 10 轮 → '
+                '按最低 DEV BCE 选模（并列取早） → 磁盘严格重载 → 生成并评分独立 TEST。'
+                '字分支与小块分支各占 0.5。随机猜测参照为 50% ACC 和 ln(2) BCE。'
+                '本次结果仅对应一个候选、一次初始化。')
+        termination = f'终态原因：{summary.get("reason", "未保存")}。'
     if method == SERIAL_METHOD or independent:
         best = summary.get('persisted_reload', {})
         if independent:
@@ -157,7 +166,7 @@ def render(saved: dict[str, Any]) -> dict[str, bytes]:
             f'{route_table}## 保存证据（含选中/各轮路由）\n\n```json\n{evidence}\n```\n')
     svg = ('<svg viewBox="0 0 420 120" role="img" aria-label="已保存 TEST 准确率">'
            + ''.join(bars) + '</svg>')
-    heading = title if independent else '四任务单对共享 M'
+    heading = title if independent or speck else '四任务单对共享 M'
     html = ('<!doctype html><html lang="zh"><meta charset="utf-8">'
             f'<title>{heading}</title><h1>{heading}</h1>'
             f'<p aria-label="方法流程">{escape(flow)}</p>{svg}<pre>{escape(text)}</pre></html>')

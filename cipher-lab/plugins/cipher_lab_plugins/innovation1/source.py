@@ -52,7 +52,7 @@ def source_identity() -> dict[str, str]:
                  'scoring', 'source', 'training'),
             'four_single': ('__init__', 'config', 'data', 'models', 'runtime', 'training',
                             'report', 'replay', 'interleave_config', 'interleave_runtime',
-                            'structure_cards'),
+                            'structure_cards', 'speck_config', 'speck_runtime'),
             'layout_probe': ('__init__', 'application', 'config', 'data', 'layout', 'metrics',
                              'models', 'report', 'reuse', 'runtime', 'weights'),
             'single_train': ('__init__', 'config', 'data', 'training', 'weights'),

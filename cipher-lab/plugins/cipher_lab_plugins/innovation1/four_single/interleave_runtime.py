@@ -86,6 +86,12 @@ class FeistelWordM(StructureCardM):
         return None
 
 
+def fixed_word_nibble_route(public: Tensor) -> Route:
+    validate_public(public)
+    indices = torch.tensor([1, 2], dtype=torch.long, device=public.device)
+    return Route(indices, public.new_full((2,), .5))
+
+
 class BranchMixM(FeistelWordM):
     learned = False
 
@@ -97,10 +103,10 @@ class BranchMixM(FeistelWordM):
         nn.init.zeros_(final.bias)
 
     def _route(self, public: Tensor) -> Route:
+        if not self.learned:
+            return fixed_word_nibble_route(public)
         validate_public(public)
         indices = torch.tensor([1, 2], dtype=torch.long, device=public.device)
-        if not self.learned:
-            return Route(indices, public.new_full((2,), .5))
         scores = self.shared.router.gate(public)[1:3]
         if not bool(torch.isfinite(scores).all()):
             raise ValueError('ROUTE_SCORE')

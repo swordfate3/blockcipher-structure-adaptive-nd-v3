@@ -5,7 +5,7 @@ import math
 import traceback
 from collections.abc import Callable
 from hashlib import sha256
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -41,10 +41,19 @@ from .interleave_config import (
 )
 from .replay import ReplayPools, TestSourceError
 from .runtime import Runtime
+from .speck_config import SpeckRecipe, expected_tables
 
 
 def assemble(recipe: FourSingleRecipe, resources: Resources) -> tuple[Pools, Runtime]:
     from secrets import token_bytes
+
+    if type(recipe) is SpeckRecipe:
+        from cipher_lab.ciphers import speck64
+
+        from .speck_runtime import SpeckRuntime
+
+        return (Pools(recipe, {'SPECK': speck64.encrypt_many}, token_bytes, resources),
+                SpeckRuntime(recipe, resources.check))
 
     from cipher_lab.ciphers import present, simeck, simon, skinny
 
@@ -80,6 +89,7 @@ def _fit(recipe: FourSingleRecipe, pools: Pools | ReplayPools, runtime: Runtime,
     updates: dict[str, dict[str, int]] = summary['updates']
     test_results: dict[str, Any] = summary['test']
     interleave = isinstance(recipe, InterleaveRecipe)
+    speck = type(recipe) is SpeckRecipe
 
     def route_observation() -> dict[str, Any]:
         routes = runtime.routes()
@@ -88,6 +98,13 @@ def _fit(recipe: FourSingleRecipe, pools: Pools | ReplayPools, runtime: Runtime,
             observation['nibble_lookup'] = recipe.nibble_lookup(routes)
         if isinstance(recipe, FeistelWordRecipe):
             observation['word_lookup'] = recipe.word_lookup(routes)
+        if speck:
+            from .speck_runtime import SpeckRuntime
+
+            tables = cast(SpeckRuntime, runtime).read_tables()
+            if routes != {'SPECK': {'word': .5, 'nibble': .5}} or tables != expected_tables():
+                raise ValueError('SPECK_ROUTE_IDENTITY')
+            observation['read_tables'] = tables
         return observation
     tracker = (EarlyStopping((SLOT,), recipe.early_stopping, epoch_ceiling=tr.epochs)
                if isinstance(recipe, ReplayRecipe) and not isinstance(recipe, BranchMixRecipe)
@@ -148,13 +165,15 @@ def _fit(recipe: FourSingleRecipe, pools: Pools | ReplayPools, runtime: Runtime,
         return dict(bound_identity(recipe, source, BACKEND, SLOT, epoch, value,
                                     slots=(SLOT,), fixed=recipe, schema=1,
                                     method=recipe.method, run_id=recipe.run_id),
-                    family='four-task-single-pair-shared-M', pools=bindings,
+                    family=('speck64-single-pair-M' if speck else 'four-task-single-pair-shared-M'),
+                    pools=bindings,
                     geometry=summary['models'][SLOT]['geometry'])
 
     check_source()
     summary['models'] = runtime.metadata()
     summary['pool_status'] = 'PREPARING'
-    summary['location'] = dict(phase='pool-source-verify', task='SKINNY')
+    summary['location'] = (dict(phase='pool-setup', task='SPECK') if speck
+                           else dict(phase='pool-source-verify', task='SKINNY'))
     snapshot()
     if isinstance(pools, ReplayPools):
         def visit_pool(cipher: str) -> None:
@@ -164,13 +183,13 @@ def _fit(recipe: FourSingleRecipe, pools: Pools | ReplayPools, runtime: Runtime,
         bindings.update(evidence)
         audit(real_blocks=0, optimizer_updates=0, forward_rows=0, null_words=0)
     else:
-        # Verify the mandatory archive before collecting any fresh pool.
-        skinny_dev, bindings['SKINNY'] = pools.bind_reused()
-        dev = {'SKINNY': skinny_dev}
-        del skinny_dev
+        dev = {}
+        if not speck:
+            # Verify the mandatory archive before collecting any fresh pool.
+            dev['SKINNY'], bindings['SKINNY'] = pools.bind_reused()
         audit(real_blocks=0, optimizer_updates=0, forward_rows=0, null_words=0)
         snapshot()
-        for i, task in enumerate(tasks[:-1], 1):
+        for i, task in enumerate(pools.fresh_tasks, 1):
             summary['location'] = dict(phase='pool-generate', task=task.cipher, chunks_completed=0)
             snapshot()
             train, dev[task.cipher] = pools.collect(task, progress)
@@ -187,6 +206,8 @@ def _fit(recipe: FourSingleRecipe, pools: Pools | ReplayPools, runtime: Runtime,
     summary['location'] = dict(phase='pool-ready')
     snapshot()
     pools.activate()
+    if speck:
+        route_observation()  # verify both live tables before any training forward
 
     completed_epochs = 0
     for epoch in range(1, tr.epochs + 1):
@@ -261,7 +282,7 @@ def _fit(recipe: FourSingleRecipe, pools: Pools | ReplayPools, runtime: Runtime,
             summary['training_termination'] = dict(reason=reason, completed_epochs=epoch)
             break
 
-    if isinstance(recipe, BranchMixRecipe):
+    if isinstance(recipe, BranchMixRecipe) or speck:
         summary['training_termination'] = dict(reason='EPOCH_CEILING',
                                                completed_epochs=completed_epochs)
     summary['location'] = dict(phase='persisted-best-reload')
@@ -280,7 +301,7 @@ def _fit(recipe: FourSingleRecipe, pools: Pools | ReplayPools, runtime: Runtime,
     del raw
     check_source()
     reloaded = route_observation()
-    if interleave and any(best.get(k) != v for k, v in reloaded.items()):
+    if (interleave or speck) and any(best.get(k) != v for k, v in reloaded.items()):
         raise ValueError('RELOADED_ROUTE_IDENTITY')
     summary['persisted_reload'] = {**best, **reloaded}
     snapshot()
@@ -343,6 +364,10 @@ def execute(recipe: FourSingleRecipe, store: RunStore, res: Resources, *,
         pools={}, pool_status='NOT_READY', updates={t.cipher: dict(attempted=0, completed=0)
         for t in recipe.tasks}, pending=[], batch_refs=[], curves=[], best={}, test={})
     interleave = isinstance(recipe, InterleaveRecipe)
+    speck = type(recipe) is SpeckRecipe
+    if speck:
+        summary['test_protocol'] = dict(source='fresh', sampling_domain='test',
+                                        prior_test_reuse=False)
     if interleave:
         summary['progress'] = {'completed_dev_epochs': 0}
     status = 'FAILED'
@@ -368,7 +393,7 @@ def execute(recipe: FourSingleRecipe, store: RunStore, res: Resources, *,
         else:
             pools, runtime = assemble(recipe, res)
         _fit(recipe, pools, runtime, store, res, summary)
-        if interleave:
+        if interleave or speck:
             res.check()
         summary['reason'] = 'COMPLETE'
         status = 'SUCCEEDED'
@@ -389,7 +414,7 @@ def execute(recipe: FourSingleRecipe, store: RunStore, res: Resources, *,
             except Exception:
                 pass
         summary['reason'] = 'EXECUTION_FAILED'
-    if interleave:
+    if interleave or speck:
         summary['counts_scope'] = 'PRE_OWNER_SEAL'
     try:
         store.finalize(dict(status=status, summary=summary, counts=res.snapshot()))

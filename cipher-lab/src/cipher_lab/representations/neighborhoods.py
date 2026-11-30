@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import torch
 
+from cipher_lab.representations.speck import speck_word_table as speck_word_table
+
 
 def neighborhood_indices(kind: str) -> torch.Tensor:
     rows: list[list[int]] = []
