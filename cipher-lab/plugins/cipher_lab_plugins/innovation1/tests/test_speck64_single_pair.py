@@ -150,11 +150,93 @@ def test_speck_r8_10m_recipe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     assert cli.main(['check', '--config', str(bad)]) == 2
 
 
-@pytest.mark.parametrize(('rounds', 'fault'), [(6, ''), (6, 'dev-save'), (6, 'reload-table'),
-                                               (8, ''), (9, '')])
+def test_speck_r8_diffalign_exact_recipe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                         capsys: pytest.CaptureFixture[str]) -> None:
+    from cipher_lab_plugins.innovation1 import application, cli
+    from cipher_lab_plugins.innovation1.config import load_config
+    from cipher_lab_plugins.innovation1.four_single.config import estimate
+    from cipher_lab_plugins.innovation1.four_single.speck_config import (
+        SPECK_R8_10M,
+        SPECK_R8_DIFFALIGN,
+        SPECK_RECIPES,
+        official,
+        validate_launch,
+    )
+
+    from cipher_lab.artifacts import RunStore
+
+    config = CONFIG.with_stem(f'{CONFIG.stem}-r8-diffalign')
+    difference = 0x0000008080000000
+    namespace = 'innovation1-speck64-single-pair-v1-20261130-r8-diffalign'
+    run_id = 'innovation1-speck64-single-pair-r8-diffalign-20261130-01'
+    root = r'G:\lxy\shared-m-cipher-nd-runs\20261130-speck64-single-pair-r8-diffalign-01'
+    aligned, old = SPECK_R8_DIFFALIGN, SPECK_R8_10M
+    assert aligned == replace(old, tasks=(replace(old.tasks[0], difference=difference),),
+                               namespace=namespace, run_id=run_id, output_root=root)
+    assert difference >> 32 == 0x80 and difference & 0xFFFFFFFF == 0x80000000
+    expected = old.to_dict()
+    expected['tasks'][0]['difference'] = difference
+    expected.update(namespace=namespace, run_id=run_id, output_root=root)
+    expected['data']['SPECK']['namespace'] = namespace
+    assert aligned.to_dict() == expected == json.loads(config.read_text(encoding='ascii'))
+    assert load_config(config) is aligned and official(aligned, run_id) is aligned
+    assert cli.main(['check', '--config', str(config)]) == 0
+    checked = json.loads(capsys.readouterr().out)
+    assert checked['scope'] == 'STATIC_ONLY_NO_DEVICE_ADMISSION'
+    assert checked['recipe'] == expected
+    assert checked['estimate'] == estimate(old) == estimate(aligned)
+    assert [checked['estimate'][k] for k in (
+        'fits', 'retries', 'fixed_train_rows_each', 'fixed_dev_rows_each', 'test_rows_each',
+        'optimizer_updates', 'train_rows', 'forward_rows', 'real_blocks',
+    )] == [1, 0, 9_000_000, 1_000_000, 262_144, 18_000, 90_000_000, 100_262_144, 20_524_288]
+    assert aligned.to_dict()['routing']['read_tables'] == LOOKUP
+    gpu = expected['gpu_uuid']
+    validate_launch(PureWindowsPath(root), gpu, recipe=aligned)
+    monkeypatch.setattr(RunStore, 'claim', forbidden)
+    monkeypatch.setattr(application, 'make_resources', forbidden)
+    monkeypatch.setattr(cli, 'validate_speck_launch',
+                        lambda root, gpu, *, recipe: validate_launch(
+                            PureWindowsPath(root), gpu, recipe=recipe))
+    for prior in SPECK_RECIPES:
+        if prior is aligned:
+            continue
+        assert all(getattr(aligned, key) != getattr(prior, key)
+                   for key in ('namespace', 'run_id', 'output_root'))
+        with pytest.raises(ValueError, match='CONFIG_EXACT'):
+            official(aligned, prior.run_id)
+        with pytest.raises(ValueError, match='SPECK_OUTPUT_ROOT'):
+            validate_launch(PureWindowsPath(prior.output_root), gpu, recipe=aligned)
+        for launch_root, ident in ((root, prior.run_id), (prior.output_root, run_id)):
+            assert cli.main(['run', '--config', str(config), '--root', launch_root,
+                             '--id', ident, '--gpu-uuid', gpu]) == 2
+            assert capsys.readouterr().err == 'innovation1: invalid settings\n'
+    bad = tmp_path / 'unapproved-diffalign.json'
+    for modified in (
+        replace(old, tasks=aligned.tasks),  # Changing only the old diff is not a new identity.
+        replace(aligned, tasks=old.tasks),
+        replace(aligned, tasks=(replace(aligned.tasks[0], difference=0x8000000000000080),)),
+        replace(aligned, namespace=old.namespace),
+        replace(aligned, run_id=old.run_id),
+        replace(aligned, output_root=old.output_root),
+        replace(aligned, training=replace(aligned.training, dev_groups=100_000)),
+    ):
+        assert modified.run_id is not None
+        with pytest.raises(ValueError, match='CONFIG_EXACT'):
+            official(modified, modified.run_id)
+        bad.write_text(json.dumps(modified.to_dict()), encoding='ascii')
+        with pytest.raises(ValueError, match='CONFIG_EXACT'):
+            load_config(bad)
+        assert cli.main(['check', '--config', str(bad)]) == 2
+        assert capsys.readouterr().err == 'innovation1: invalid settings\n'
+
+
+@pytest.mark.parametrize(('rounds', 'fault', 'diffalign'), [
+    (6, '', False), (6, 'dev-save', False), (6, 'reload-table', False),
+    (8, '', False), (9, '', False), pytest.param(8, '', True, id='r8-diffalign'),
+])
 def test_speck_fresh_fit_owner_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                        capsys: pytest.CaptureFixture[str], fault: str,
-                                       rounds: int) -> None:
+                                       rounds: int, diffalign: bool) -> None:
     from cipher_lab_plugins.innovation1 import application, cli
     from cipher_lab_plugins.innovation1.config import Task, load_config
     from cipher_lab_plugins.innovation1.four_single import training
@@ -168,8 +250,12 @@ def test_speck_fresh_fit_owner_evidence(tmp_path: Path, monkeypatch: pytest.Monk
     from cipher_lab.execution import Clocks, Meter
 
     # Nine balanced training chunks and one held-out chunk. Eval has 8+4 DEV rows.
-    official = load_config(CONFIG if rounds == 6 else CONFIG.with_stem(f'{CONFIG.stem}-r{rounds}'))
+    config = (CONFIG.with_stem(f'{CONFIG.stem}-r8-diffalign') if diffalign else
+              CONFIG if rounds == 6 else CONFIG.with_stem(f'{CONFIG.stem}-r{rounds}'))
+    official = load_config(config)
     assert isinstance(official, SpeckRecipe)
+    difference = 0x0000008080000000 if diffalign else 0x0000008000000000
+    assert official.tasks[0].difference == difference
     recipe = replace(official, training=replace(official.training, epochs=3, batches_per_epoch=9,
                      batch_groups=12, dev_groups=12, test_groups=16, eval_batch_groups=8))
     clock = Clocks()
@@ -181,6 +267,7 @@ def test_speck_fresh_fit_owner_evidence(tmp_path: Path, monkeypatch: pytest.Monk
     model = tmp_path / 'models' / recipe.run_id / f'{SLOT}.pt'
     draws: list[bytes] = []
     oracle_calls: list[tuple[int, ...]] = []
+    generations: list[tuple[str, int, int]] = []
     domains: list[tuple[str, int, str]] = []
     seen: dict[int, list[int]] = {}
     dev_shape: list[int] = []
@@ -235,6 +322,22 @@ def test_speck_fresh_fit_owner_evidence(tmp_path: Path, monkeypatch: pytest.Monk
     monkeypatch.setattr(data, 'derive_seed', fake_seed)
     monkeypatch.setattr(random, 'Random', FakeRandom)
     monkeypatch.setattr(np.random, 'default_rng', FakeReplayRng)
+    generate = data.Provider._generate
+
+    def tracked_generate(self: data.Provider, split: str, index: int, size: int) -> data.PairBatch:
+        assert self.task == recipe.tasks[0] and self.task.difference == difference
+        if split == 'test':
+            assert restored
+            persisted = json.loads(run.read_bytes())['summary']['persisted_reload']
+            assert persisted['sha256'] == sha256(model.read_bytes()).hexdigest()
+        start = len(oracle_calls)
+        batch = generate(self, split, index, size)
+        assert [a ^ b == difference for a, b in oracle_calls[start:]] == [
+            bool(v) for v in batch.labels[:, 0]]
+        generations.append((split, index, self.task.difference))
+        return batch
+
+    monkeypatch.setattr(data.Provider, '_generate', tracked_generate)
 
     class FakeRuntime:
         def metadata(self) -> dict[str, Any]:
@@ -317,6 +420,8 @@ def test_speck_fresh_fit_owner_evidence(tmp_path: Path, monkeypatch: pytest.Monk
         assert not any(split == 'test' for split, _, _ in domains)
         return
     assert saved['status'] == 'SUCCEEDED' and summary['reason'] == 'COMPLETE'
+    assert generations == ([('train', i, difference) for i in range(10)]
+                           + [('test', i, difference) for i in range(2)])
     assert checkpoint_epochs == [1, 2] and summary['best']['epoch'] == 2
     assert dev_shape == [8, 4] * 3
     assert rates[0] == .001 and rates[-1] == .0001
@@ -342,11 +447,17 @@ def test_speck_fresh_fit_owner_evidence(tmp_path: Path, monkeypatch: pytest.Monk
         (0, 'sample'), (0, 'shuffle'), (1, 'sample'), (1, 'shuffle')}
 
 
-def test_speck_model_gathers_three_views_and_binds_tables(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize('diffalign', [False, True], ids=['original', 'diffalign'])
+def test_speck_model_gathers_three_views_and_binds_tables(monkeypatch: pytest.MonkeyPatch,
+                                                        diffalign: bool) -> None:
     import torch
     from cipher_lab_plugins.innovation1.checkpoint import encode
     from cipher_lab_plugins.innovation1.four_single.models import build, geometry, load_state
-    from cipher_lab_plugins.innovation1.four_single.speck_config import SPECK
+    from cipher_lab_plugins.innovation1.four_single.speck_config import (
+        SPECK,
+        SPECK_R8_10M,
+        SPECK_R8_DIFFALIGN,
+    )
     from cipher_lab_plugins.innovation1.four_single.speck_runtime import SpeckM
     from torch import Tensor, nn
 
@@ -362,14 +473,21 @@ def test_speck_model_gathers_three_views_and_binds_tables(monkeypatch: pytest.Mo
 
     monkeypatch.setattr(nn.Conv1d, 'reset_parameters', zero_parameters)
     monkeypatch.setattr(nn.Linear, 'reset_parameters', zero_parameters)
-    model = cast(SpeckM, build(SPECK, SpeckM))
+    recipe = SPECK_R8_DIFFALIGN if diffalign else SPECK
+    model = cast(SpeckM, build(recipe, SpeckM))
     assert model.read_tables() == LOOKUP
+    if diffalign:
+        baseline = cast(SpeckM, build(SPECK_R8_10M, SpeckM))
+        assert geometry(model) == geometry(baseline)
+        for name, value in model.named_buffers():
+            assert torch.equal(value, baseline.get_buffer(name))
     identity: dict[str, object] = {'geometry': geometry(model)}
     state = model.state_dict()
     raw = encode(identity, state)
-    loaded = cast(SpeckM, build(SPECK, SpeckM))
+    loaded = cast(SpeckM, build(recipe, SpeckM))
     load_state(loaded, raw, identity)
     assert loaded.read_tables() == LOOKUP
+    fixed = {name: value.clone() for name, value in loaded.named_buffers()}
     changed = state['speck_word'].clone()
     changed[0, 0] = 64
     with pytest.raises(ValueError, match='CHECKPOINT_INVALID'):
@@ -410,7 +528,8 @@ def test_speck_model_gathers_three_views_and_binds_tables(monkeypatch: pytest.Mo
     bits[2, 0, 1, 49] = 1
     card = torch.tensor(public_features('SPECK'))
     with torch.no_grad():
-        assert torch.equal(loaded(bits, card, rounds=6), torch.full((4, 1), 4.))
+        assert torch.equal(loaded(bits, card, rounds=recipe.tasks[0].rounds),
+                           torch.full((4, 1), 4.))
     triplet = torch.cat((bits[:, 0], (bits[:, 0, :1] != bits[:, 0, 1:]).float()), dim=1)
     for branch, table in (('word', speck_word_table()),
                           ('nibble', neighborhood_indices('nibble').tolist())):
@@ -422,3 +541,6 @@ def test_speck_model_gathers_three_views_and_binds_tables(monkeypatch: pytest.Mo
         assert torch.equal(gathered[branch], expected.reshape(4, 27, 64))
         assert relations[branch].shape == (4, 9, 64)
         assert torch.count_nonzero(relations[branch]).item() == 0
+    assert set(dict(loaded.named_buffers())) == set(fixed)
+    assert all(torch.equal(value, loaded.get_buffer(name)) for name, value in fixed.items())
+    assert loaded.read_tables() == LOOKUP
