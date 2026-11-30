@@ -49,7 +49,8 @@ def test_speck_check_and_admission(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert capsys.readouterr().err == 'innovation1: invalid settings\n'
     validate_launch(PureWindowsPath(recipe['output_root']), recipe['gpu_uuid'])
     monkeypatch.setattr(cli, 'validate_speck_launch',
-                        lambda root, gpu: validate_launch(PureWindowsPath(root), gpu))
+                        lambda root, gpu, *, recipe: validate_launch(
+                            PureWindowsPath(root), gpu, recipe=recipe))
     monkeypatch.setattr(application, 'make_resources', forbidden)
     for index, value in ((6, 'incorrect-id'), (8, 'GPU-00000000-0000-0000-0000-000000000000')):
         wrong = args.copy()
@@ -64,15 +65,63 @@ def test_speck_check_and_admission(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert main(['check', '--config', str(bad)]) == 2
 
 
-@pytest.mark.parametrize('fault', ['', 'dev-save', 'reload-table'])
+@pytest.mark.parametrize('rounds', [8, 9])
+def test_speck_frontier_recipe(rounds: int, tmp_path: Path,
+                               monkeypatch: pytest.MonkeyPatch,
+                               capsys: pytest.CaptureFixture[str]) -> None:
+    from cipher_lab_plugins.innovation1 import cli
+    from cipher_lab_plugins.innovation1.four_single.speck_config import validate_launch
+
+    from cipher_lab.artifacts import RunStore
+
+    stem = CONFIG.stem
+    config = CONFIG.with_stem(f'{stem}-r{rounds}')
+    run_id = f'{stem}-r{rounds}-20261130-01'
+    assert cli.main(['check', '--config', str(config)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    recipe = out['recipe']
+    assert recipe['run_id'] == run_id
+    assert recipe['tasks'] == [{'cipher': 'SPECK', 'rounds': rounds, 'difference': 0x8000000000}]
+    baseline = json.loads(CONFIG.read_text())
+    for key in ('training', 'resources', 'model', 'optimizer', 'seeds', 'selection', 'routing'):
+        assert recipe[key] == baseline[key]
+    assert recipe['namespace'] != baseline['namespace']
+    assert [out['estimate'][key] for key in (
+        'fits', 'optimizer_updates', 'real_blocks', 'forward_rows',
+    )] == [1, 1_800, 2_524_288, 10_262_144]
+
+    other = 17 - rounds
+    other_config = json.loads(CONFIG.with_stem(f'{stem}-r{other}').read_text())
+    assert recipe['namespace'] != other_config['namespace']
+    monkeypatch.setattr(RunStore, 'claim', forbidden)
+    monkeypatch.setattr(cli, 'validate_speck_launch',
+                        lambda root, gpu, *, recipe: validate_launch(
+                            PureWindowsPath(root), gpu, recipe=recipe))
+    for root, ident in ((recipe['output_root'], other_config['run_id']),
+                        (other_config['output_root'], run_id)):
+        args = ['run', '--config', str(config), '--root', root,
+                '--id', ident, '--gpu-uuid', recipe['gpu_uuid']]
+        assert cli.main(args) == 2
+        assert capsys.readouterr().err == 'innovation1: invalid settings\n'
+    bad = tmp_path / 'unapproved.json'
+    task = recipe['tasks'][0]
+    for modified in (dict(task, rounds=7), dict(task, difference=0x8080000000)):
+        bad.write_text(json.dumps(dict(recipe, tasks=[modified])))
+        assert cli.main(['check', '--config', str(bad)]) == 2
+        capsys.readouterr()
+
+
+@pytest.mark.parametrize(('rounds', 'fault'), [(6, ''), (6, 'dev-save'), (6, 'reload-table'),
+                                               (8, ''), (9, '')])
 def test_speck_fresh_fit_owner_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-                                       capsys: pytest.CaptureFixture[str], fault: str) -> None:
+                                       capsys: pytest.CaptureFixture[str], fault: str,
+                                       rounds: int) -> None:
     from cipher_lab_plugins.innovation1 import application, cli
-    from cipher_lab_plugins.innovation1.config import Task
+    from cipher_lab_plugins.innovation1.config import Task, load_config
     from cipher_lab_plugins.innovation1.four_single import training
     from cipher_lab_plugins.innovation1.four_single.config import make_policy
     from cipher_lab_plugins.innovation1.four_single.data import Pools
-    from cipher_lab_plugins.innovation1.four_single.speck_config import SPECK
+    from cipher_lab_plugins.innovation1.four_single.speck_config import SpeckRecipe
     from cipher_lab_plugins.innovation1.resources import Resources
     from cipher_lab_plugins.innovation1.single_train import data
 
@@ -80,7 +129,9 @@ def test_speck_fresh_fit_owner_evidence(tmp_path: Path, monkeypatch: pytest.Monk
     from cipher_lab.execution import Clocks, Meter
 
     # Nine balanced training chunks and one held-out chunk. Eval has 8+4 DEV rows.
-    recipe = replace(SPECK, training=replace(SPECK.training, epochs=3, batches_per_epoch=9,
+    official = load_config(CONFIG if rounds == 6 else CONFIG.with_stem(f'{CONFIG.stem}-r{rounds}'))
+    assert isinstance(official, SpeckRecipe)
+    recipe = replace(official, training=replace(official.training, epochs=3, batches_per_epoch=9,
                      batch_groups=12, dev_groups=12, test_groups=16, eval_batch_groups=8))
     clock = Clocks()
     res = Resources(Meter(make_policy(recipe, clock), clock, lambda: 0))
@@ -135,8 +186,9 @@ def test_speck_fresh_fit_owner_evidence(tmp_path: Path, monkeypatch: pytest.Monk
         draws.append(raw)
         return raw
 
-    def fake_oracle(points: tuple[int, ...], key: tuple[int, ...], rounds: int) -> tuple[int, ...]:
-        assert len(points) == 2 and rounds == 6
+    def fake_oracle(points: tuple[int, ...], key: tuple[int, ...],
+                    encryption_rounds: int) -> tuple[int, ...]:
+        assert len(points) == 2 and encryption_rounds == rounds
         assert key == (len(draws), 0x0b0a0908, 0x13121110, 0x1b1a1918)
         oracle_calls.append(points)
         return (len(draws), points[1])
@@ -208,12 +260,15 @@ def test_speck_fresh_fit_owner_evidence(tmp_path: Path, monkeypatch: pytest.Monk
         Pools(rec, {'SPECK': fake_oracle}, fake_private, meter), FakeRuntime()))
     monkeypatch.setattr(training, 'official', lambda rec, _: rec)
     monkeypatch.setattr(application, 'official_four_single', lambda rec, _: rec)
-    monkeypatch.setattr(application, 'validate_speck_launch', lambda *_: None)
+    monkeypatch.setattr(application, 'validate_speck_launch', lambda *_, **__: None)
     monkeypatch.setattr(application, 'prepare_device', lambda *_: None)
     application.execute(recipe, store, res, gpu_uuid=recipe.to_dict()['gpu_uuid'],
                         run_id=recipe.run_id)
     assert cli._finish(store, tmp_path, recipe.run_id, resources=res) == (4 if fault else 0)
     assert json.loads(capsys.readouterr().out)['report_status'] == 'SAVED'
+    numeral = {6: '六', 8: '八', 9: '九'}[rounds]
+    report = tmp_path / 'result' / recipe.run_id / 'report.md'
+    assert f'SPECK64/128 {numeral}轮单对' in report.read_text(encoding='utf-8')
     saved = json.loads(run.read_bytes())
     summary = saved['summary']
     if fault:

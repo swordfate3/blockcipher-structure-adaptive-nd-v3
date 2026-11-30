@@ -355,7 +355,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif isinstance(recipe, FourSingleRecipe):
             recipe = official_four_single(replace(recipe, run_id=args.id), args.id)
             if isinstance(recipe, SpeckRecipe):
-                validate_speck_launch(args.root, args.gpu_uuid)
+                validate_speck_launch(args.root, args.gpu_uuid, recipe=recipe)
             elif isinstance(recipe, InterleaveRecipe):
                 validate_interleave_launch(args.root, args.gpu_uuid, recipe=recipe)
             elif isinstance(recipe, ReplayRecipe):

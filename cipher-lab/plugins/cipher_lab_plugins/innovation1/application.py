@@ -160,7 +160,7 @@ def execute(recipe: Recipe | LayoutRecipe | FourSingleRecipe, store: RunStore, r
     elif isinstance(recipe, FourSingleRecipe):
         official_four_single(recipe, run_id)
         if isinstance(recipe, SpeckRecipe):
-            validate_speck_launch(store._root, gpu_uuid)
+            validate_speck_launch(store._root, gpu_uuid, recipe=recipe)
         elif isinstance(recipe, InterleaveRecipe):
             validate_interleave_launch(store._root, gpu_uuid, recipe=recipe)
         elif isinstance(recipe, ReplayRecipe):

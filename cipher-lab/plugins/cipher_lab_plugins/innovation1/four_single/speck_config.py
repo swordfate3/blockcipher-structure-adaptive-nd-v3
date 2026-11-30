@@ -42,6 +42,7 @@ class SpeckRecipe(FourSingleRecipe):
     namespace: str = NAMESPACE
     run_id: str = RUN_ID
     tasks: tuple[Task, ...] = (TASK,)
+    output_root: str = ROOT
     training: Training = replace(FOUR_SINGLE.training, batches_per_epoch=180, dev_groups=100_000)
     resources: Resources = replace(FOUR_SINGLE.resources, wall_seconds=3600)
     skinny_source: PoolSource | None = None
@@ -50,7 +51,7 @@ class SpeckRecipe(FourSingleRecipe):
         value = self._common_dict()
         del value['model']['skinny_nibble']
         value['selection']['metric'] = 'speck-dev-bce'
-        value.update(output_root=ROOT, gpu_uuid=GPU_UUID,
+        value.update(output_root=self.output_root, gpu_uuid=GPU_UUID,
                      data={'SPECK': dict(protocol='fresh-fixed-stratified-90-10-v1',
                                          namespace=self.namespace, test_domain='test',
                                          key_protocol='one-independent-128-bit-key-per-pair')},
@@ -60,17 +61,25 @@ class SpeckRecipe(FourSingleRecipe):
 
 
 SPECK = SpeckRecipe()
+SPECK_RECIPES = (SPECK, *(
+    replace(SPECK, tasks=(replace(TASK, rounds=rounds),),
+            namespace=f'{NAMESPACE}-r{rounds}',
+            run_id=f'innovation1-speck64-single-pair-r{rounds}-20261130-01',
+            output_root=rf'G:\lxy\shared-m-cipher-nd-runs\20261130-speck64-single-pair-r{rounds}-01')
+    for rounds in (8, 9)
+))
 
 
 def official(recipe: SpeckRecipe, run_id: str) -> SpeckRecipe:
-    if (type(recipe) is not SpeckRecipe or run_id != RUN_ID or recipe != SPECK
-            or canonical(recipe.to_dict()) != canonical(SPECK.to_dict())):
-        raise ValueError('CONFIG_EXACT')
-    return SPECK
+    for expected in SPECK_RECIPES:
+        if (type(recipe) is SpeckRecipe and run_id == expected.run_id and recipe == expected
+                and canonical(recipe.to_dict()) == canonical(expected.to_dict())):
+            return expected
+    raise ValueError('CONFIG_EXACT')
 
 
-def validate_launch(root: PurePath, gpu_uuid: str) -> None:
-    if not root.is_absolute() or PureWindowsPath(root) != PureWindowsPath(ROOT):
+def validate_launch(root: PurePath, gpu_uuid: str, *, recipe: SpeckRecipe = SPECK) -> None:
+    if not root.is_absolute() or PureWindowsPath(root) != PureWindowsPath(recipe.output_root):
         raise ValueError('SPECK_OUTPUT_ROOT')
     if gpu_uuid.casefold() != GPU_UUID.casefold():
         raise ValueError('SPECK_GPU_UUID')

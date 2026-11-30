@@ -64,8 +64,12 @@ def render(saved: dict[str, Any]) -> dict[str, bytes]:
     independent = method == INDEPENDENT_METHOD
     interleave = method in INTERLEAVE_METHODS
     speck = method == SPECK_METHOD
-    title = ('创新1 · SPECK64/128 六轮单对' if speck else '创新1 · 单算法独立 B/C'
-             if independent else '创新1 · 四任务单对共享 M')
+    if speck:
+        rounds = saved['recipe']['tasks'][0]['rounds']
+        numeral = {6: '六', 8: '八', 9: '九'}[rounds]
+        title = f'创新1 · SPECK64/128 {numeral}轮单对'
+    else:
+        title = '创新1 · 单算法独立 B/C' if independent else '创新1 · 四任务单对共享 M'
     best = summary.get('best', {})
     tests = summary.get('test', {})
     rows, bars = [], []

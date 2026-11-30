@@ -156,13 +156,13 @@ def official(recipe: FourSingleRecipe, run_id: str) -> FourSingleRecipe:
 
 
 def estimate(recipe: FourSingleRecipe) -> dict[str, int]:
-    from .speck_config import TASK as SPECK_TASK
-    from .speck_config import SpeckRecipe
+    from .speck_config import SPECK_RECIPES, SpeckRecipe
 
     n = single_estimate(recipe)  # shared geometry validation (including stratified 90/10)
     speck = type(recipe) is SpeckRecipe
     if speck:
-        if recipe.tasks != (SPECK_TASK,) or recipe.skinny_source is not None:
+        if (recipe.tasks not in tuple(item.tasks for item in SPECK_RECIPES)
+                or recipe.skinny_source is not None):
             raise ValueError('POOL_RECIPE')
     elif recipe.tasks != TASKS or recipe.skinny_source is None:
         raise ValueError('POOL_RECIPE')
