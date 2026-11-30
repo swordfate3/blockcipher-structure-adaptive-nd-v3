@@ -111,6 +111,45 @@ def test_speck_frontier_recipe(rounds: int, tmp_path: Path,
         capsys.readouterr()
 
 
+def test_speck_r8_10m_recipe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                             capsys: pytest.CaptureFixture[str]) -> None:
+    from cipher_lab_plugins.innovation1 import cli
+    from cipher_lab_plugins.innovation1.four_single.speck_config import validate_launch
+
+    from cipher_lab.artifacts import RunStore
+
+    config = CONFIG.with_stem(f'{CONFIG.stem}-r8-10m')
+    assert cli.main(['check', '--config', str(config)]) == 0
+    checked = json.loads(capsys.readouterr().out)
+    reference = json.loads(CONFIG.with_stem(f'{CONFIG.stem}-r8').read_text())
+    recipe, counts = checked['recipe'], checked['estimate']
+    for key in ('tasks', 'model', 'optimizer', 'seeds', 'selection', 'routing', 'gpu_uuid'):
+        assert recipe[key] == reference[key]
+    for key in ('namespace', 'run_id', 'output_root'):
+        assert recipe[key] != reference[key]
+    assert recipe['training'] == dict(reference['training'], batches_per_epoch=1800,
+                                      dev_groups=1_000_000)
+    assert recipe['resources'] == dict(reference['resources'], wall_seconds=8400)
+    assert [counts[k] for k in ('fits', 'retries', 'fixed_train_rows_each', 'fixed_dev_rows_each',
+                                'test_rows_each', 'optimizer_updates', 'train_rows',
+                                'forward_rows', 'real_blocks')] == [
+        1, 0, 9_000_000, 1_000_000, 262_144, 18_000, 90_000_000, 100_262_144, 20_524_288,
+    ]
+    monkeypatch.setattr(RunStore, 'claim', forbidden)
+    monkeypatch.setattr(cli, 'validate_speck_launch',
+                        lambda root, gpu, *, recipe: validate_launch(
+                            PureWindowsPath(root), gpu, recipe=recipe))
+    for root, ident in ((recipe['output_root'], reference['run_id']),
+                        (reference['output_root'], recipe['run_id'])):
+        assert cli.main(['run', '--config', str(config), '--root', root,
+                         '--id', ident, '--gpu-uuid', recipe['gpu_uuid']]) == 2
+        assert capsys.readouterr().err == 'innovation1: invalid settings\n'
+    bad = tmp_path / 'inconsistent-size.json'
+    recipe['training']['dev_groups'] = 100_000
+    bad.write_text(json.dumps(recipe), encoding='ascii')
+    assert cli.main(['check', '--config', str(bad)]) == 2
+
+
 @pytest.mark.parametrize(('rounds', 'fault'), [(6, ''), (6, 'dev-save'), (6, 'reload-table'),
                                                (8, ''), (9, '')])
 def test_speck_fresh_fit_owner_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
