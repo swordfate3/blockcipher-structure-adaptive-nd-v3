@@ -1,0 +1,81 @@
+{
+  "method": "direct-block-simon32-r4-mlp-10m-v1",
+  "cipher": "SIMON32/64",
+  "rounds": 4,
+  "plaintext_bits": 32,
+  "target_column_msb0": 0,
+  "label": "absolute-cipher-bit",
+  "slots": [
+    "r1-small",
+    "r1-large",
+    "r2-small",
+    "r2-large"
+  ],
+  "fits": 4,
+  "repeats": 2,
+  "dense_layers": [
+    32,
+    128,
+    187,
+    1
+  ],
+  "parameters": 28535,
+  "train_unique_rows": {
+    "small": 65536,
+    "large": 10000000
+  },
+  "train_presentations_per_fit": 10000000,
+  "updates_per_fit": 39063,
+  "dev_rows": 8192,
+  "test_rows": 32768,
+  "batch_size": 256,
+  "allow_partial_batch": true,
+  "dev_steps": [
+    256,
+    2048,
+    4608,
+    7680,
+    16384,
+    32768,
+    39063
+  ],
+  "selection": "single-bit-DEV-BCE/earliest-min",
+  "key_policy": "one-distinct-synthetic-key-per-repeat/data-only",
+  "sampling": "unique-uint32/cross-panel-and-split-unique/small-train-prefix-of-large",
+  "order": "same-first-65536/large-sequential-as-drawn/small-repeat-permutations",
+  "data_seed": 2026113004,
+  "order_seed": 2026113005,
+  "init_seeds": [
+    71,
+    73
+  ],
+  "test_admission": "after-all-four-strict-disk-restores",
+  "optimizer": "Adam",
+  "lr": 0.001,
+  "betas": [
+    0.9,
+    0.999
+  ],
+  "eps": 1e-08,
+  "clip": 1.0,
+  "weight_decay": 0.0,
+  "dtype": "FP32",
+  "tf32": false,
+  "amp": false,
+  "baseline": "per-arm TRAIN frequency and majority/tie-zero",
+  "kat_real_blocks": 2,
+  "count_caps": {
+    "real_blocks": 20081922,
+    "null_words": 0,
+    "optimizer_updates": 156252,
+    "forward_rows": 40360448
+  },
+  "wall_seconds": 3600,
+  "cpu_seconds": 14400,
+  "rss_bytes": 8589934592,
+  "output_bytes": 268435456,
+  "checkpoint_bytes": 16777216,
+  "gpu_device": "cuda:0",
+  "gpu_uuid": "GPU-f80e8056-5b1a-a0c7-9b34-fb86b20206d5",
+  "retry_count": 0
+}

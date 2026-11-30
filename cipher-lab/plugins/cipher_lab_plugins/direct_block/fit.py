@@ -43,6 +43,7 @@ class FitSettings:
     record_train_bce: bool = True       # existing adapters return None from backward
     early_stopping: Settings | None = None
     allow_partial_batch: bool = False
+    dev_steps: tuple[int, ...] | None = None
 
     def __post_init__(self) -> None:
         values: tuple[int, ...] = (self.epochs, self.batch_size, self.checkpoint_bytes)
@@ -53,6 +54,13 @@ class FitSettings:
         if (type(self.allow_partial_batch) is not bool
                 or (self.allow_partial_batch and self.dev_every_steps is not None)):
             raise ValueError('partial batches require epoch DEV')
+        steps = self.dev_steps
+        if steps is not None and (
+                self.dev_every_steps is not None or self.early_stopping is not None
+                or not isinstance(steps, tuple) or not steps
+                or any(type(n) is not int or n <= 0 for n in steps)
+                or any(a >= b for a, b in zip(steps, steps[1:]))):
+            raise ValueError('invalid fixed DEV schedule')
         stop = self.early_stopping
         if stop is not None and (self.dev_every_steps is not None
                                  or self.epochs < stop.warmup_epochs):
@@ -130,6 +138,9 @@ def fit(train: BatchPanel, dev: BatchPanel, engine: Engine, order: Callable[[int
     rows = len(train)
     if not rows or (rows % batch and not settings.allow_partial_batch) or not len(dev):
         raise ValueError('invalid fit panel size')
+    fixed = settings.dev_steps
+    if fixed is not None and fixed[-1] != ((rows + batch - 1) // batch) * settings.epochs:
+        raise ValueError('fixed DEV schedule must end at final update')
     best: Best | None = None
     best_bce = math.inf
     curve: list[dict[str, object]] = []
@@ -170,14 +181,17 @@ def fit(train: BatchPanel, dev: BatchPanel, engine: Engine, order: Callable[[int
                 engine.update()
                 meter.complete('optimizer_updates', 1)
             every = settings.dev_every_steps
-            if (step % every != 0 if every is not None else start + batch < rows):
+            if fixed is not None:
+                if step not in fixed:
+                    continue
+            elif (step % every != 0 if every is not None else start + batch < rows):
                 continue
             phase('DEV')
             assert_source(store)
             bce, full = _dev(dev, engine, settings, meter)
             meter.check()
             point: dict[str, object] = {'step': step, 'bce': bce}
-            if every is None:
+            if every is None and fixed is None:
                 point.update(epoch=epoch + 1, full_bce=full)
                 if settings.selected_columns is not None:
                     point['active_bce'] = bce
@@ -199,7 +213,7 @@ def fit(train: BatchPanel, dev: BatchPanel, engine: Engine, order: Callable[[int
             termination = None
             if stopper is not None:
                 termination = stopper.observe(epoch + 1, {slot: bce})
-            if stopper is not None or settings.allow_partial_batch:
+            if stopper is not None or (settings.allow_partial_batch and start + batch >= rows):
                 arm['epochs_completed'] = epoch + 1
             if termination is not None:
                 arm['stop_reason'] = termination
