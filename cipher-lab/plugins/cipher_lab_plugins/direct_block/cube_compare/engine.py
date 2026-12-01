@@ -1,7 +1,7 @@
 """FP32 device runtime for fixed cube models; never constructs labels."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Literal, cast
 
 import numpy as np
@@ -14,6 +14,7 @@ from cipher_lab_plugins.direct_block.model import DirectBlockMLP
 from . import checkpoint
 from .config import (
     BETAS,
+    CHECKPOINT_BYTES,
     CLIP,
     CPU_THREADS,
     DIRECT_METHOD,
@@ -95,18 +96,27 @@ def _lstm_engine(identity: str, *, direct: bool = False) -> TorchEngine:
     return TorchEngine(model, torch.device(GPU_DEVICE), identity=identity)
 
 
+OptimizerFactory = Callable[[Iterable[nn.Parameter]], torch.optim.Optimizer]
+
+
 class TorchEngine:
     def __init__(self, model: nn.Module, device: torch.device, *, identity: str,
-                 width: int = WIDTH) -> None:
+                 width: int = WIDTH, optimizer_factory: OptimizerFactory | None = None,
+                 clip: float | None = CLIP, checkpoint_bytes: int = CHECKPOINT_BYTES) -> None:
         if type(width) is not int or width not in (32, 64, WIDTH):
             raise ValueError('invalid cube engine width')
         self._width = width
         self._device = device
         self._model = model.to(device=device, dtype=torch.float32)
         self._identity = identity
-        self._optimizer = torch.optim.Adam(self._model.parameters(), lr=LR, betas=BETAS,
-                                           eps=EPS, weight_decay=WEIGHT_DECAY,
-                                           foreach=False, fused=False)
+        self._clip = clip
+        self._checkpoint_bytes = checkpoint_bytes
+        params = self._model.parameters()
+        self._optimizer = (
+            torch.optim.Adam(params, lr=LR, betas=BETAS, eps=EPS, weight_decay=WEIGHT_DECAY,
+                             foreach=False, fused=False)
+            if optimizer_factory is None else optimizer_factory(params)
+        )
 
     def _input(self, inputs: Floats) -> Tensor:
         if inputs.dtype != np.float32 or inputs.ndim != 2 or inputs.shape[1] != self._width:
@@ -130,7 +140,9 @@ class TorchEngine:
             if not bool(loss.isfinite()):
                 raise ValueError('invalid training loss')
             loss.backward()  # type: ignore[no-untyped-call]  # PyTorch stub
-            torch.nn.utils.clip_grad_norm_(self._model.parameters(), CLIP, error_if_nonfinite=True)
+            if self._clip is not None:
+                torch.nn.utils.clip_grad_norm_(self._model.parameters(), self._clip,
+                                               error_if_nonfinite=True)
             return value
 
         return backward
@@ -148,9 +160,11 @@ class TorchEngine:
             return cast(Floats, logits.cpu().numpy())
 
     def dump(self) -> bytes:
-        return checkpoint.dump(self._model, identity=self._identity)
+        return checkpoint.dump(self._model, identity=self._identity,
+                               max_bytes=self._checkpoint_bytes)
 
     def restore(self, raw: bytes) -> None:
-        checkpoint.restore(self._model, raw, identity=self._identity)
+        checkpoint.restore(self._model, raw, identity=self._identity,
+                           max_bytes=self._checkpoint_bytes)
         if self._device.type == 'cuda':
             torch.cuda.synchronize(self._device)

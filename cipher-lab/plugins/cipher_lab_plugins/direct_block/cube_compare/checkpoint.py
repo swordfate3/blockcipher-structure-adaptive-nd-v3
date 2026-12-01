@@ -9,8 +9,8 @@ from torch import Tensor, nn
 from .config import CHECKPOINT_BYTES
 
 
-def _size(raw: bytes) -> None:
-    if type(raw) is not bytes or not 0 < len(raw) <= CHECKPOINT_BYTES:
+def _size(raw: bytes, max_bytes: int) -> None:
+    if type(max_bytes) is not int or type(raw) is not bytes or not 0 < len(raw) <= max_bytes:
         raise ValueError('invalid checkpoint size')
 
 
@@ -32,18 +32,19 @@ def _validated(model: nn.Module, state: object) -> dict[str, Tensor]:
     return out
 
 
-def dump(model: nn.Module, *, identity: str) -> bytes:
+def dump(model: nn.Module, *, identity: str, max_bytes: int = CHECKPOINT_BYTES) -> bytes:
     state = {name: value.detach().cpu().contiguous().clone()
              for name, value in model.state_dict().items()}
     buffer = BytesIO()
     torch.save({'identity': identity, 'state': _validated(model, state)}, buffer)
     raw = buffer.getvalue()
-    _size(raw)
+    _size(raw, max_bytes)
     return raw
 
 
-def restore(model: nn.Module, raw: bytes, *, identity: str) -> None:
-    _size(raw)
+def restore(model: nn.Module, raw: bytes, *, identity: str,
+            max_bytes: int = CHECKPOINT_BYTES) -> None:
+    _size(raw, max_bytes)
     try:
         record = torch.load(BytesIO(raw), weights_only=True, map_location='cpu')
     except Exception:

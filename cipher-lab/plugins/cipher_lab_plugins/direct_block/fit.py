@@ -116,6 +116,50 @@ def _no_phase(value: str) -> None:
     pass
 
 
+def _training_order(order: Callable[[int], Indices], epoch: int, rows: int) -> Indices:
+    at = order(epoch)
+    if (at.shape != (rows,) or at.dtype != np.intp or at.min() != 0 or at.max() != rows - 1
+            or not (np.bincount(at) == 1).all()):
+        raise ValueError('invalid training permutation')
+    return at
+
+
+def _train_batch(
+    engine: Engine, x: Floats, y: Labels, meter: Meter,
+    train_total: float, train_rows: int, *, record_train_bce: bool,
+    batch_update: Callable[[Floats, Labels, Meter], float] | None = None,
+) -> tuple[float, int]:
+    if batch_update is None:
+        meter.reserve('forward_rows', len(x))
+        backward = engine.train_forward(x)
+        meter.complete('forward_rows', len(x))
+        meter.check()
+        loss = backward(y)
+        del backward
+    else:
+        meter.reserve('optimizer_updates', 1)
+        loss = batch_update(x, y, meter)
+        meter.complete('optimizer_updates', 1)
+    if record_train_bce:
+        if loss is None or not math.isfinite(loss) or loss < 0:
+            raise ValueError('invalid training BCE')
+        train_total += loss * len(x)
+        train_rows += len(x)
+    if batch_update is None:
+        meter.reserve('optimizer_updates', 1)
+        engine.update()
+        meter.complete('optimizer_updates', 1)
+    return train_total, train_rows
+
+
+def _checkpoint(engine: Engine, meter: Meter, max_bytes: int) -> bytes:
+    raw = engine.dump()
+    meter.check()
+    if type(raw) is not bytes or not 0 < len(raw) <= max_bytes:
+        raise ValueError('invalid checkpoint size')
+    return raw
+
+
 def fit(train: BatchPanel, dev: BatchPanel, engine: Engine, order: Callable[[int], Indices],
         slot: str, arm: dict[str, object], summary: dict[str, object], settings: FitSettings,
         meter: Meter, store: RunStore, *, phase: Callable[[str], None] = _no_phase,
@@ -139,36 +183,17 @@ def fit(train: BatchPanel, dev: BatchPanel, engine: Engine, order: Callable[[int
     stopper = (EarlyStopping((slot,), settings.early_stopping, epoch_ceiling=settings.epochs)
                if settings.early_stopping is not None else None)
     for epoch in range(settings.epochs):
-        at = order(epoch)
-        if (at.shape != (rows,) or at.dtype != np.intp or at.min() != 0 or at.max() != rows - 1
-                or not (np.bincount(at) == 1).all()):
-            raise ValueError('invalid training permutation')
+        at = _training_order(order, epoch, rows)
         train_total = 0.
         train_rows = 0
         for start in range(0, rows, batch):
             step += 1
             phase('TRAIN')
             x, y = train.batch(at[start:start + batch])
-            if batch_update is None:
-                meter.reserve('forward_rows', len(x))
-                backward = engine.train_forward(x)
-                meter.complete('forward_rows', len(x))
-                meter.check()
-                loss = backward(y)
-                del backward
-            else:
-                meter.reserve('optimizer_updates', 1)
-                loss = batch_update(x, y, meter)
-                meter.complete('optimizer_updates', 1)
-            if settings.record_train_bce:
-                if loss is None or not math.isfinite(loss) or loss < 0:
-                    raise ValueError('invalid training BCE')
-                train_total += loss * len(x)
-                train_rows += len(x)
-            if batch_update is None:
-                meter.reserve('optimizer_updates', 1)
-                engine.update()
-                meter.complete('optimizer_updates', 1)
+            train_total, train_rows = _train_batch(
+                engine, x, y, meter, train_total, train_rows,
+                record_train_bce=settings.record_train_bce, batch_update=batch_update,
+            )
             every = settings.dev_every_steps
             if (step % every != 0 if every is not None else start + batch < rows):
                 continue
@@ -187,10 +212,7 @@ def fit(train: BatchPanel, dev: BatchPanel, engine: Engine, order: Callable[[int
             improved = bce < best_bce
             if improved:
                 phase('BEST_SAVE')
-                raw = engine.dump()
-                meter.check()
-                if type(raw) is not bytes or not 0 < len(raw) <= settings.checkpoint_bytes:
-                    raise ValueError('invalid checkpoint size')
+                raw = _checkpoint(engine, meter, settings.checkpoint_bytes)
                 digest = sha256(raw).hexdigest()
                 ref = store.write_model(slot, raw, replace=best is not None)
                 del raw
@@ -213,6 +235,69 @@ def fit(train: BatchPanel, dev: BatchPanel, engine: Engine, order: Callable[[int
             if termination is not None:
                 return best
     return best
+
+
+def fit_final(train: BatchPanel, engine: Engine, order: Callable[[int], Indices],
+              slot: str, arm: dict[str, object], summary: dict[str, object], settings: FitSettings,
+              meter: Meter, store: RunStore, *, phase: Callable[[str], None] = _no_phase) -> Best:
+    """Log full training epochs including tail batches, then save the final weights once.
+
+    This path requires training BCE from the engine and accepts only training settings.
+    Use reload_best to verify and restore the returned checkpoint before evaluation.
+    """
+    if (settings.selected_columns is not None or settings.dev_every_steps is not None
+            or settings.early_stopping is not None or not settings.record_train_bce):
+        raise ValueError('invalid final fit settings')
+    rows, batch = len(train), settings.batch_size
+    if not rows:
+        raise ValueError('invalid fit panel size')
+    meter.check()
+    assert_source(store)
+    curve: list[dict[str, object]] = []
+    arm['train'] = curve
+    step = 0
+    for epoch in range(settings.epochs):
+        meter.check()
+        at = _training_order(order, epoch, rows)
+        train_total = 0.
+        train_rows = 0
+        for start in range(0, rows, batch):
+            phase('TRAIN')
+            meter.check()
+            indices = at[start:start + batch]
+            x, y = train.batch(indices)
+            if len(x) != len(indices) or len(y) != len(indices):
+                raise ValueError('invalid training batch size')
+            train_total, train_rows = _train_batch(
+                engine, x, y, meter, train_total, train_rows, record_train_bce=True,
+            )
+            step += 1
+        meter.check()
+        assert_source(store)
+        meter.check()
+        point: dict[str, object] = {
+            'epoch': epoch + 1, 'step': step, 'train_bce': train_total / train_rows,
+        }
+        curve.append(point)
+        arm['epochs_completed'] = epoch + 1
+        counts = meter.snapshot()
+        store.write_snapshot({'counts': counts, 'summary': summary})
+        meter.check()
+        store.append_event({'kind': 'epoch', 'counts': counts, 'summary': {**point, 'slot': slot}})
+
+    phase('FINAL_SAVE')
+    meter.check()
+    raw = _checkpoint(engine, meter, settings.checkpoint_bytes)
+    digest = sha256(raw).hexdigest()
+    assert_source(store)
+    meter.check()
+    ref = store.write_model(slot, raw)
+    del raw
+    meter.check()
+    arm['selected'] = {**curve[-1], 'ref': ref, 'sha256': digest}
+    store.write_snapshot({'counts': meter.snapshot(), 'summary': summary})
+    meter.check()
+    return ref, digest
 
 
 def reload_best(engine: Engine, best: Best | None, arm: dict[str, object],

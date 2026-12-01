@@ -1,0 +1,113 @@
+{
+  "method": "direct-block-present80-kimura-lstm-v1",
+  "reference": "ePrint 2021/401 tables 7 and 12, appendix C.2",
+  "cipher": "PRESENT-80",
+  "rounds": [
+    1,
+    3,
+    4
+  ],
+  "slots": [
+    "r1-final",
+    "r3-final",
+    "r4-final"
+  ],
+  "fits": 3,
+  "matrix": {
+    "1": {
+      "layers": 5,
+      "width": 400,
+      "optimizer": "Adam",
+      "lr": 0.001,
+      "train_rows": 32768,
+      "updates": 13200
+    },
+    "3": {
+      "layers": 6,
+      "width": 300,
+      "optimizer": "RMSprop",
+      "lr": 0.001,
+      "train_rows": 524288,
+      "updates": 209800
+    },
+    "4": {
+      "layers": 4,
+      "width": 300,
+      "optimizer": "Adam",
+      "lr": 0.01,
+      "train_rows": 524288,
+      "updates": 209800
+    }
+  },
+  "plaintext_bits": 64,
+  "output_bits": 64,
+  "label": "absolute-ciphertext-with-final-whitening/MSB0",
+  "sampling": "uniform without replacement, disjoint TRAIN/TEST, shared TRAIN prefix and TEST",
+  "key_policy": "one OS-entropy synthetic 80-bit key, fixed across rounds, label-side only",
+  "test_rows": 65536,
+  "test_denominator_bits": 4194304,
+  "input": "16 consecutive MSB0 steps with 4 plaintext bits each",
+  "model": "unidirectional LSTM; final hidden state to 64 independent linear logits",
+  "init_seed": 71,
+  "initialization": "PyTorch defaults",
+  "order_seed": 20261201,
+  "order": "SeedSequence([order_seed, zero_based_epoch])",
+  "epochs": 100,
+  "batch_size": 250,
+  "keep_tail_batch": true,
+  "loss": "BCE with logits over all 64 bits",
+  "dtype": "FP32",
+  "amp": false,
+  "tf32": false,
+  "optimizer_settings": {
+    "Adam": {
+      "betas": [
+        0.9,
+        0.999
+      ],
+      "eps": 1e-07
+    },
+    "RMSprop": {
+      "alpha": 0.9,
+      "momentum": 0.0,
+      "centered": false,
+      "eps": 1e-07
+    }
+  },
+  "weight_decay": 0.0,
+  "grad_clip": null,
+  "selection": "final epoch only; no DEV",
+  "test_admission": "after final model write, SHA verification and strict reload",
+  "prediction": "logits >= 0; ties predict 1",
+  "primary": "block_accuracy",
+  "block_accuracy": "correct_blocks / rows",
+  "accuracy": "correct_bits / total_bits",
+  "paper_threshold": "block_accuracy > 1/(2^64 - q); at least one block on this TEST",
+  "ci": {
+    "method": "Hoeffding-Bonferroni",
+    "alpha": 0.05,
+    "family": 3,
+    "unit": "plaintext"
+  },
+  "constant": "TRAIN bitwise majority (ties 0); BCE uses TRAIN Jeffreys frequencies",
+  "positive_control": "stop after round 1 if there are zero correct blocks",
+  "round_4_admission": "independent of the round 3 scientific result",
+  "kat_real_blocks": 16,
+  "count_caps": {
+    "real_blocks": 1277968,
+    "null_words": 0,
+    "optimizer_updates": 432800,
+    "forward_rows": 108331008
+  },
+  "train_presentations": 108134400,
+  "wall_seconds": 21600,
+  "cpu_seconds": 86400,
+  "rss_bytes": 8589934592,
+  "output_bytes": 536870912,
+  "checkpoint_bytes": 33554432,
+  "gpu_device": "cuda:0",
+  "gpu_uuid": "GPU-f80e8056-5b1a-a0c7-9b34-fb86b20206d5",
+  "physical_gpu_index": 1,
+  "gpu_free_bytes_min": 17179869184,
+  "retry_count": 0
+}
