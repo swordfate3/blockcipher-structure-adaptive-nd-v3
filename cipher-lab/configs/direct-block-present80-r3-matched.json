@@ -1,0 +1,88 @@
+{
+  "amp": false,
+  "architectures": {
+    "lstm": {
+      "bits_per_step": 4,
+      "layers": 6,
+      "readout": "last hidden state to 64 linear logits",
+      "steps": 16,
+      "width": 300
+    },
+    "sharedm": "historical PRESENT full-block Shared-M (present64_frontier.model)"
+  },
+  "batch_size": 250,
+  "checkpoint_bytes": 33554432,
+  "cipher": "PRESENT-80",
+  "constant": "TRAIN bitwise majority (ties 0); BCE uses TRAIN Jeffreys frequencies",
+  "count_caps": {
+    "forward_rows": 104988672,
+    "null_words": 0,
+    "optimizer_updates": 419600,
+    "real_blocks": 589840
+  },
+  "cpu_seconds": 86400,
+  "dtype": "FP32",
+  "epochs": 100,
+  "fits": 2,
+  "gpu_device": "cuda:0",
+  "gpu_free_bytes_min": 17179869184,
+  "gpu_uuid": "GPU-f80e8056-5b1a-a0c7-9b34-fb86b20206d5",
+  "grad_clip": null,
+  "groups": "MSB0 output bit index modulo 4",
+  "init_seed": 71,
+  "kat_real_blocks": 16,
+  "keep_tail_batch": true,
+  "key_policy": "one OS-entropy synthetic 80-bit key, label-side only",
+  "label": "absolute-ciphertext-with-final-whitening/MSB0",
+  "loss": "mean BCE with logits over all 64 bits",
+  "method": "direct-block-present80-r3-matched-v1",
+  "optimizer": {
+    "alpha": 0.9,
+    "centered": false,
+    "eps": 1e-07,
+    "foreach": false,
+    "lr": 0.001,
+    "momentum": 0.0,
+    "name": "RMSprop",
+    "weight_decay": 0.0
+  },
+  "order": "shared SeedSequence([order_seed, zero_based_epoch])",
+  "order_seed": 20261201,
+  "output_bits": 64,
+  "output_bytes": 536870912,
+  "paired": {
+    "alpha": 0.05,
+    "contrast": "Shared-M minus LSTM",
+    "family": 2,
+    "method": "Hoeffding-Bonferroni",
+    "metrics": [
+      "overall",
+      "group0"
+    ],
+    "radius": 0.011564118650787,
+    "range": [
+      -1,
+      1
+    ],
+    "unit": "plaintext"
+  },
+  "physical_gpu_index": 1,
+  "plaintext_bits": 64,
+  "prediction": "logits >= 0; ties predict 1",
+  "retry_count": 0,
+  "rounds": 3,
+  "rss_bytes": 8589934592,
+  "sampling": "one uniform without-replacement panel split into disjoint TRAIN and TEST",
+  "selection": "final epoch only; no DEV",
+  "slots": [
+    "sharedm-final",
+    "lstm-final"
+  ],
+  "test_admission": "after both final checkpoints are written, SHA-verified and reloaded",
+  "test_rows": 65536,
+  "tf32": false,
+  "train_presentations_per_fit": 52428800,
+  "train_rows": 524288,
+  "updates_per_fit": 209800,
+  "wall_seconds": 21600
+}
