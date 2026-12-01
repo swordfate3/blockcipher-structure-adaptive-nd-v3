@@ -260,7 +260,7 @@ def test_speck_r7_diffalign_exact_recipe(tmp_path: Path, monkeypatch: pytest.Mon
     config = CONFIG.with_stem(f'{CONFIG.stem}-r7-diffalign')
     aligned, old = SPECK_R7_DIFFALIGN, SPECK_R8_DIFFALIGN
     assert aligned == _r7_diffalign_recipe()
-    assert aligned in SPECK_RECIPES and len(SPECK_RECIPES) == 6
+    assert aligned in SPECK_RECIPES and len(SPECK_RECIPES) == 7
     assert len(aligned.tasks) == aligned.training.pairs_per_group == 1
     task = aligned.tasks[0]
     assert (task.cipher, task.rounds, task.difference, task.key_bytes) == (

@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import PurePath, PureWindowsPath
-from typing import Any
+from typing import Any, cast
 
 from cipher_lab.config import Policy
 from cipher_lab.execution import Clocks
@@ -170,7 +170,8 @@ def estimate(recipe: FourSingleRecipe) -> dict[str, int]:
     tr = recipe.training
     replay = isinstance(recipe, ReplayRecipe)
     tasks = len(recipe.tasks)
-    fresh = 1 if speck else 0 if replay else tasks - 1
+    fresh = (int(cast(SpeckRecipe, recipe).pool_source is None) if speck
+             else 0 if replay else tasks - 1)
     pool = n['pool_groups']
     fresh_blocks, test_blocks = 2 * fresh * pool, 2 * tasks * tr.test_groups
     if replay:

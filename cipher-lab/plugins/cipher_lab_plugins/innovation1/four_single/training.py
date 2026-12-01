@@ -42,6 +42,7 @@ from .interleave_config import (
 from .replay import ReplayPools, TestSourceError
 from .runtime import Runtime
 from .speck_config import SpeckRecipe, expected_tables
+from .speck_replay import SpeckPools
 
 
 def assemble(recipe: FourSingleRecipe, resources: Resources) -> tuple[Pools, Runtime]:
@@ -52,8 +53,10 @@ def assemble(recipe: FourSingleRecipe, resources: Resources) -> tuple[Pools, Run
 
         from .speck_runtime import SpeckRuntime
 
-        return (Pools(recipe, {'SPECK': speck64.encrypt_many}, token_bytes, resources),
-                SpeckRuntime(recipe, resources.check))
+        pools = (SpeckPools(recipe, speck64.encrypt_many, token_bytes, resources)
+                 if recipe.pool_source is not None
+                 else Pools(recipe, {'SPECK': speck64.encrypt_many}, token_bytes, resources))
+        return pools, SpeckRuntime(recipe, resources.check)
 
     from cipher_lab.ciphers import present, simeck, simon, skinny
 
@@ -175,7 +178,7 @@ def _fit(recipe: FourSingleRecipe, pools: Pools | ReplayPools, runtime: Runtime,
     summary['location'] = (dict(phase='pool-setup', task='SPECK') if speck
                            else dict(phase='pool-source-verify', task='SKINNY'))
     snapshot()
-    if isinstance(pools, ReplayPools):
+    if isinstance(pools, (ReplayPools, SpeckPools)):
         def visit_pool(cipher: str) -> None:
             summary['location'] = dict(phase='pool-source-verify', task=cipher)
 
