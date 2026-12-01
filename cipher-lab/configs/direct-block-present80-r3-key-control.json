@@ -1,0 +1,104 @@
+{
+  "method": "direct-block-present80-r3-key-control-v1",
+  "run_id": "innovation2-present80-r3-fixed-plaintext-key-control-20261201",
+  "key_batch_id": "innovation2-present80-r3-cross-key-20261201",
+  "key_batch_sha256": "a37bf7ad88a0d34bbf27609724a65bcf846ea61eac24ab920c8034f6f4fc49bc",
+  "cipher": "PRESENT-80",
+  "rounds": 3,
+  "bits": 64,
+  "key_bits": 80,
+  "slots": [
+    "k01-s71",
+    "k02-s71",
+    "k02-s73",
+    "k01-s73"
+  ],
+  "fits": 4,
+  "arms": {
+    "k01-s71": {
+      "key_id": "K01",
+      "init_seed": 71
+    },
+    "k02-s71": {
+      "key_id": "K02",
+      "init_seed": 71
+    },
+    "k02-s73": {
+      "key_id": "K02",
+      "init_seed": 73
+    },
+    "k01-s73": {
+      "key_id": "K01",
+      "init_seed": 73
+    }
+  },
+  "model_input": "MSB0 plaintext bits only",
+  "label": "absolute ciphertext with final whitening, MSB0",
+  "architecture": "three two-layer width-300 LSTMs, two public PRESENT P-layer wiring stages",
+  "sampling": "one frozen, distinct SHAKE256 plaintext stream shared across keys",
+  "panel": {
+    "encoding": "little-endian uint64",
+    "domain": "cipher-lab/present80/r3/fixed-plaintext-key-control/v1",
+    "seed": 20261202,
+    "sha256": "4e85cebeda2463f84cd706e7b578ab97b0d28f1a8f22db965a09a02d449e46ad",
+    "train_sha256": "ed8c4808a05dcd933510cf41c2208a87aa28b0d5e8f92d0601f77a0f6db92446",
+    "test_sha256": "08c3445fb6b322c431b3164bede68d5b046d2df57539476a40387b3c205c7b29"
+  },
+  "key_policy": "original synthetic K01 and K02 from the pinned batch, label-side only",
+  "train_rows": 524288,
+  "test_rows": 65536,
+  "order_seed": 20261201,
+  "order": "shared SeedSequence([order_seed, zero_based_epoch])",
+  "epochs": 100,
+  "batch_size": 250,
+  "keep_tail_batch": true,
+  "loss": "mean BCE with logits over all ciphertext bits",
+  "dtype": "FP32",
+  "amp": false,
+  "tf32": false,
+  "grad_clip": null,
+  "optimizer": {
+    "name": "RMSprop",
+    "lr": 0.001,
+    "alpha": 0.9,
+    "eps": 1e-07,
+    "momentum": 0.0,
+    "centered": false,
+    "weight_decay": 0.0,
+    "foreach": false
+  },
+  "deterministic": true,
+  "cublas_workspace_config": ":16:8",
+  "initialization": "independent fit from scratch for each arm",
+  "selection": "final epoch only, no DEV",
+  "test_admission": "after all four final checkpoints strictly reload",
+  "prediction": "logits >= 0; ties predict 1",
+  "groups": "MSB0 output bit index modulo 4",
+  "constant": "TRAIN bitwise majority (ties 0); BCE uses TRAIN Jeffreys frequencies",
+  "paired": {
+    "contrast": "K02-K01 within initialization seed",
+    "metric": "overall bit accuracy",
+    "alpha": 0.05,
+    "unit": "plaintext",
+    "coverage": "simultaneous across both seeds"
+  },
+  "kat_real_blocks": 16,
+  "count_caps": {
+    "real_blocks": 1179664,
+    "null_words": 0,
+    "optimizer_updates": 839200,
+    "forward_rows": 209977344
+  },
+  "updates_per_fit": 209800,
+  "train_presentations_per_fit": 52428800,
+  "wall_seconds": 14400,
+  "cpu_seconds": 86400,
+  "rss_bytes": 8589934592,
+  "output_bytes": 536870912,
+  "checkpoint_bytes": 33554432,
+  "gpu_device": "cuda:0",
+  "gpu_uuid": "GPU-f80e8056-5b1a-a0c7-9b34-fb86b20206d5",
+  "physical_gpu_index": 1,
+  "gpu_free_bytes_min": 17179869184,
+  "retry_count": 0
+}
