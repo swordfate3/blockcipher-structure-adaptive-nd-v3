@@ -81,7 +81,13 @@ SPECK_R8_DIFFALIGN = replace(
     run_id='innovation1-speck64-single-pair-r8-diffalign-20261130-01',
     output_root=r'G:\lxy\shared-m-cipher-nd-runs\20261130-speck64-single-pair-r8-diffalign-01',
 )
-SPECK_RECIPES += (SPECK_R8_10M, SPECK_R8_DIFFALIGN)
+SPECK_R7_DIFFALIGN = replace(
+    SPECK_R8_DIFFALIGN, tasks=(replace(SPECK_R8_DIFFALIGN.tasks[0], rounds=7),),
+    namespace='innovation1-speck64-single-pair-v1-20261201-r7-diffalign',
+    run_id='innovation1-speck64-single-pair-r7-diffalign-20261201-01',
+    output_root=r'G:\lxy\shared-m-cipher-nd-runs\20261201-speck64-single-pair-r7-diffalign-01',
+)
+SPECK_RECIPES += (SPECK_R8_10M, SPECK_R8_DIFFALIGN, SPECK_R7_DIFFALIGN)
 
 
 def official(recipe: SpeckRecipe, run_id: str) -> SpeckRecipe:

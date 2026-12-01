@@ -10,6 +10,7 @@ from ..serial_bc.config import METHOD as SERIAL_METHOD
 from .config import REPLAY_METHOD
 from .interleave_config import BRANCH_MIX_METHOD, FULL_METHOD, INTERLEAVE_METHODS, WORD_METHOD
 from .speck_config import METHOD as SPECK_METHOD
+from .speck_config import SPECK_R7_DIFFALIGN
 
 
 def _volume_text(saved: dict[str, Any]) -> str:
@@ -66,7 +67,7 @@ def render(saved: dict[str, Any]) -> dict[str, bytes]:
     speck = method == SPECK_METHOD
     if speck:
         rounds = saved['recipe']['tasks'][0]['rounds']
-        numeral = {6: '六', 8: '八', 9: '九'}[rounds]
+        numeral = {6: '六', 7: '七', 8: '八', 9: '九'}[rounds]
         title = f'创新1 · SPECK64/128 {numeral}轮单对'
     else:
         title = '创新1 · 单算法独立 B/C' if independent else '创新1 · 四任务单对共享 M'
@@ -129,7 +130,10 @@ def render(saved: dict[str, Any]) -> dict[str, bytes]:
                 route_table += f'|{name}|{entries}|\n'
             route_table += '\n'
     if speck:
-        flow = ('固定 90 万对 TRAIN 和 10 万对 DEV → 新 M、新 Adam 更新 10 轮 → '
+        pool = ('固定 900 万对 TRAIN 和 100 万对 DEV'
+                if saved['recipe'].get('run_id') == SPECK_R7_DIFFALIGN.run_id
+                else '固定 90 万对 TRAIN 和 10 万对 DEV')
+        flow = (f'{pool} → 新 M、新 Adam 更新 10 轮 → '
                 '按最低 DEV BCE 选模（并列取早） → 磁盘严格重载 → 生成并评分独立 TEST。'
                 '字分支与小块分支各占 0.5。随机猜测参照为 50% ACC 和 ln(2) BCE。'
                 '本次结果仅对应一个候选、一次初始化。')

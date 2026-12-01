@@ -1,0 +1,115 @@
+{
+  "method": "innovation1-speck64-single-pair-v1",
+  "namespace": "innovation1-speck64-single-pair-v1-20261201-r7-diffalign",
+  "run_id": "innovation1-speck64-single-pair-r7-diffalign-20261201-01",
+  "tasks": [
+    {
+      "cipher": "SPECK",
+      "rounds": 7,
+      "difference": 551903297536
+    }
+  ],
+  "training": {
+    "epochs": 10,
+    "batches_per_epoch": 1800,
+    "batch_groups": 5000,
+    "dev_groups": 1000000,
+    "test_groups": 262144,
+    "eval_batch_groups": 512,
+    "pairs_per_group": 1,
+    "gradient_accumulation": 1,
+    "retries": 0
+  },
+  "resources": {
+    "precision": "float32",
+    "device_kind": "cuda",
+    "amp": false,
+    "tf32": false,
+    "cudnn_benchmark": false,
+    "gpu_bytes": 21474836480,
+    "rss_bytes": 17179869184,
+    "artifact_bytes": 1073741824,
+    "wall_seconds": 8400,
+    "cpu_seconds": 115200,
+    "intra_threads": 4,
+    "inter_threads": 1
+  },
+  "backend": "ciphers",
+  "device": "cuda:0",
+  "model": {
+    "stem_width": 96,
+    "channels": 96,
+    "norm_groups": 8,
+    "suffix_kernels": [
+      3,
+      5,
+      7,
+      9,
+      11
+    ],
+    "head_hidden": 64,
+    "router_hidden": 16,
+    "top_k": 2,
+    "parameters": 1087509,
+    "readout": "single-pair"
+  },
+  "optimizer": {
+    "name": "Adam",
+    "betas": [
+      0.9,
+      0.999
+    ],
+    "eps": 1e-8,
+    "weight_decay": 0.0,
+    "amsgrad": false,
+    "lr_max": 0.001,
+    "lr_min": 0.0001,
+    "schedule": "cycle-cosine",
+    "clip_norm": 1.0,
+    "loss": "mean-BCEWithLogits",
+    "label_smoothing": 0.0,
+    "kernel_l2": 0.0,
+    "routing_penalty": 0.0
+  },
+  "seeds": {
+    "init": 26111741,
+    "sample": 26111742,
+    "shuffle": 26111743
+  },
+  "selection": {
+    "metric": "speck-dev-bce",
+    "ties": "earliest",
+    "interval": "epoch-end",
+    "early_stopping": false,
+    "test": "after-one-persisted-strict-best-reload"
+  },
+  "output_root": "G:\\lxy\\shared-m-cipher-nd-runs\\20261201-speck64-single-pair-r7-diffalign-01",
+  "gpu_uuid": "GPU-171dfbbe-c1a7-d93b-549d-8824cb8a18c7",
+  "data": {
+    "SPECK": {
+      "protocol": "fresh-fixed-stratified-90-10-v1",
+      "namespace": "innovation1-speck64-single-pair-v1-20261201-r7-diffalign",
+      "test_domain": "test",
+      "key_protocol": "one-independent-128-bit-key-per-pair"
+    }
+  },
+  "routing": {
+    "mode": "fixed",
+    "weights": {
+      "word": 0.5,
+      "nibble": 0.5
+    },
+    "read_tables": {
+      "SPECK": {
+        "word": {
+          "buffer": "speck_word",
+          "sha256": "e0e530e07ac1b55336efb31d72baca1078fa35af0626ef8a15b1bce157fb2daf"
+        },
+        "nibble": {
+          "buffer": "shared.stems.nibble.indices",
+          "sha256": "8e83f4f7e30d817d7f161c67bf85a8320477bd537097d8f241db3add56d38122"
+        }
+      }
+    }
+  }
+}
