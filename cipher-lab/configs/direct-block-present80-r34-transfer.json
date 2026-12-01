@@ -1,0 +1,87 @@
+{
+  "method": "direct-block-present80-r34-transfer-v1",
+  "run_id": "innovation2-present80-r3-r4-same-key-20261201",
+  "key_batch_id": "innovation2-present80-r3-cross-key-20261201",
+  "key_id": "K01",
+  "cipher": "PRESENT-80",
+  "rounds": [
+    3,
+    4
+  ],
+  "bits": 64,
+  "key_bits": 80,
+  "slots": [
+    "r3-pretrain",
+    "r4-warm",
+    "r4-cold"
+  ],
+  "fits": 3,
+  "model_input": "MSB0 plaintext bits only",
+  "label": "absolute ciphertext with final whitening, MSB0",
+  "architecture": "three two-layer width-300 LSTMs, two public PRESENT P-layer wiring stages",
+  "sampling": "one disjoint uniform without-replacement TRAIN/TEST split shared across rounds",
+  "key_policy": "fixed synthetic key shared across rounds, label-side only",
+  "train_rows": 524288,
+  "test_rows": 65536,
+  "init_seed": 71,
+  "order_seed": 20261201,
+  "order": "shared SeedSequence([order_seed, zero_based_epoch])",
+  "epochs": 100,
+  "batch_size": 250,
+  "keep_tail_batch": true,
+  "loss": "mean BCE with logits over all ciphertext bits",
+  "dtype": "FP32",
+  "amp": false,
+  "tf32": false,
+  "grad_clip": null,
+  "optimizer": {
+    "name": "RMSprop",
+    "lr": 0.001,
+    "alpha": 0.9,
+    "eps": 1e-07,
+    "momentum": 0.0,
+    "centered": false,
+    "weight_decay": 0.0,
+    "foreach": false
+  },
+  "selection": "final epoch only, no DEV",
+  "initialization": {
+    "r3-pretrain": "seeded from scratch",
+    "r4-warm": "strictly load all r3-pretrain final weights, fresh RMSprop, all weights trainable",
+    "r4-cold": "same seed as r3-pretrain, from scratch"
+  },
+  "test_admission": {
+    "r3": "after the final r3-pretrain checkpoint strictly reloads",
+    "r4": "after both final R4 checkpoints strictly reload"
+  },
+  "direct": "score the original R3 TEST logits against the R4 TEST labels",
+  "prediction": "logits >= 0; ties predict 1",
+  "groups": "MSB0 output bit index modulo 4",
+  "constant": "TRAIN bitwise majority (ties 0); BCE uses TRAIN Jeffreys frequencies",
+  "paired": {
+    "contrast": "warm-cold",
+    "metric": "overall bit accuracy",
+    "alpha": 0.05,
+    "unit": "plaintext",
+    "method": "two-sided Hoeffding"
+  },
+  "kat_real_blocks": 16,
+  "count_caps": {
+    "real_blocks": 1179664,
+    "null_words": 0,
+    "optimizer_updates": 629400,
+    "forward_rows": 157483008
+  },
+  "updates_per_fit": 209800,
+  "train_presentations_per_fit": 52428800,
+  "wall_seconds": 14400,
+  "cpu_seconds": 86400,
+  "rss_bytes": 8589934592,
+  "output_bytes": 536870912,
+  "checkpoint_bytes": 33554432,
+  "gpu_device": "cuda:0",
+  "gpu_uuid": "GPU-f80e8056-5b1a-a0c7-9b34-fb86b20206d5",
+  "physical_gpu_index": 1,
+  "gpu_free_bytes_min": 17179869184,
+  "retry_count": 0
+}
