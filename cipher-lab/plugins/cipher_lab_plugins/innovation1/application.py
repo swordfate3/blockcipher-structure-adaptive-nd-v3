@@ -21,6 +21,8 @@ from .four_single.interleave_config import make_policy as make_interleave_policy
 from .four_single.interleave_config import validate_launch as validate_interleave_launch
 from .four_single.speck_config import SpeckRecipe
 from .four_single.speck_config import validate_launch as validate_speck_launch
+from .four_single.speck_curriculum_config import SpeckCurriculumRecipe
+from .four_single.speck_curriculum_config import validate_launch as validate_curriculum_launch
 from .layout_probe.config import LayoutRecipe, official
 from .present_neighborhood.config import GPU_UUID as NEIGHBORHOOD_GPU_UUID
 from .present_neighborhood.config import NeighborhoodRecipe, PresentCardRecipe
@@ -159,7 +161,9 @@ def execute(recipe: Recipe | LayoutRecipe | FourSingleRecipe, store: RunStore, r
             raise ValueError('CARD_GPU_UUID')
     elif isinstance(recipe, FourSingleRecipe):
         official_four_single(recipe, run_id)
-        if isinstance(recipe, SpeckRecipe):
+        if isinstance(recipe, SpeckCurriculumRecipe):
+            validate_curriculum_launch(store._root, gpu_uuid, recipe=recipe)
+        elif isinstance(recipe, SpeckRecipe):
             validate_speck_launch(store._root, gpu_uuid, recipe=recipe)
         elif isinstance(recipe, InterleaveRecipe):
             validate_interleave_launch(store._root, gpu_uuid, recipe=recipe)
@@ -172,7 +176,8 @@ def execute(recipe: Recipe | LayoutRecipe | FourSingleRecipe, store: RunStore, r
     # request is the stable saved request identity; a later storage seal keeps policy
     # even when the reduced failure summary drops launch.
     policy = dict(vars(recipe.resources), request=dict(launch))
-    deadline_recipes = (SerialRecipe, CardRecipe, NeighborhoodRecipe, InterleaveRecipe, SpeckRecipe)
+    deadline_recipes = (SerialRecipe, CardRecipe, NeighborhoodRecipe, InterleaveRecipe, SpeckRecipe,
+                        SpeckCurriculumRecipe)
     if isinstance(recipe, deadline_recipes):
         policy['deadline_utc'] = res.meter._policy.deadline_utc
     summary = dict(method=recipe.method, backend_identity=BACKEND, synthetic=False,
@@ -195,6 +200,8 @@ def execute(recipe: Recipe | LayoutRecipe | FourSingleRecipe, store: RunStore, r
             from .present_neighborhood.application import execute as execute_neighborhood
         elif isinstance(recipe, CardRecipe):
             from .skinny_card.application import execute as execute_card
+        elif isinstance(recipe, SpeckCurriculumRecipe):
+            from .four_single.speck_curriculum import execute as execute_curriculum
         elif isinstance(recipe, FourSingleRecipe):
             from .four_single.training import execute as execute_four_single
         else:
@@ -223,6 +230,8 @@ def execute(recipe: Recipe | LayoutRecipe | FourSingleRecipe, store: RunStore, r
             execute_neighborhood(recipe, store, res, launch=launch)
         elif isinstance(recipe, CardRecipe):
             execute_card(recipe, store, res, launch=launch)
+        elif isinstance(recipe, SpeckCurriculumRecipe):
+            execute_curriculum(recipe, store, res, launch=launch)
         elif isinstance(recipe, FourSingleRecipe):
             execute_four_single(recipe, store, res, launch=launch)
         else:

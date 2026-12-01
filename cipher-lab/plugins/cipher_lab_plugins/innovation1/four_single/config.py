@@ -135,8 +135,12 @@ def official(recipe: FourSingleRecipe, run_id: str) -> FourSingleRecipe:
     from .interleave_config import official as official_interleave
     from .speck_config import SpeckRecipe
     from .speck_config import official as official_speck
+    from .speck_curriculum_config import SpeckCurriculumRecipe
+    from .speck_curriculum_config import official as official_curriculum
 
     validate_run_id(run_id)
+    if isinstance(recipe, SpeckCurriculumRecipe):
+        return official_curriculum(recipe, run_id)
     if isinstance(recipe, SpeckRecipe):
         return official_speck(recipe, run_id)
     if isinstance(recipe, InterleaveRecipe):
@@ -157,7 +161,11 @@ def official(recipe: FourSingleRecipe, run_id: str) -> FourSingleRecipe:
 
 def estimate(recipe: FourSingleRecipe) -> dict[str, int]:
     from .speck_config import SPECK_RECIPES, SpeckRecipe
+    from .speck_curriculum_config import SpeckCurriculumRecipe
+    from .speck_curriculum_config import estimate as estimate_curriculum
 
+    if isinstance(recipe, SpeckCurriculumRecipe):
+        return estimate_curriculum(recipe)
     n = single_estimate(recipe)  # shared geometry validation (including stratified 90/10)
     speck = type(recipe) is SpeckRecipe
     if speck:

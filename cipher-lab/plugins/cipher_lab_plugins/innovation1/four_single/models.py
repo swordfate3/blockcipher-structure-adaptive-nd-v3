@@ -107,3 +107,19 @@ def load_state(model: SinglePairM, raw: bytes, expected: dict[str, object]) -> N
         raise ValueError('CHECKPOINT_INVALID')
     state = decode_state(raw, lambda: expected, model.state_dict(), _fixed_names(model))
     model.load_state_dict(state, strict=True)
+
+
+def load_live_state(model: SinglePairM, raw: bytes, expected: dict[str, object]) -> None:
+    """Validate against read-only CPU schema before touching any live state tensor.
+
+    decode_state deliberately requires CPU references for fixed buffers; a CUDA
+    state_dict is not such a template. No network/template construction or RNG.
+    """
+    if expected.get('geometry') != geometry(model):
+        raise ValueError('CHECKPOINT_INVALID')
+    live = model.state_dict()
+    template = {name: value.detach().cpu().clone() for name, value in live.items()}
+    state = decode_state(raw, lambda: expected, template, _fixed_names(model))
+    with torch.no_grad():
+        for name, target in live.items():
+            target.copy_(state[name])

@@ -21,9 +21,13 @@ from .four_single.config import official as official_four_single
 from .four_single.interleave_config import INTERLEAVE_METHODS, InterleaveRecipe
 from .four_single.interleave_config import validate_launch as validate_interleave_launch
 from .four_single.speck_config import METHOD as SPECK_METHOD
-from .four_single.speck_config import SpeckRecipe
+from .four_single.speck_config import SpeckPoolSource, SpeckRecipe
 from .four_single.speck_config import validate_launch as validate_speck_launch
-from .layout_probe.config import LAYOUT_NAMESPACES, LayoutRecipe, official
+from .four_single.speck_curriculum_config import METHOD as CURRICULUM_METHOD
+from .four_single.speck_curriculum_config import SLOTS as CURRICULUM_SLOTS
+from .four_single.speck_curriculum_config import SpeckCurriculumRecipe
+from .four_single.speck_curriculum_config import validate_launch as validate_curriculum_launch
+from .layout_probe.config import LAYOUT_NAMESPACES, LayoutRecipe, PoolSource, official
 from .present_neighborhood.config import CARD_METHOD as PRESENT_CARD_METHOD
 from .present_neighborhood.config import GPU_UUID as NEIGHBORHOOD_GPU_UUID
 from .present_neighborhood.config import METHOD as NEIGHBORHOOD_METHOD
@@ -243,6 +247,8 @@ def _finish(store: RunStore, root: Path, run_id: str, *, resources: Resources,
                     method = saved['recipe'].get('method')
                     if method in LAYOUT_NAMESPACES:
                         from .layout_probe.report import render
+                    elif method == CURRICULUM_METHOD:
+                        from .four_single.speck_curriculum_report import render
                     elif method in (FOUR_SINGLE_METHOD, REPLAY_METHOD, SERIAL_METHOD, SPECK_METHOD,
                                     INDEPENDENT_METHOD, VOLUME_METHOD, *INTERLEAVE_METHODS):
                         from .four_single.report import render
@@ -323,6 +329,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if sys.platform == 'win32' and (not sys.dont_write_bytecode
                                         or not _windows_root(PureWindowsPath(args.root))):
             raise ValueError
+        pool_source: PoolSource | SpeckPoolSource | None
         if isinstance(recipe, LayoutRecipe):
             recipe = official(replace(recipe, run_id=args.id), args.id)
             pool_source = recipe.pool_source
@@ -354,13 +361,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             pool_source = recipe.skinny_source
         elif isinstance(recipe, FourSingleRecipe):
             recipe = official_four_single(replace(recipe, run_id=args.id), args.id)
-            if isinstance(recipe, SpeckRecipe):
+            if isinstance(recipe, SpeckCurriculumRecipe):
+                validate_curriculum_launch(args.root, args.gpu_uuid, recipe=recipe)
+            elif isinstance(recipe, SpeckRecipe):
                 validate_speck_launch(args.root, args.gpu_uuid, recipe=recipe)
             elif isinstance(recipe, InterleaveRecipe):
                 validate_interleave_launch(args.root, args.gpu_uuid, recipe=recipe)
             elif isinstance(recipe, ReplayRecipe):
                 validate_replay_root(args.root)
-            pool_source = recipe.skinny_source
+            pool_source = (recipe.pool_source if isinstance(recipe, SpeckCurriculumRecipe)
+                           else recipe.skinny_source)
         else:
             pool_source = None
         if pool_source is not None:
@@ -386,7 +396,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         # Start the inherited wall budget before touching the output/source owner.
         inherited = (SerialRecipe, CardRecipe, NeighborhoodRecipe, InterleaveRecipe)
         inherited_resources: Resources | None
-        if isinstance(recipe, SpeckRecipe):
+        if isinstance(recipe, (SpeckRecipe, SpeckCurriculumRecipe)):
             inherited_resources = make_resources(recipe, started_at=started_at)
         else:
             inherited_resources = make_resources(recipe) if isinstance(recipe, inherited) else None
@@ -408,7 +418,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return identity
 
         claim_checked = (VolumeRecipe, CardRecipe, NeighborhoodRecipe, InterleaveRecipe,
-                         SpeckRecipe)
+                         SpeckRecipe, SpeckCurriculumRecipe)
         source_supplier = (deadline_claim_source if isinstance(recipe, claim_checked)
                            else source_identity)
         store = RunStore.claim(root, args.id, output_bytes=recipe.resources.artifact_bytes,
@@ -417,6 +427,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                                else recipe.stage_slots if isinstance(recipe, SerialRecipe)
                                else recipe.slots if isinstance(recipe, NeighborhoodRecipe)
                                else CARD_SLOTS if isinstance(recipe, CardRecipe)
+                               else CURRICULUM_SLOTS if isinstance(recipe, SpeckCurriculumRecipe)
                                else (FOUR_SINGLE_SLOT,) if isinstance(recipe, FourSingleRecipe)
                                else SLOTS)
         claim_in_progress = False

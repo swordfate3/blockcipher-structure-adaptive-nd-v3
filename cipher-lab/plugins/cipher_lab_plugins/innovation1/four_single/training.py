@@ -4,8 +4,9 @@ from __future__ import annotations
 import math
 import traceback
 from collections.abc import Callable
+from dataclasses import dataclass
 from hashlib import sha256
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -78,6 +79,85 @@ def score(task: Task, panel: PairBatch, runtime: Runtime, chunk: int, res: Resou
     logits: NDArray[np.float64] = np.concatenate(chunks)
     return dict(groups=panel.groups, bce=bce(panel.labels, logits),
                 accuracy=float(np.mean((logits >= 0) == panel.labels))), logits
+
+
+class StagePools(Protocol):
+    def train(self, task: Task, cycle: int) -> PairBatch: ...
+
+
+@dataclass(frozen=True)
+class StageHooks:
+    check_source: Callable[[], None]
+    snapshot: Callable[[], None]
+    flush: Callable[[], None]
+    location: Callable[[dict[str, Any]], dict[str, Any]]
+    at_row: Callable[[int], None]
+    observation: Callable[[], dict[str, Any]]
+    after_epoch: Callable[[int, float, dict[str, Any], int], str | None]
+
+
+def train_stage(recipe: FourSingleRecipe, pools: StagePools, runtime: Runtime,
+                res: Resources, summary: dict[str, Any], dev: dict[str, PairBatch],
+                hooks: StageHooks, *, cosine_epochs: int | None = None) -> int:
+    """Shared single-stage epoch/batch traversal; selection and lifecycle stay with owner."""
+    tr, tasks = recipe.training, recipe.tasks
+    pending, updates = summary['pending'], summary['updates']
+    completed_epochs = 0
+    for epoch in range(1, tr.epochs + 1):
+        hooks.check_source()
+        losses = {task.cipher: 0. for task in tasks}
+        for offset in range(tr.batches_per_epoch):
+            cycle = (epoch - 1) * tr.batches_per_epoch + offset
+            lr = learning_rate(recipe, cycle, cosine_epochs=cosine_epochs)
+            for task in tasks:
+                cipher = task.cipher
+                loc = hooks.location(dict(phase='train', task=cipher, epoch=epoch, cycle=cycle))
+                res.check()
+                batch = pools.train(task, cycle)
+                if (batch.split, batch.index, batch.groups, batch.namespace) != (
+                        'train', cycle, tr.batch_groups, dev[cipher].namespace):
+                    raise ValueError('TRAIN_BATCH_IDENTITY')
+                row = dict(loc, groups=batch.groups, digest=batch.digest, lr=lr,
+                           attempted=False, completed=False)
+                pending.append(row)
+                x, y = runtime.prepare(batch)
+                res.reserve('optimizer_updates', 1)
+                row['attempted'] = True
+                updates[cipher]['attempted'] += 1
+                loss = runtime.update(SLOT, task, x, y, lr, res)
+                res.complete('optimizer_updates', 1)
+                updates[cipher]['completed'] += 1
+                row['completed'] = True
+                if not math.isfinite(loss):
+                    raise ValueError('UPDATE_INVALID')
+                row['bce'] = loss
+                if len(canonical(row)) + 1 > ROW_BYTES_LIMIT:
+                    raise ValueError('BATCH_LEDGER_SIZE')
+                losses[cipher] += loss
+                del batch, x, y
+                res.check()
+                if len(pending) >= BATCH_LEDGER_ROWS:
+                    hooks.flush()
+            if cycle == 0:
+                hooks.snapshot()
+        hooks.flush()
+        scores = {}
+        for task in tasks:
+            hooks.location(dict(phase='dev-score', epoch=epoch, task=task.cipher))
+            scores[task.cipher], dev_logits = score(task, dev[task.cipher], runtime,
+                                                   tr.eval_batch_groups, res, hooks.at_row)
+            del dev_logits
+        observation = hooks.observation()
+        value = math.fsum(v['bce'] for v in scores.values()) / len(tasks)
+        summary['curves'].append(dict(epoch=epoch, dev=scores, macro_dev_bce=value,
+                     train_bce={k: v / tr.batches_per_epoch for k, v in losses.items()},
+                     **observation))
+        reason = hooks.after_epoch(epoch, value, observation,
+                                   epoch * tr.batches_per_epoch * len(tasks))
+        completed_epochs = epoch
+        if reason is not None:
+            break
+    return completed_epochs
 
 
 def _fit(recipe: FourSingleRecipe, pools: Pools | ReplayPools, runtime: Runtime, store: RunStore,
@@ -212,58 +292,12 @@ def _fit(recipe: FourSingleRecipe, pools: Pools | ReplayPools, runtime: Runtime,
     if speck:
         route_observation()  # verify both live tables before any training forward
 
-    completed_epochs = 0
-    for epoch in range(1, tr.epochs + 1):
-        check_source()
-        losses = {task.cipher: 0. for task in tasks}
-        for offset in range(tr.batches_per_epoch):
-            cycle = (epoch - 1) * tr.batches_per_epoch + offset
-            lr = learning_rate(recipe, cycle, cosine_epochs=cosine_epochs)
-            for task in tasks:
-                cipher = task.cipher
-                loc = dict(phase='train', task=cipher, epoch=epoch, cycle=cycle)
-                summary['location'] = loc
-                res.check()
-                batch = pools.train(task, cycle)
-                if (batch.split, batch.index, batch.groups, batch.namespace) != (
-                        'train', cycle, tr.batch_groups, dev[cipher].namespace):
-                    raise ValueError('TRAIN_BATCH_IDENTITY')
-                row = dict(loc, groups=batch.groups, digest=batch.digest, lr=lr,
-                           attempted=False, completed=False)
-                pending.append(row)
-                x, y = runtime.prepare(batch)
-                res.reserve('optimizer_updates', 1)
-                row['attempted'] = True
-                updates[cipher]['attempted'] += 1
-                loss = runtime.update(SLOT, task, x, y, lr, res)
-                res.complete('optimizer_updates', 1)
-                updates[cipher]['completed'] += 1
-                row['completed'] = True
-                if not math.isfinite(loss):
-                    raise ValueError('UPDATE_INVALID')
-                row['bce'] = loss
-                if len(canonical(row)) + 1 > ROW_BYTES_LIMIT:
-                    raise ValueError('BATCH_LEDGER_SIZE')
-                losses[cipher] += loss
-                del batch, x, y
-                res.check()
-                if len(pending) >= BATCH_LEDGER_ROWS:
-                    flush()
-            if cycle == 0:
-                snapshot()
-        flush()
-        scores = {}
-        for task in tasks:
-            summary['location'] = dict(phase='dev-score', epoch=epoch, task=task.cipher)
-            scores[task.cipher], dev_logits = score(task, dev[task.cipher], runtime,
-                                                   tr.eval_batch_groups, res, at_row)
-            del dev_logits
-        observation = route_observation()  # public router only; no data forward rows
-        value = math.fsum(v['bce'] for v in scores.values()) / len(tasks)
-        summary['curves'].append(dict(epoch=epoch, dev=scores, macro_dev_bce=value,
-                     train_bce={k: v / tr.batches_per_epoch for k, v in losses.items()},
-                     **observation))
-        consumed = epoch * tr.batches_per_epoch * len(tasks)
+    def location(loc: dict[str, Any]) -> dict[str, Any]:
+        summary['location'] = loc
+        return loc
+
+    def after_epoch(epoch: int, value: float, observation: dict[str, Any],
+                    consumed: int) -> str | None:
         audit(real_blocks=totals['fresh_pool_real_blocks'], null_words=0,
               optimizer_updates=consumed,
               forward_rows=consumed * tr.batch_groups + epoch * len(tasks) * tr.dev_groups)
@@ -280,10 +314,14 @@ def _fit(recipe: FourSingleRecipe, pools: Pools | ReplayPools, runtime: Runtime,
                         macro_dev_bce=value, **observation)
             del raw
             snapshot()
-        completed_epochs = epoch
-        if tracker is not None and (reason := tracker.observe(epoch, {SLOT: value})) is not None:
+        reason = tracker.observe(epoch, {SLOT: value}) if tracker is not None else None
+        if reason is not None:
             summary['training_termination'] = dict(reason=reason, completed_epochs=epoch)
-            break
+        return reason
+
+    completed_epochs = train_stage(recipe, pools, runtime, res, summary, dev,
+        StageHooks(check_source, snapshot, flush, location, at_row, route_observation,
+                   after_epoch), cosine_epochs=cosine_epochs)
 
     if isinstance(recipe, BranchMixRecipe) or speck:
         summary['training_termination'] = dict(reason='EPOCH_CEILING',

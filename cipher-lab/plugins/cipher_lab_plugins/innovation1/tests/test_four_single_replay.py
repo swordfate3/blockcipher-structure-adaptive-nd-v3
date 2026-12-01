@@ -69,6 +69,7 @@ def test_strict_recipe_counts_and_original_lr(tmp_path: Path) -> None:
         'innovation1-speck64-single-pair-r8-diffalign.json',
         'innovation1-speck64-single-pair-r7-diffalign.json',
         'innovation1-speck64-single-pair-r7-40epoch.json',
+        'innovation1-speck64-r5-r7-20epoch.json',
         'innovation1-speck64-single-pair-r9.json',
         'innovation1-skinny-train-volume-small.json', 'innovation1-skinny-train-volume-large.json',
         *(f'innovation1-independent-{cipher}-{arm}-30epoch.json'
