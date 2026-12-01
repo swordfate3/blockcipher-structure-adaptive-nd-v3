@@ -1,0 +1,121 @@
+{
+  "method": "direct-block-routed-lstm-v1",
+  "slots": [
+    "present-baseline",
+    "present-routed",
+    "present-scrambled",
+    "simon-baseline",
+    "simon-routed",
+    "simon-scrambled"
+  ],
+  "fits": 6,
+  "ciphers": [
+    "present",
+    "simon"
+  ],
+  "arms": [
+    "baseline",
+    "routed",
+    "scrambled"
+  ],
+  "matrix": {
+    "present": {
+      "cipher": "PRESENT-80",
+      "rounds": 3,
+      "bits": 64,
+      "key_bits": 80,
+      "label": "absolute ciphertext with final whitening, MSB0",
+      "tokens": "16 consecutive nibbles",
+      "wiring": "public P-layer, MSB0",
+      "groups": [
+        "bit index 0 mod 4",
+        "remaining bits"
+      ]
+    },
+    "simon": {
+      "cipher": "SIMON32/64",
+      "rounds": 4,
+      "bits": 32,
+      "key_bits": 64,
+      "label": "absolute ciphertext, high word then low word, MSB0",
+      "tokens": "16 pairs of same-position high/low word bits",
+      "wiring": "public rotations 1/8/2 and cross-word copy",
+      "groups": [
+        "high word",
+        "low word"
+      ]
+    }
+  },
+  "architectures": {
+    "baseline": "six-layer width-300 unidirectional LSTM, last hidden state readout",
+    "routed": "three two-layer width-300 LSTMs, two public wiring stages",
+    "scrambled": "same routed architecture, fixed conjugation of public wiring"
+  },
+  "sampling": "one disjoint uniform without-replacement TRAIN/TEST panel per cipher",
+  "key_policy": "one OS-entropy synthetic key per cipher, shared across arms, label-side only",
+  "train_rows": 524288,
+  "test_rows": 65536,
+  "init_seed": 71,
+  "order_seed": 20261201,
+  "order": "shared SeedSequence([order_seed, zero_based_epoch])",
+  "epochs": 100,
+  "batch_size": 250,
+  "keep_tail_batch": true,
+  "loss": "mean BCE with logits over all ciphertext bits",
+  "dtype": "FP32",
+  "amp": false,
+  "tf32": false,
+  "grad_clip": null,
+  "optimizer": {
+    "name": "RMSprop",
+    "lr": 0.001,
+    "alpha": 0.9,
+    "eps": 1e-07,
+    "momentum": 0.0,
+    "centered": false,
+    "weight_decay": 0.0,
+    "foreach": false
+  },
+  "selection": "final epoch only; no DEV",
+  "test_admission": "after all three final checkpoints for the cipher strictly reload",
+  "prediction": "logits >= 0; ties predict 1",
+  "constant": "TRAIN bitwise majority (ties 0); BCE uses TRAIN Jeffreys frequencies",
+  "paired": {
+    "contrasts": [
+      "routed minus baseline",
+      "routed minus scrambled"
+    ],
+    "metrics": [
+      "overall",
+      "two focus groups per cipher"
+    ],
+    "method": "Hoeffding-Bonferroni",
+    "alpha": 0.05,
+    "family": 12,
+    "unit": "plaintext",
+    "range": [
+      -1,
+      1
+    ],
+    "radius": 0.013726215784143
+  },
+  "kat_real_blocks_per_cipher": 16,
+  "count_caps": {
+    "real_blocks": 1179680,
+    "null_words": 0,
+    "optimizer_updates": 1258800,
+    "forward_rows": 314966016
+  },
+  "updates_per_fit": 209800,
+  "train_presentations_per_fit": 52428800,
+  "wall_seconds": 28800,
+  "cpu_seconds": 86400,
+  "rss_bytes": 8589934592,
+  "output_bytes": 536870912,
+  "checkpoint_bytes": 33554432,
+  "gpu_device": "cuda:0",
+  "gpu_uuid": "GPU-f80e8056-5b1a-a0c7-9b34-fb86b20206d5",
+  "physical_gpu_index": 1,
+  "gpu_free_bytes_min": 17179869184,
+  "retry_count": 0
+}
