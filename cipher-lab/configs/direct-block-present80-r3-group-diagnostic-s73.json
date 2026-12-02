@@ -1,0 +1,100 @@
+{
+  "method": "direct-block-present80-r3-group-diagnostic-v1",
+  "run_id": "innovation2-present80-r3-group-diagnostic-20261202-s73",
+  "key_batch_id": "innovation2-present80-r3-cross-key-20261201",
+  "key_batch_sha256": "a37bf7ad88a0d34bbf27609724a65bcf846ea61eac24ab920c8034f6f4fc49bc",
+  "cipher": "PRESENT-80",
+  "rounds": 3,
+  "bits": 64,
+  "key_bits": 80,
+  "slots": [
+    "k01-s73"
+  ],
+  "fits": 1,
+  "arms": {
+    "k01-s73": {
+      "key_id": "K01",
+      "init_seed": 73
+    }
+  },
+  "model_input": "MSB0 plaintext bits only",
+  "label": "absolute ciphertext with final whitening, MSB0",
+  "architecture": "three two-layer width-300 LSTMs, two public PRESENT P-layer wiring stages",
+  "sampling": "one frozen, distinct SHAKE256 plaintext stream shared across keys",
+  "panel": {
+    "encoding": "little-endian uint64",
+    "domain": "cipher-lab/present80/r3/fixed-plaintext-key-control/v1",
+    "seed": 20261202,
+    "sha256": "4e85cebeda2463f84cd706e7b578ab97b0d28f1a8f22db965a09a02d449e46ad",
+    "train_sha256": "ed8c4808a05dcd933510cf41c2208a87aa28b0d5e8f92d0601f77a0f6db92446",
+    "test_sha256": "08c3445fb6b322c431b3164bede68d5b046d2df57539476a40387b3c205c7b29"
+  },
+  "key_policy": "original synthetic K01 from the pinned batch, label-side only",
+  "train_rows": 524288,
+  "test_rows": 65536,
+  "order_seed": 20261201,
+  "order": "shared SeedSequence([order_seed, zero_based_epoch])",
+  "epochs": 100,
+  "batch_size": 250,
+  "keep_tail_batch": true,
+  "loss": "mean BCE with logits over all ciphertext bits",
+  "dtype": "FP32",
+  "amp": false,
+  "tf32": false,
+  "grad_clip": null,
+  "optimizer": {
+    "name": "RMSprop",
+    "lr": 0.001,
+    "alpha": 0.9,
+    "eps": 1e-07,
+    "momentum": 0.0,
+    "centered": false,
+    "weight_decay": 0.0,
+    "foreach": false
+  },
+  "deterministic": true,
+  "cublas_workspace_config": ":16:8",
+  "initialization": "one fresh fit per process, using the bound initialization seed",
+  "selection": "final epoch only, no DEV",
+  "test_admission": "after the final checkpoint strictly reloads",
+  "prediction": "logits >= 0; ties predict 1",
+  "groups": "MSB0 output bit index modulo 4",
+  "constant": "TRAIN bitwise majority (ties 0); BCE uses TRAIN Jeffreys frequencies",
+  "kat_real_blocks": 16,
+  "count_caps": {
+    "real_blocks": 589840,
+    "null_words": 0,
+    "optimizer_updates": 209800,
+    "forward_rows": 52494336
+  },
+  "updates_per_fit": 209800,
+  "train_presentations_per_fit": 52428800,
+  "wall_seconds": 7200,
+  "cpu_seconds": 86400,
+  "rss_bytes": 8589934592,
+  "output_bytes": 536870912,
+  "checkpoint_bytes": 33554432,
+  "gpu_device": "cuda:0",
+  "gpu_uuid": "GPU-f80e8056-5b1a-a0c7-9b34-fb86b20206d5",
+  "physical_gpu_index": 1,
+  "gpu_free_bytes_min": 17179869184,
+  "retry_count": 0,
+  "parent_run_id": "innovation2-present80-r3-fixed-plaintext-key-control-20261201",
+  "label_sha256": {
+    "train": "fd41881a7089ce651b4d328dc6bbac377ca5dc513ba352691f7402cbb6086827",
+    "test": "59375ea03bac8f6842e97ccf02234b95d4b71e1765caf369ec211e59262bf785"
+  },
+  "labeled_panel_sha256": {
+    "train": "327e92f62aad168c20c993e08ed6b9402773807b4d3e620440b0a427f43c8c8e",
+    "test": "811182c638d3c4c34a06e3804db6ac6638181fd0c0ff0faf3b52067ec79309e2"
+  },
+  "wiring_sha": "2836fd50e39ad2f2a20e7776fd23a5803a7f28a2fed8d9f5274519fea6fe934b",
+  "group_train": "observe detached TRAIN logits from the existing batch forward",
+  "preflight": {
+    "init_seed": 71,
+    "replays": 2,
+    "batch_rows": 250,
+    "attempted_optimizer_updates": 2,
+    "attempted_forward_rows": 1000
+  }
+}
