@@ -73,8 +73,10 @@ class _SimonRoute(nn.Module):
 
 
 class _StructuredLSTM(nn.Module):
-    def __init__(self, cipher: str, gathers: tuple[tuple[int, ...], ...]) -> None:
+    def __init__(self, cipher: str, gathers: tuple[tuple[int, ...], ...], *,
+                 residual: bool) -> None:
         super().__init__()
+        self._residual = residual
         self.lanes = 4 if cipher == 'present' else 2
         self.blocks = nn.ModuleList([_lstm(self.lanes, 2), _lstm(_WIDTH, 2), _lstm(_WIDTH, 2)])
         # Both bridges use the same table. SIMON's two mixing layers learn independently.
@@ -87,18 +89,27 @@ class _StructuredLSTM(nn.Module):
     def forward(self, inputs: Tensor) -> Tensor:
         first, _ = self.blocks[0](_plaintext_sequence(inputs, self.lanes))
         second, _ = self.blocks[1](self.routes[0](first))
-        _, (hidden, _) = self.blocks[2](self.routes[1](second))
-        logits: Tensor = self.head(hidden[-1])
+        final_inputs = self.routes[1](second)
+        _, (hidden, _) = self.blocks[2](final_inputs)
+        readout = hidden[-1]
+        if self._residual:
+            readout = readout + final_inputs[:, -1, :]
+        logits: Tensor = self.head(readout)
         return logits
 
 
-def build(cipher: str, arm: str, seed: int) -> nn.Module:
-    """Initialize a fresh CPU FP32 model, preserving the caller's RNG state."""
+def build(cipher: str, arm: str, seed: int, *, residual: bool = False) -> nn.Module:
+    """Initialize a fresh CPU FP32 model, preserving the caller's RNG state.
+
+    The fixed residual is available only for routed PRESENT.
+    """
     gathers = wiring_indices(cipher, arm)
+    if residual and (cipher, arm) != ('present', 'routed'):
+        raise ValueError('residual requires the PRESENT routed LSTM')
     if cipher == 'present' and arm == 'baseline':
         return present_kimura.build(seed, layers=6, width=_WIDTH)
     with torch.random.fork_rng(devices=[]), torch.device('cpu'):
         torch.default_generator.manual_seed(seed)
         if arm == 'baseline':
             return _SimonBaseline()
-        return _StructuredLSTM(cipher, gathers)
+        return _StructuredLSTM(cipher, gathers, residual=residual)
