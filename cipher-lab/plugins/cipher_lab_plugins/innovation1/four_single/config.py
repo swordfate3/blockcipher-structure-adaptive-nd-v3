@@ -10,7 +10,15 @@ from cipher_lab.config import Policy
 from cipher_lab.execution import Clocks
 from cipher_lab.training.early_stopping import Settings
 
-from ..config import TASKS, Recipe, Resources, Task, Training, canonical, validate_run_id
+from ..config import (
+    TASKS,
+    Recipe,
+    Resources,
+    Task,
+    Training,
+    canonical,
+    validate_run_id,
+)
 from ..contracts import MAX_CHECKPOINT
 from ..layout_probe.config import FIXED_BCE, FIXED_MSE, FilePin, PoolSource
 from ..layout_probe.config import SEEDS as SKINNY_SEEDS
@@ -137,8 +145,12 @@ def official(recipe: FourSingleRecipe, run_id: str) -> FourSingleRecipe:
     from .speck_config import official as official_speck
     from .speck_curriculum_config import SpeckCurriculumRecipe
     from .speck_curriculum_config import official as official_curriculum
+    from .speck_tuning_config import SpeckTuningRecipe
+    from .speck_tuning_config import official as official_tuning
 
     validate_run_id(run_id)
+    if isinstance(recipe, SpeckTuningRecipe):
+        return official_tuning(recipe, run_id)
     if isinstance(recipe, SpeckCurriculumRecipe):
         return official_curriculum(recipe, run_id)
     if isinstance(recipe, SpeckRecipe):
@@ -163,7 +175,11 @@ def estimate(recipe: FourSingleRecipe) -> dict[str, int]:
     from .speck_config import SPECK_RECIPES, SpeckRecipe
     from .speck_curriculum_config import SpeckCurriculumRecipe
     from .speck_curriculum_config import estimate as estimate_curriculum
+    from .speck_tuning_config import SpeckTuningRecipe
+    from .speck_tuning_config import estimate as estimate_tuning
 
+    if isinstance(recipe, SpeckTuningRecipe):
+        return estimate_tuning(recipe)
     if isinstance(recipe, SpeckCurriculumRecipe):
         return estimate_curriculum(recipe)
     n = single_estimate(recipe)  # shared geometry validation (including stratified 90/10)

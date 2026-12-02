@@ -98,7 +98,8 @@ class StageHooks:
 
 def train_stage(recipe: FourSingleRecipe, pools: StagePools, runtime: Runtime,
                 res: Resources, summary: dict[str, Any], dev: dict[str, PairBatch],
-                hooks: StageHooks, *, cosine_epochs: int | None = None) -> int:
+                hooks: StageHooks, *, cosine_epochs: int | None = None,
+                lr_at: Callable[[int], float] | None = None) -> int:
     """Shared single-stage epoch/batch traversal; selection and lifecycle stay with owner."""
     tr, tasks = recipe.training, recipe.tasks
     pending, updates = summary['pending'], summary['updates']
@@ -108,7 +109,8 @@ def train_stage(recipe: FourSingleRecipe, pools: StagePools, runtime: Runtime,
         losses = {task.cipher: 0. for task in tasks}
         for offset in range(tr.batches_per_epoch):
             cycle = (epoch - 1) * tr.batches_per_epoch + offset
-            lr = learning_rate(recipe, cycle, cosine_epochs=cosine_epochs)
+            lr = (learning_rate(recipe, cycle, cosine_epochs=cosine_epochs)
+                  if lr_at is None else lr_at(cycle))
             for task in tasks:
                 cipher = task.cipher
                 loc = hooks.location(dict(phase='train', task=cipher, epoch=epoch, cycle=cycle))

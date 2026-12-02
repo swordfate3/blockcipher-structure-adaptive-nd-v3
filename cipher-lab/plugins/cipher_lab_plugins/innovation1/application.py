@@ -6,6 +6,7 @@ import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
+from math import isfinite
 from typing import Any
 
 from cipher_lab.artifacts import ArtifactError, RunStore
@@ -22,7 +23,11 @@ from .four_single.interleave_config import validate_launch as validate_interleav
 from .four_single.speck_config import SpeckRecipe
 from .four_single.speck_config import validate_launch as validate_speck_launch
 from .four_single.speck_curriculum_config import SpeckCurriculumRecipe
-from .four_single.speck_curriculum_config import validate_launch as validate_curriculum_launch
+from .four_single.speck_curriculum_config import (
+    validate_launch as validate_curriculum_launch,
+)
+from .four_single.speck_tuning_config import SpeckTuningRecipe
+from .four_single.speck_tuning_config import validate_launch as validate_tuning_launch
 from .layout_probe.config import LayoutRecipe, official
 from .present_neighborhood.config import GPU_UUID as NEIGHBORHOOD_GPU_UUID
 from .present_neighborhood.config import NeighborhoodRecipe, PresentCardRecipe
@@ -51,7 +56,8 @@ from .skinny_card.config import validate_root as validate_card_root
 
 
 def make_resources(recipe: Recipe | LayoutRecipe | FourSingleRecipe, *,
-                   started_at: datetime | None = None) -> Resources:
+                   started_at: datetime | None = None,
+                   started_wall: float | None = None) -> Resources:
     clocks = Clocks()
     policy = (make_card_policy(recipe, clocks, os.environ.get(DEADLINE_ENV))
               if isinstance(recipe, CardRecipe)
@@ -65,7 +71,14 @@ def make_resources(recipe: Recipe | LayoutRecipe | FourSingleRecipe, *,
               else make_four_single_policy(recipe, clocks, started_at=started_at)
               if isinstance(recipe, FourSingleRecipe)
               else resources.policy(recipe, clocks))
-    return Resources(Meter(policy, clocks, resources.production_rss_bytes))
+    meter = Meter(policy, clocks, resources.production_rss_bytes)
+    if isinstance(recipe, SpeckTuningRecipe) and started_wall is not None:
+        # Anchor the idle Meter before its first check. CPU and fit segment
+        # clocks retain the Meter's normal sampling behavior.
+        if not isfinite(started_wall) or started_wall > meter._start_wall:
+            raise Stopped('CLOCK_UNAVAILABLE')
+        meter._start_wall = started_wall
+    return Resources(meter)
 
 
 @contextmanager
@@ -161,7 +174,9 @@ def execute(recipe: Recipe | LayoutRecipe | FourSingleRecipe, store: RunStore, r
             raise ValueError('CARD_GPU_UUID')
     elif isinstance(recipe, FourSingleRecipe):
         official_four_single(recipe, run_id)
-        if isinstance(recipe, SpeckCurriculumRecipe):
+        if isinstance(recipe, SpeckTuningRecipe):
+            validate_tuning_launch(store._root, gpu_uuid, recipe=recipe)
+        elif isinstance(recipe, SpeckCurriculumRecipe):
             validate_curriculum_launch(store._root, gpu_uuid, recipe=recipe)
         elif isinstance(recipe, SpeckRecipe):
             validate_speck_launch(store._root, gpu_uuid, recipe=recipe)
@@ -177,7 +192,7 @@ def execute(recipe: Recipe | LayoutRecipe | FourSingleRecipe, store: RunStore, r
     # even when the reduced failure summary drops launch.
     policy = dict(vars(recipe.resources), request=dict(launch))
     deadline_recipes = (SerialRecipe, CardRecipe, NeighborhoodRecipe, InterleaveRecipe, SpeckRecipe,
-                        SpeckCurriculumRecipe)
+                        SpeckCurriculumRecipe, SpeckTuningRecipe)
     if isinstance(recipe, deadline_recipes):
         policy['deadline_utc'] = res.meter._policy.deadline_utc
     summary = dict(method=recipe.method, backend_identity=BACKEND, synthetic=False,
@@ -197,9 +212,13 @@ def execute(recipe: Recipe | LayoutRecipe | FourSingleRecipe, store: RunStore, r
         elif isinstance(recipe, SerialRecipe):
             from .serial_bc.training import execute as execute_serial
         elif isinstance(recipe, NeighborhoodRecipe):
-            from .present_neighborhood.application import execute as execute_neighborhood
+            from .present_neighborhood.application import (
+                execute as execute_neighborhood,
+            )
         elif isinstance(recipe, CardRecipe):
             from .skinny_card.application import execute as execute_card
+        elif isinstance(recipe, SpeckTuningRecipe):
+            from .four_single.speck_tuning import execute as execute_tuning
         elif isinstance(recipe, SpeckCurriculumRecipe):
             from .four_single.speck_curriculum import execute as execute_curriculum
         elif isinstance(recipe, FourSingleRecipe):
@@ -230,6 +249,8 @@ def execute(recipe: Recipe | LayoutRecipe | FourSingleRecipe, store: RunStore, r
             execute_neighborhood(recipe, store, res, launch=launch)
         elif isinstance(recipe, CardRecipe):
             execute_card(recipe, store, res, launch=launch)
+        elif isinstance(recipe, SpeckTuningRecipe):
+            execute_tuning(recipe, store, res, launch=launch)
         elif isinstance(recipe, SpeckCurriculumRecipe):
             execute_curriculum(recipe, store, res, launch=launch)
         elif isinstance(recipe, FourSingleRecipe):

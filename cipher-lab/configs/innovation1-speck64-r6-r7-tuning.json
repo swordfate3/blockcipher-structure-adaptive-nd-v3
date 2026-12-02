@@ -1,0 +1,491 @@
+{
+  "method": "innovation1-speck64-r6-r7-tuning-v1",
+  "namespace": "innovation1-speck64-r6-r7-tuning-v1-20261202",
+  "run_id": "innovation1-speck64-r6-r7-tuning-20261202-01",
+  "tasks": [
+    {
+      "cipher": "SPECK",
+      "rounds": 7,
+      "difference": 551903297536
+    }
+  ],
+  "training": {
+    "epochs": 16,
+    "batches_per_epoch": 1800,
+    "batch_groups": 5000,
+    "dev_groups": 1000000,
+    "test_groups": 262144,
+    "eval_batch_groups": 512,
+    "pairs_per_group": 1,
+    "gradient_accumulation": 1,
+    "retries": 0
+  },
+  "resources": {
+    "precision": "float32",
+    "device_kind": "cuda",
+    "amp": false,
+    "tf32": false,
+    "cudnn_benchmark": false,
+    "gpu_bytes": 21474836480,
+    "rss_bytes": 17179869184,
+    "artifact_bytes": 1073741824,
+    "wall_seconds": 28800,
+    "cpu_seconds": 115200,
+    "intra_threads": 4,
+    "inter_threads": 1
+  },
+  "backend": "ciphers",
+  "device": "cuda:0",
+  "model": {
+    "stem_width": 96,
+    "channels": 96,
+    "norm_groups": 8,
+    "suffix_kernels": [
+      3,
+      5,
+      7,
+      9,
+      11
+    ],
+    "head_hidden": 64,
+    "router_hidden": 16,
+    "top_k": 2,
+    "parameters": 1087509,
+    "readout": "single-pair"
+  },
+  "seeds": {
+    "init": 26111741,
+    "sample": 26111742,
+    "shuffle": 26111743
+  },
+  "selection": {
+    "metric": "speck-dev-bce",
+    "ties": "earliest",
+    "interval": "epoch-end",
+    "early_stopping": false,
+    "test": "only-final-after-persisted-strict-live-reload",
+    "across_fits": "earliest-in-execution-order"
+  },
+  "tuning_schema": 1,
+  "output_root": "G:\\lxy\\shared-m-cipher-nd-runs\\20261202-speck64-r6-r7-tuning-01",
+  "gpu_uuid": "GPU-171dfbbe-c1a7-d93b-549d-8824cb8a18c7",
+  "weight_source": {
+    "root": "G:\\lxy\\shared-m-cipher-nd-runs\\20261201-speck64-r5-r7-20epoch-01",
+    "run_id": "innovation1-speck64-r5-r7-20epoch-20261201-01",
+    "source_commit": "fcbedff95eec608d25c470a9569fdf24e9dc1536",
+    "record": {
+      "bytes": 146598,
+      "sha256": "41a0419892287c5257f998d48308a83446b8164cd39e099ace6a516a5863e2bc"
+    },
+    "checkpoint": {
+      "bytes": 4421741,
+      "sha256": "8b04ae0dcc9af2ec51c69a9051c98a47aeb2d625d7e3c8c2c9187a06651159bd"
+    },
+    "checkpoint_ref": "model/M-r6-best.pt",
+    "checkpoint_slot": "M-r6-best",
+    "checkpoint_schema": 2,
+    "checkpoint_family": "speck64-curriculum-M",
+    "best_epoch": 6,
+    "best_local_updates": 10800,
+    "best_global_updates": 46800,
+    "best_dev_bce": 0.23678025895517982,
+    "stage_end_local_updates": 36000,
+    "stage_end_global_updates": 72000
+  },
+  "data": {
+    "SPECK": {
+      "protocol": "reuse-fixed-stratified-90-10-v1",
+      "namespace": "innovation1-speck64-single-pair-v1-20261201-r7-diffalign",
+      "shuffle_namespace": "innovation1-speck64-single-pair-v1-20261201-r7-diffalign",
+      "shuffle_seed": 26111743,
+      "source": {
+        "root": "G:\\lxy\\shared-m-cipher-nd-runs\\20261201-speck64-single-pair-r7-diffalign-01",
+        "run_id": "innovation1-speck64-single-pair-r7-diffalign-20261201-01",
+        "record": {
+          "bytes": 38948,
+          "sha256": "9c6e6c12395546998417061bb26e663092bff2db05e64c51611da22539fecf08"
+        },
+        "train": {
+          "bytes": 153017420,
+          "sha256": "5f905b55d583cc316d26ec6f111f08888a86e5595fa50ec1d7fd64bd5064e4ee"
+        },
+        "dev": {
+          "bytes": 17017418,
+          "sha256": "3b7c5550b61737ea8440d4d2a4b41871811b2a71a4b7d0e53e6a263c429e8533"
+        },
+        "train_digest": "ebd2bc6a2336feac860c3df6a21b54b356afdb69a6fa8e76e2a188ee84b664f7",
+        "dev_digest": "08054f1761aa116ce93229a286b6f0b6622ceaa2fb145f59842244e5ec8c24d8"
+      },
+      "key_protocol": "one-independent-128-bit-key-per-pair"
+    }
+  },
+  "test": {
+    "fit": "final",
+    "namespace": "innovation1-speck64-r6-r7-tuning-v1-20261202",
+    "domain": "test",
+    "source": "fresh"
+  },
+  "routing": {
+    "mode": "fixed",
+    "weights": {
+      "word": 0.5,
+      "nibble": 0.5
+    },
+    "read_tables": {
+      "SPECK": {
+        "word": {
+          "buffer": "speck_word",
+          "sha256": "e0e530e07ac1b55336efb31d72baca1078fa35af0626ef8a15b1bce157fb2daf"
+        },
+        "nibble": {
+          "buffer": "shared.stems.nibble.indices",
+          "sha256": "8e83f4f7e30d817d7f161c67bf85a8320477bd537097d8f241db3add56d38122"
+        }
+      }
+    }
+  },
+  "lr_candidates": [
+    {
+      "key": "adam-lr1e4",
+      "epochs": 6,
+      "horizon_epochs": 16,
+      "checkpoint_slot": "M-adam-lr1e4-best",
+      "optimizer": {
+        "name": "Adam",
+        "betas": [
+          0.9,
+          0.999
+        ],
+        "eps": 1e-08,
+        "weight_decay": 0.0,
+        "amsgrad": false,
+        "lr_max": 0.0001,
+        "lr_min": 1e-05,
+        "schedule": "cycle-cosine",
+        "clip_norm": 1.0,
+        "loss": "mean-BCEWithLogits",
+        "label_smoothing": 0.0,
+        "kernel_l2": 0.0,
+        "routing_penalty": 0.0,
+        "foreach": null,
+        "fused": null
+      }
+    },
+    {
+      "key": "adam-lr3e4",
+      "epochs": 6,
+      "horizon_epochs": 16,
+      "checkpoint_slot": "M-adam-lr3e4-best",
+      "optimizer": {
+        "name": "Adam",
+        "betas": [
+          0.9,
+          0.999
+        ],
+        "eps": 1e-08,
+        "weight_decay": 0.0,
+        "amsgrad": false,
+        "lr_max": 0.0003,
+        "lr_min": 3e-05,
+        "schedule": "cycle-cosine",
+        "clip_norm": 1.0,
+        "loss": "mean-BCEWithLogits",
+        "label_smoothing": 0.0,
+        "kernel_l2": 0.0,
+        "routing_penalty": 0.0,
+        "foreach": null,
+        "fused": null
+      }
+    },
+    {
+      "key": "adam-lr1e3",
+      "epochs": 6,
+      "horizon_epochs": 16,
+      "checkpoint_slot": "M-adam-lr1e3-best",
+      "optimizer": {
+        "name": "Adam",
+        "betas": [
+          0.9,
+          0.999
+        ],
+        "eps": 1e-08,
+        "weight_decay": 0.0,
+        "amsgrad": false,
+        "lr_max": 0.001,
+        "lr_min": 0.0001,
+        "schedule": "cycle-cosine",
+        "clip_norm": 1.0,
+        "loss": "mean-BCEWithLogits",
+        "label_smoothing": 0.0,
+        "kernel_l2": 0.0,
+        "routing_penalty": 0.0,
+        "foreach": null,
+        "fused": null
+      }
+    }
+  ],
+  "optimizer_candidates": [
+    {
+      "peak": 0.0001,
+      "fits": [
+        {
+          "key": "amsgrad",
+          "epochs": 6,
+          "horizon_epochs": 16,
+          "checkpoint_slot": "M-amsgrad-best",
+          "optimizer": {
+            "name": "Adam",
+            "betas": [
+              0.9,
+              0.999
+            ],
+            "eps": 1e-08,
+            "weight_decay": 0.0,
+            "amsgrad": true,
+            "lr_max": 0.0001,
+            "lr_min": 1e-05,
+            "schedule": "cycle-cosine",
+            "clip_norm": 1.0,
+            "loss": "mean-BCEWithLogits",
+            "label_smoothing": 0.0,
+            "kernel_l2": 0.0,
+            "routing_penalty": 0.0,
+            "foreach": null,
+            "fused": null
+          }
+        },
+        {
+          "key": "adamw-mild",
+          "epochs": 6,
+          "horizon_epochs": 16,
+          "checkpoint_slot": "M-adamw-mild-best",
+          "optimizer": {
+            "name": "AdamW",
+            "betas": [
+              0.9,
+              0.999
+            ],
+            "eps": 1e-08,
+            "weight_decay": 0.0125,
+            "amsgrad": false,
+            "lr_max": 0.0001,
+            "lr_min": 1e-05,
+            "schedule": "cycle-cosine",
+            "clip_norm": 1.0,
+            "loss": "mean-BCEWithLogits",
+            "label_smoothing": 0.0,
+            "kernel_l2": 0.0,
+            "routing_penalty": 0.0,
+            "foreach": null,
+            "fused": null
+          }
+        },
+        {
+          "key": "adamw-strong",
+          "epochs": 6,
+          "horizon_epochs": 16,
+          "checkpoint_slot": "M-adamw-strong-best",
+          "optimizer": {
+            "name": "AdamW",
+            "betas": [
+              0.9,
+              0.999
+            ],
+            "eps": 1e-08,
+            "weight_decay": 0.1,
+            "amsgrad": false,
+            "lr_max": 0.0001,
+            "lr_min": 1e-05,
+            "schedule": "cycle-cosine",
+            "clip_norm": 1.0,
+            "loss": "mean-BCEWithLogits",
+            "label_smoothing": 0.0,
+            "kernel_l2": 0.0,
+            "routing_penalty": 0.0,
+            "foreach": null,
+            "fused": null
+          }
+        }
+      ]
+    },
+    {
+      "peak": 0.0003,
+      "fits": [
+        {
+          "key": "amsgrad",
+          "epochs": 6,
+          "horizon_epochs": 16,
+          "checkpoint_slot": "M-amsgrad-best",
+          "optimizer": {
+            "name": "Adam",
+            "betas": [
+              0.9,
+              0.999
+            ],
+            "eps": 1e-08,
+            "weight_decay": 0.0,
+            "amsgrad": true,
+            "lr_max": 0.0003,
+            "lr_min": 3e-05,
+            "schedule": "cycle-cosine",
+            "clip_norm": 1.0,
+            "loss": "mean-BCEWithLogits",
+            "label_smoothing": 0.0,
+            "kernel_l2": 0.0,
+            "routing_penalty": 0.0,
+            "foreach": null,
+            "fused": null
+          }
+        },
+        {
+          "key": "adamw-mild",
+          "epochs": 6,
+          "horizon_epochs": 16,
+          "checkpoint_slot": "M-adamw-mild-best",
+          "optimizer": {
+            "name": "AdamW",
+            "betas": [
+              0.9,
+              0.999
+            ],
+            "eps": 1e-08,
+            "weight_decay": 0.004166666666666667,
+            "amsgrad": false,
+            "lr_max": 0.0003,
+            "lr_min": 3e-05,
+            "schedule": "cycle-cosine",
+            "clip_norm": 1.0,
+            "loss": "mean-BCEWithLogits",
+            "label_smoothing": 0.0,
+            "kernel_l2": 0.0,
+            "routing_penalty": 0.0,
+            "foreach": null,
+            "fused": null
+          }
+        },
+        {
+          "key": "adamw-strong",
+          "epochs": 6,
+          "horizon_epochs": 16,
+          "checkpoint_slot": "M-adamw-strong-best",
+          "optimizer": {
+            "name": "AdamW",
+            "betas": [
+              0.9,
+              0.999
+            ],
+            "eps": 1e-08,
+            "weight_decay": 0.03333333333333333,
+            "amsgrad": false,
+            "lr_max": 0.0003,
+            "lr_min": 3e-05,
+            "schedule": "cycle-cosine",
+            "clip_norm": 1.0,
+            "loss": "mean-BCEWithLogits",
+            "label_smoothing": 0.0,
+            "kernel_l2": 0.0,
+            "routing_penalty": 0.0,
+            "foreach": null,
+            "fused": null
+          }
+        }
+      ]
+    },
+    {
+      "peak": 0.001,
+      "fits": [
+        {
+          "key": "amsgrad",
+          "epochs": 6,
+          "horizon_epochs": 16,
+          "checkpoint_slot": "M-amsgrad-best",
+          "optimizer": {
+            "name": "Adam",
+            "betas": [
+              0.9,
+              0.999
+            ],
+            "eps": 1e-08,
+            "weight_decay": 0.0,
+            "amsgrad": true,
+            "lr_max": 0.001,
+            "lr_min": 0.0001,
+            "schedule": "cycle-cosine",
+            "clip_norm": 1.0,
+            "loss": "mean-BCEWithLogits",
+            "label_smoothing": 0.0,
+            "kernel_l2": 0.0,
+            "routing_penalty": 0.0,
+            "foreach": null,
+            "fused": null
+          }
+        },
+        {
+          "key": "adamw-mild",
+          "epochs": 6,
+          "horizon_epochs": 16,
+          "checkpoint_slot": "M-adamw-mild-best",
+          "optimizer": {
+            "name": "AdamW",
+            "betas": [
+              0.9,
+              0.999
+            ],
+            "eps": 1e-08,
+            "weight_decay": 0.00125,
+            "amsgrad": false,
+            "lr_max": 0.001,
+            "lr_min": 0.0001,
+            "schedule": "cycle-cosine",
+            "clip_norm": 1.0,
+            "loss": "mean-BCEWithLogits",
+            "label_smoothing": 0.0,
+            "kernel_l2": 0.0,
+            "routing_penalty": 0.0,
+            "foreach": null,
+            "fused": null
+          }
+        },
+        {
+          "key": "adamw-strong",
+          "epochs": 6,
+          "horizon_epochs": 16,
+          "checkpoint_slot": "M-adamw-strong-best",
+          "optimizer": {
+            "name": "AdamW",
+            "betas": [
+              0.9,
+              0.999
+            ],
+            "eps": 1e-08,
+            "weight_decay": 0.01,
+            "amsgrad": false,
+            "lr_max": 0.001,
+            "lr_min": 0.0001,
+            "schedule": "cycle-cosine",
+            "clip_norm": 1.0,
+            "loss": "mean-BCEWithLogits",
+            "label_smoothing": 0.0,
+            "kernel_l2": 0.0,
+            "routing_penalty": 0.0,
+            "foreach": null,
+            "fused": null
+          }
+        }
+      ]
+    }
+  ],
+  "final": {
+    "key": "final",
+    "epochs": 16,
+    "horizon_epochs": 16,
+    "checkpoint_slot": "M-final-best",
+    "optimizer_from": "best-of-six-screens"
+  },
+  "deadlines": {
+    "screen_seconds": 3300,
+    "final_seconds": 9600,
+    "screen_min_remaining_seconds": 13200,
+    "final_min_remaining_seconds": 9900
+  }
+}

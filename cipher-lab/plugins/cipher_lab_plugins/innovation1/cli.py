@@ -10,11 +10,17 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from math import isfinite
 from pathlib import Path, PureWindowsPath
+from time import monotonic
 from typing import TYPE_CHECKING, Any, cast
 
 from .config import GPU_UUID, Recipe, canonical, estimate, load_config, validate_run_id
 from .four_single.config import METHOD as FOUR_SINGLE_METHOD
-from .four_single.config import REPLAY_METHOD, FourSingleRecipe, ReplayRecipe, validate_replay_root
+from .four_single.config import (
+    REPLAY_METHOD,
+    FourSingleRecipe,
+    ReplayRecipe,
+    validate_replay_root,
+)
 from .four_single.config import SLOT as FOUR_SINGLE_SLOT
 from .four_single.config import estimate as estimate_four_single
 from .four_single.config import official as official_four_single
@@ -26,7 +32,13 @@ from .four_single.speck_config import validate_launch as validate_speck_launch
 from .four_single.speck_curriculum_config import METHOD as CURRICULUM_METHOD
 from .four_single.speck_curriculum_config import SLOTS as CURRICULUM_SLOTS
 from .four_single.speck_curriculum_config import SpeckCurriculumRecipe
-from .four_single.speck_curriculum_config import validate_launch as validate_curriculum_launch
+from .four_single.speck_curriculum_config import (
+    validate_launch as validate_curriculum_launch,
+)
+from .four_single.speck_tuning_config import METHOD as TUNING_METHOD
+from .four_single.speck_tuning_config import SLOTS as TUNING_SLOTS
+from .four_single.speck_tuning_config import SpeckTuningRecipe
+from .four_single.speck_tuning_config import validate_launch as validate_tuning_launch
 from .layout_probe.config import LAYOUT_NAMESPACES, LayoutRecipe, PoolSource, official
 from .present_neighborhood.config import CARD_METHOD as PRESENT_CARD_METHOD
 from .present_neighborhood.config import GPU_UUID as NEIGHBORHOOD_GPU_UUID
@@ -247,6 +259,8 @@ def _finish(store: RunStore, root: Path, run_id: str, *, resources: Resources,
                     method = saved['recipe'].get('method')
                     if method in LAYOUT_NAMESPACES:
                         from .layout_probe.report import render
+                    elif method == TUNING_METHOD:
+                        from .four_single.speck_tuning_report import render
                     elif method == CURRICULUM_METHOD:
                         from .four_single.speck_curriculum_report import render
                     elif method in (FOUR_SINGLE_METHOD, REPLAY_METHOD, SERIAL_METHOD, SPECK_METHOD,
@@ -299,6 +313,7 @@ def _finish(store: RunStore, root: Path, run_id: str, *, resources: Resources,
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    started_wall = monotonic()
     started_at = datetime.now(UTC)
     parser = argparse.ArgumentParser(prog='cipher-lab --plugin cipher_lab_plugins.innovation1.cli',
                                      allow_abbrev=False)
@@ -361,7 +376,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             pool_source = recipe.skinny_source
         elif isinstance(recipe, FourSingleRecipe):
             recipe = official_four_single(replace(recipe, run_id=args.id), args.id)
-            if isinstance(recipe, SpeckCurriculumRecipe):
+            if isinstance(recipe, SpeckTuningRecipe):
+                validate_tuning_launch(args.root, args.gpu_uuid, recipe=recipe)
+            elif isinstance(recipe, SpeckCurriculumRecipe):
                 validate_curriculum_launch(args.root, args.gpu_uuid, recipe=recipe)
             elif isinstance(recipe, SpeckRecipe):
                 validate_speck_launch(args.root, args.gpu_uuid, recipe=recipe)
@@ -396,7 +413,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         # Start the inherited wall budget before touching the output/source owner.
         inherited = (SerialRecipe, CardRecipe, NeighborhoodRecipe, InterleaveRecipe)
         inherited_resources: Resources | None
-        if isinstance(recipe, (SpeckRecipe, SpeckCurriculumRecipe)):
+        if isinstance(recipe, SpeckTuningRecipe):
+            inherited_resources = make_resources(recipe, started_at=started_at, started_wall=started_wall)
+        elif isinstance(recipe, (SpeckRecipe, SpeckCurriculumRecipe)):
             inherited_resources = make_resources(recipe, started_at=started_at)
         else:
             inherited_resources = make_resources(recipe) if isinstance(recipe, inherited) else None
@@ -418,7 +437,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return identity
 
         claim_checked = (VolumeRecipe, CardRecipe, NeighborhoodRecipe, InterleaveRecipe,
-                         SpeckRecipe, SpeckCurriculumRecipe)
+                         SpeckRecipe, SpeckCurriculumRecipe, SpeckTuningRecipe)
         source_supplier = (deadline_claim_source if isinstance(recipe, claim_checked)
                            else source_identity)
         store = RunStore.claim(root, args.id, output_bytes=recipe.resources.artifact_bytes,
@@ -427,6 +446,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                                else recipe.stage_slots if isinstance(recipe, SerialRecipe)
                                else recipe.slots if isinstance(recipe, NeighborhoodRecipe)
                                else CARD_SLOTS if isinstance(recipe, CardRecipe)
+                               else TUNING_SLOTS if isinstance(recipe, SpeckTuningRecipe)
                                else CURRICULUM_SLOTS if isinstance(recipe, SpeckCurriculumRecipe)
                                else (FOUR_SINGLE_SLOT,) if isinstance(recipe, FourSingleRecipe)
                                else SLOTS)

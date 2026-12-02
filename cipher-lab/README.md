@@ -734,6 +734,14 @@ PYTHONPATH=src:plugins python -B -m cipher_lab.cli --plugin cipher_lab_plugins.i
 PYTHONPATH=src:plugins python -B -m cipher_lab.cli --plugin cipher_lab_plugins.innovation1.cli check --config configs/innovation1-four-task-single-pair-50epoch.json
 ```
 
+SPECK64 r6→r7 固定微调使用 `configs/innovation1-speck64-r6-r7-tuning.json` 和同一 `check/run` 入口。
+`check` 只校验配方并输出静态上限。获准的 `run` 使用配方指定的新根、运行 ID 和 GPU UUID。
+六次六轮筛选只用固定七轮 DEV 选配方。最终从原六轮最佳权重重训 16 轮，严格重载该次最佳权重后生成、评分并保存一份新七轮 TEST。
+
+```bash
+PYTHONPATH=src:plugins python -B -m cipher_lab.cli --plugin cipher_lab_plugins.innovation1.cli check --config configs/innovation1-speck64-r6-r7-tuning.json
+```
+
 串行 B/C（`configs/innovation1-four-task-serial-b.json`／`configs/innovation1-four-task-serial-c.json`）
 只比较门控输入：B 用真实公开卡，C 用固定 13 维全 0.5（不是合法公开卡）；两版仍用真实卡预处理，
 仅 SKINNY 选中 nibble 时使用原列扫。每任务从原 TRAIN／DEV 内分别分层抽取固定 90 万／10 万对，
