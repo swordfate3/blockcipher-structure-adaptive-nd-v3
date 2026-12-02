@@ -1,0 +1,181 @@
+{
+  "amp": false,
+  "amsgrad": false,
+  "auxiliary": false,
+  "batch_size": 5000,
+  "betas": [
+    0.9,
+    0.999
+  ],
+  "checkpoint_bytes": 16777216,
+  "cipher": "PRESENT-80",
+  "clip": 1.0,
+  "conditions": [
+    "fixed-key",
+    "per-pair-key"
+  ],
+  "count_caps": {
+    "forward_rows": 96684672,
+    "null_words": 0,
+    "optimizer_updates": 18000,
+    "real_blocks": 2327692
+  },
+  "cpu_seconds": 28800,
+  "cross_split_keys": "exact-disjoint/no-retry",
+  "cross_split_pairs": "exact-disjoint-unordered-plaintext-and-C7/no-retry",
+  "data_schedule": "SeedSequence([data_seed,split_id,stream])/train=0,dev=1,test=2/balanced-permutation=0,endpoints=1",
+  "data_seed": 20261202,
+  "dev_key_policy": "one-synthetic-key-per-pair",
+  "dev_rows": 32768,
+  "dev_tail_rows": 2768,
+  "difference": 13631488,
+  "difference_at": "plaintext",
+  "dtype": "FP32",
+  "early_stop": {
+    "min_delta": 1e-05,
+    "patience": 8,
+    "warmup_epochs": 10
+  },
+  "epoch_dev_cap": 180,
+  "eps": 1e-08,
+  "fits": 6,
+  "fresh": true,
+  "gate": "public-present-kat-and-paired-key-reference",
+  "gpu_device": "cuda:0",
+  "gpu_uuid": "GPU-f80e8056-5b1a-a0c7-9b34-fb86b20206d5",
+  "input": "C7-only/N,1,2,64/MSB0/internal-left-right-xor",
+  "kat_real_blocks": 12,
+  "label_columns": 1,
+  "lr_max": 0.001,
+  "lr_min": 0.0001,
+  "max_epochs": 30,
+  "method": "innovation1-present-card-heldout-keys-v1",
+  "min_epochs": 18,
+  "model_reference": "ac7181115c131543592140a26b21c2e7b1964e2b",
+  "nibble_sha256": "e3d8578406b90440c74f938c2cb110e12160b8a8342fae18ecb2a5dea0d4f4ae",
+  "objectives": {
+    "s26111741-fixed-key": "classification-bce",
+    "s26111741-per-pair-key": "classification-bce",
+    "s26111743-fixed-key": "classification-bce",
+    "s26111743-per-pair-key": "classification-bce",
+    "s26111745-fixed-key": "classification-bce",
+    "s26111745-per-pair-key": "classification-bce"
+  },
+  "optimizer": "Adam",
+  "order_schedule": "SeedSequence([order_seed,zero-based-epoch])",
+  "order_seed": 20261126,
+  "output_bytes": 536870912,
+  "parameters": {
+    "s26111741-fixed-key": 1087509,
+    "s26111741-per-pair-key": 1087509,
+    "s26111743-fixed-key": 1087509,
+    "s26111743-per-pair-key": 1087509,
+    "s26111745-fixed-key": 1087509,
+    "s26111745-per-pair-key": 1087509
+  },
+  "primary": "correct-pairs/TEST-pairs",
+  "primary_contrast": [
+    "per-pair-key",
+    "fixed-key"
+  ],
+  "readout": "single-pair/four-slot-reshape-only",
+  "reference_accuracy": 0.5,
+  "retry_count": 0,
+  "rounds": [
+    7
+  ],
+  "route": {
+    "nibble": 0.5,
+    "word": 0.5
+  },
+  "router_frozen": true,
+  "rss_bytes": 8589934592,
+  "run_id": "innovation1-present-card-heldout-keys-20261202",
+  "sampling": "balanced-per-split/positive-xor/negative-independent/both-encrypted",
+  "schedule": "per-arm-zero-based-fixed-cosine",
+  "schedule_steps": 3000,
+  "secret_key_draw_bits": 80,
+  "secret_key_draws": 532833,
+  "seeds": [
+    26111741,
+    26111743,
+    26111745
+  ],
+  "selection": "original-order-pair-DEV-class-BCE/earliest-min",
+  "shared_dev_test": true,
+  "shared_initialization": "within-repeat",
+  "shared_panel": false,
+  "shared_train_plaintext_and_labels": true,
+  "shared_training_order": true,
+  "slot_identities": {
+    "s26111741-fixed-key": {
+      "condition": "fixed-key",
+      "repeat": 1,
+      "seed": 26111741
+    },
+    "s26111741-per-pair-key": {
+      "condition": "per-pair-key",
+      "repeat": 1,
+      "seed": 26111741
+    },
+    "s26111743-fixed-key": {
+      "condition": "fixed-key",
+      "repeat": 2,
+      "seed": 26111743
+    },
+    "s26111743-per-pair-key": {
+      "condition": "per-pair-key",
+      "repeat": 2,
+      "seed": 26111743
+    },
+    "s26111745-fixed-key": {
+      "condition": "fixed-key",
+      "repeat": 3,
+      "seed": 26111745
+    },
+    "s26111745-per-pair-key": {
+      "condition": "per-pair-key",
+      "repeat": 3,
+      "seed": 26111745
+    }
+  },
+  "slots": [
+    "s26111741-fixed-key",
+    "s26111741-per-pair-key",
+    "s26111743-fixed-key",
+    "s26111743-per-pair-key",
+    "s26111745-fixed-key",
+    "s26111745-per-pair-key"
+  ],
+  "steps_per_epoch": 100,
+  "swap_schedule": "PCG64(SeedSequence([swap_seed,zero-based-update]))/per-row",
+  "swap_seed": 20261128,
+  "test_admission": "once-after-all-six-strict-disk-restores-and-activation",
+  "test_key_policy": "contiguous-balanced-groups-of-heldout-synthetic-keys",
+  "test_keys": 64,
+  "test_order": "original-for-all-slots",
+  "test_rows": 131072,
+  "test_rows_per_key": 2048,
+  "test_tail_rows": 1072,
+  "tf32": false,
+  "train_ciphertexts": 2000000,
+  "train_key_policy": {
+    "fixed-key": "one-synthetic-key",
+    "per-pair-key": "one-key-per-pair"
+  },
+  "train_presentations_cap": 90000000,
+  "train_rows": 500000,
+  "train_swap_probability": {
+    "s26111741-fixed-key": 0.5,
+    "s26111741-per-pair-key": 0.5,
+    "s26111743-fixed-key": 0.5,
+    "s26111743-per-pair-key": 0.5,
+    "s26111745-fixed-key": 0.5,
+    "s26111745-per-pair-key": 0.5
+  },
+  "trajectories": 2327680,
+  "unit": "pair",
+  "wall_seconds": 7200,
+  "weight_decay": 0.0,
+  "word_geometry": "original"
+}

@@ -33,8 +33,11 @@ class Runtime(parent.Runtime):
             raise ValueError('INVALID_SLOT')
         return Task('PRESENT', config.ROUNDS[0], config.DIFFERENCE), None
 
+    def _build_cpu(self) -> model.Classifier:
+        return model.build()
+
     def _fresh_cpu(self) -> model.Classifier:
-        net = model.build()
+        net = self._build_cpu()
         self._initial = initial_sha256(net)
         self._parameters = sum(p.numel() for p in net.parameters())
         self.geometry = model.geometry(net)
