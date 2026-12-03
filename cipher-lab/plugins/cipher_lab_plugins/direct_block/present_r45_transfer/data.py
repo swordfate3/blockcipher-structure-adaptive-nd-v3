@@ -45,17 +45,16 @@ class Panel(_Panel):
         return sha256(self._labels).hexdigest()
 
 
-def _new_test(train: Words, old_test: Words, meter: Meter) -> Words:
+def _sample_test(meter: Meter, *, exclude: tuple[Words, ...], domain: str,
+                 seed: int, rows: int) -> Words:
     """Read LE64 words from SHAKE256(ASCII domain || NUL || LE64(seed)).
 
-    Keep the first TEST_ROWS words in stream order after discarding history
+    Keep the first requested words in stream order after discarding history
     and earlier draws. One bounded XOF read allows up to 1024 rejections.
     """
     meter.check()
-    seen = set(map(int, train))
-    seen.update(map(int, old_test))
-    frame = config.TEST_DOMAIN.encode('ascii') + b'\x00' + pack('<Q', config.TEST_SEED)
-    rows = config.TEST_ROWS
+    seen = {int(word) for panel in exclude for word in panel}
+    frame = domain.encode('ascii') + b'\x00' + pack('<Q', seed)
     raw = shake_256(frame).digest(8 * (rows + _MAX_REJECTIONS))
     accepted: list[int] = []
     for index, (word,) in enumerate(iter_unpack('<Q', raw)):
@@ -70,9 +69,23 @@ def _new_test(train: Words, old_test: Words, meter: Meter) -> Words:
     raise ValueError('plaintext draw ceiling')
 
 
+def _new_test(train: Words, old_test: Words, meter: Meter) -> Words:
+    return _sample_test(meter, exclude=(train, old_test), domain=config.TEST_DOMAIN,
+                        seed=config.TEST_SEED, rows=config.TEST_ROWS)
+
+
 def production(meter: Meter) -> Callable[[int, str], Panel]:
     """Admit the frozen inputs. The runner owns KAT, TEST timing and panel sharing."""
+    return _production(meter, rounds=config.ROUNDS, train_rows=historical_config.TRAIN_ROWS,
+                       test_rows=config.TEST_ROWS, draw_test=_new_test)
+
+
+def _production(meter: Meter, *, rounds: tuple[int, ...], train_rows: int, test_rows: int,
+                draw_test: Callable[[Words, Words, Meter], Words]) -> Callable[[int, str], Panel]:
+    """Share archive admission and deferred labels across the fixed transfer recipes."""
     meter.check()
+    if train_rows <= 0 or test_rows <= 0:
+        raise ValueError('invalid plaintext split sizes')
     location = os.environ.get('PRESENT_R3_KEY_BATCH')
     if not location:
         raise ValueError('key batch unavailable')
@@ -83,7 +96,11 @@ def production(meter: Meter) -> Callable[[int, str], Panel]:
 
     _, history = historical._plaintext(meter)
     train = history['train']
-    test = _new_test(train, history['test'], meter)
+    if train.shape != (train_rows,) or train.dtype != np.uint64:
+        raise ValueError('invalid plaintext TRAIN split')
+    test = draw_test(train, history['test'], meter)
+    if test.shape != (test_rows,) or test.dtype != np.uint64:
+        raise ValueError('invalid plaintext TEST split')
     # Keep the internal splits in immutable native-order storage.
     owned = np.frombuffer(train.tobytes() + test.tobytes(), dtype=np.uint64)
     parts = {'train': owned[:len(train)], 'test': owned[len(train):]}
@@ -95,7 +112,7 @@ def production(meter: Meter) -> Callable[[int, str], Panel]:
         if not active.acquire(blocking=False):
             raise ValueError('label panel request is not reentrant')
         try:
-            if (type(depth) is not int or depth not in config.ROUNDS
+            if (type(depth) is not int or depth not in rounds
                     or type(split) is not str or split not in parts):
                 raise ValueError('invalid label panel')
             identity = depth, split

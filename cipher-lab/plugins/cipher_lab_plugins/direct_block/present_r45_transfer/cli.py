@@ -1,6 +1,7 @@
 """Stdlib CLI admission and saved-only reporting through the retained RunStore."""
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable, Mapping
 from hashlib import sha256
 from pathlib import Path
 
@@ -25,6 +26,10 @@ def source_identity() -> dict[str, str]:
     paths = [folder / f'{module}.py' for module in modules]
     paths.extend(folder.parent / 'present_r3_residual_stability' / name
                  for name in ('__init__.py', 'config.py'))
+    return _pin_files(result, root, paths)
+
+
+def _pin_files(result: dict[str, str], root: Path, paths: Iterable[Path]) -> dict[str, str]:
     try:
         for path in paths:
             key = f'{root.name}/{path.relative_to(root).as_posix()}'
@@ -47,13 +52,20 @@ def _report(saved: dict[str, object]) -> dict[str, bytes]:
     return report_files(saved)
 
 
-def _run(root: Path, run_id: str, recipe: dict[str, object], policy: Policy, clocks: Clocks) -> int:
-    if run_id != config.RUN_ID:
+def _run_owned(root: Path, run_id: str, recipe: dict[str, object], policy: Policy, clocks: Clocks,
+               *, expected_run_id: str, method: str, slots: tuple[str, ...],
+               source: Callable[[], dict[str, str]], rss: Callable[[], int],
+               device: Callable[[], dict[str, object]],
+               execute: Callable[[Meter, RunStore, dict[str, object]], None],
+               report: Callable[[dict[str, object]], dict[str, bytes]],
+               work_summary: Callable[[Mapping[str, object], Mapping[str, object]],
+                                      dict[str, object]]) -> int:
+    if run_id != expected_run_id:
         return _emit('FAILED', 'INVALID_RUN_ID', 2)
     try:
-        meter = Meter(policy, clocks, working_set_bytes)
+        meter = Meter(policy, clocks, rss)
         store = RunStore.claim(root, run_id, output_bytes=policy.output_bytes, needs_models=True,
-                               model_slots=config.SLOTS, source_supplier=source_identity)
+                               model_slots=slots, source_supplier=source)
     except Stopped as error:
         return _emit('STOPPED', error.reason, 3)
     except KeyboardInterrupt:
@@ -63,7 +75,7 @@ def _run(root: Path, run_id: str, recipe: dict[str, object], policy: Policy, clo
     except Exception:
         return _emit('FAILED', 'CLAIM_FAILED', 4)
 
-    summary: dict[str, object] = {'method': config.METHOD, 'phase': 'ADMISSION', 'retry_count': 0,
+    summary: dict[str, object] = {'method': method, 'phase': 'ADMISSION', 'retry_count': 0,
                                   'test_admitted': False, 'dev_selections': 0, 'arms': {}}
     store._failure_evidence_key = 'arms'
     store._failure_counts_supplier = meter.snapshot
@@ -75,10 +87,10 @@ def _run(root: Path, run_id: str, recipe: dict[str, object], policy: Policy, clo
         if store.current_source_identity() != store.source_snapshot():
             raise ArtifactError('SOURCE_CHANGED')
         summary['phase'] = 'DEVICE'
-        summary['device'] = _device()
+        summary['device'] = device()
         meter.check()
         summary['phase'] = 'RUNTIME'
-        _execute(meter, store, summary)
+        execute(meter, store, summary)
         if read_saved(root, run_id)['status'] != 'SUCCEEDED':
             raise ArtifactError('NOT_FINALIZED')
         status, reason, code = 'SUCCEEDED', 'COMPLETE', 0
@@ -101,7 +113,7 @@ def _run(root: Path, run_id: str, recipe: dict[str, object], policy: Policy, clo
                 terminal = {**committed, 'phase': summary['phase'], 'reason': reason,
                             'active_slot': summary.get('active_slot'),
                             'active_panel': summary.get('active_panel'),
-                            'work': config.work_summary(counts, arms)}
+                            'work': work_summary(counts, arms)}
                 store.finalize({'status': status, 'counts': counts, 'summary': terminal})
         except (OSError, ArtifactError, KeyboardInterrupt):
             pass
@@ -112,7 +124,7 @@ def _run(root: Path, run_id: str, recipe: dict[str, object], policy: Policy, clo
         saved = read_saved(root, run_id)
         if saved['status'] not in ('SUCCEEDED', 'FAILED', 'STOPPED'):
             raise ArtifactError('NOT_FINALIZED')
-        files = _report(saved)
+        files = report(saved)
         if not code:
             meter.check()
         store.write_report_files(files)
@@ -128,6 +140,13 @@ def _run(root: Path, run_id: str, recipe: dict[str, object], policy: Policy, clo
         if not code:
             return _emit('FAILED', 'REPORT_FAILED', 4, meter)
     return _emit(status, reason, code, meter)
+
+
+def _run(root: Path, run_id: str, recipe: dict[str, object], policy: Policy, clocks: Clocks) -> int:
+    return _run_owned(root, run_id, recipe, policy, clocks, expected_run_id=config.RUN_ID,
+                      method=config.METHOD, slots=config.SLOTS, source=source_identity,
+                      rss=working_set_bytes, device=_device, execute=_execute, report=_report,
+                      work_summary=config.work_summary)
 
 
 def main(argv: list[str]) -> int:

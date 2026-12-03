@@ -36,18 +36,19 @@ class _RoutedResidual(nn.Module):
         return logits
 
 
-def build(rounds: int, seed: int, *, prefix: Mapping[str, Tensor] | None = None) -> nn.Module:
-    """Build a CPU FP32 model with an optional three-block copy from an R3 state dict.
+def build(rounds: int, seed: int, *, prefix: Mapping[str, Tensor] | None = None,
+          prefix_blocks: int = _PREFIX_BLOCKS) -> nn.Module:
+    """Build a CPU FP32 model and optionally copy a strict prefix into fresh storage.
 
-    R3 is available for model parity checks. Production uses R4 and R5.
+    R3–R5 retain the three-block default. R6 callers specify five blocks in both arms.
     """
-    if rounds not in (3, 4, 5):
-        raise ValueError('rounds must be 3, 4, or 5')
+    if (rounds, prefix_blocks) not in ((3, 3), (4, 3), (5, 3), (6, 5)):
+        raise ValueError('unsupported rounds and prefix block count')
     with torch.random.fork_rng(devices=[]), torch.device('cpu'):
         torch.default_generator.manual_seed(seed)
         model = _RoutedResidual(rounds)
     if prefix is not None:
-        for index in range(_PREFIX_BLOCKS):
+        for index in range(prefix_blocks):
             namespace = f'blocks.{index}.'
             block_state = {
                 name.removeprefix(namespace): tensor
