@@ -1,0 +1,92 @@
+{
+  "method": "direct-block-present80-r3-per-key-v1",
+  "run_id": "innovation2-present80-r3-per-key-20261203",
+  "slots": [
+    "r3-k01",
+    "r3-k02"
+  ],
+  "fits": 2,
+  "cipher": "PRESENT-80",
+  "rounds": 3,
+  "bits": 64,
+  "key_bits": 80,
+  "arms": {
+    "r3-k01": {
+      "rounds": 3,
+      "variant": "residual",
+      "init_seed": 73,
+      "parameters": 3998464
+    },
+    "r3-k02": {
+      "rounds": 3,
+      "variant": "residual",
+      "init_seed": 73,
+      "parameters": 3998464
+    }
+  },
+  "key_policy": "distinct synthetic keys, label-side only",
+  "train_rows": 524288,
+  "test_rows": 65536,
+  "train_rows_shared": true,
+  "test_rows_shared": true,
+  "sampling": "distinct shared TRAIN plaintexts and disjoint shared TEST plaintexts",
+  "panel": {
+    "encoding": "little-endian uint64",
+    "seed": 20261203,
+    "train_domain": "cipher-lab/present80/r3-per-key/train/v1",
+    "test_domain": "cipher-lab/present80/r3-per-key/test/v1"
+  },
+  "model_input": "MSB0 plaintext bits only",
+  "label": "same-key absolute ciphertext with final whitening, MSB0",
+  "architecture": "three width-300 two-layer LSTMs, two public PRESENT P-layer routes, residual at the final readout",
+  "initialization": "independent fit from scratch for each key",
+  "order_seed": 20261201,
+  "order": "SeedSequence([order_seed, zero_based_epoch])",
+  "epochs": 100,
+  "batch_size": 250,
+  "keep_tail_batch": true,
+  "tail_batch_rows": 38,
+  "loss": "mean BCE with logits over all 64 ciphertext bits",
+  "dtype": "FP32",
+  "amp": false,
+  "tf32": false,
+  "grad_clip": null,
+  "optimizer": {
+    "name": "RMSprop",
+    "lr": 0.001,
+    "alpha": 0.9,
+    "eps": 1e-07,
+    "momentum": 0.0,
+    "centered": false,
+    "weight_decay": 0.0,
+    "foreach": false
+  },
+  "deterministic": true,
+  "cublas_workspace_config": ":16:8",
+  "selection": "final epoch only, no DEV",
+  "dev_selections": 0,
+  "test_admission": "after both final checkpoints strictly reload",
+  "prediction": "logits >= 0; ties predict 1",
+  "constant": "same-key TRAIN bitwise majority (ties 0); BCE uses TRAIN Jeffreys frequencies",
+  "primary_metric": "exact block accuracy per key and equal-weight mean",
+  "kat_real_blocks": 16,
+  "count_caps": {
+    "real_blocks": 1179664,
+    "null_words": 0,
+    "optimizer_updates": 419600,
+    "forward_rows": 104988672
+  },
+  "updates_per_fit": 209800,
+  "train_presentations_per_fit": 52428800,
+  "train_presentations_cap": 104857600,
+  "wall_seconds": 10800,
+  "cpu_seconds": 86400,
+  "rss_bytes": 8589934592,
+  "output_bytes": 536870912,
+  "checkpoint_bytes": 33554432,
+  "gpu_device": "cuda:0",
+  "gpu_uuid": "GPU-f80e8056-5b1a-a0c7-9b34-fb86b20206d5",
+  "physical_gpu_index": 1,
+  "gpu_free_bytes_min": 17179869184,
+  "retry_count": 0
+}
