@@ -1,0 +1,194 @@
+{
+  "method": "innovation1-speck64-r7-matched-resnet-v1",
+  "namespace": "innovation1-speck64-r7-matched-resnet-v1-20261203",
+  "run_id": "innovation1-speck64-r7-matched-resnet-20261203-01",
+  "tasks": [
+    {
+      "cipher": "SPECK",
+      "rounds": 7,
+      "difference": 551903297536
+    }
+  ],
+  "training": {
+    "epochs": 10,
+    "batches_per_epoch": 1800,
+    "batch_groups": 5000,
+    "dev_groups": 1000000,
+    "test_groups": 262144,
+    "eval_batch_groups": 512,
+    "pairs_per_group": 1,
+    "gradient_accumulation": 1,
+    "retries": 0
+  },
+  "resources": {
+    "precision": "float32",
+    "device_kind": "cuda",
+    "amp": false,
+    "tf32": false,
+    "cudnn_benchmark": false,
+    "gpu_bytes": 21474836480,
+    "rss_bytes": 17179869184,
+    "artifact_bytes": 1073741824,
+    "wall_seconds": 28800,
+    "cpu_seconds": 115200,
+    "intra_threads": 4,
+    "inter_threads": 1
+  },
+  "backend": "ciphers",
+  "device": "cuda:0",
+  "optimizer": {
+    "name": "Adam",
+    "betas": [
+      0.9,
+      0.999
+    ],
+    "eps": 1e-08,
+    "weight_decay": 0.0,
+    "amsgrad": false,
+    "lr_max": 0.001,
+    "lr_min": 0.0001,
+    "schedule": "cycle-cosine",
+    "clip_norm": 1.0,
+    "loss": "mean-BCEWithLogits",
+    "label_smoothing": 0.0,
+    "kernel_l2": 0.0,
+    "routing_penalty": 0.0
+  },
+  "seeds": {
+    "init": 26111741,
+    "sample": 26111742,
+    "shuffle": 26111743
+  },
+  "selection": {
+    "metric": "per-model-full-dev-bce",
+    "ties": "earliest",
+    "interval": "epoch-end",
+    "early_stopping": false,
+    "test": "after-two-complete-fits-and-two-persisted-strict-live-best-reloads"
+  },
+  "compare_schema": 1,
+  "output_root": "G:\\lxy\\shared-m-cipher-nd-runs\\20261203-speck64-r7-matched-resnet-01",
+  "gpu_uuid": "GPU-171dfbbe-c1a7-d93b-549d-8824cb8a18c7",
+  "models": [
+    {
+      "arm": "M",
+      "slot": "M-best",
+      "spec": {
+        "stem_width": 96,
+        "channels": 96,
+        "norm_groups": 8,
+        "suffix_kernels": [
+          3,
+          5,
+          7,
+          9,
+          11
+        ],
+        "head_hidden": 64,
+        "router_hidden": 16,
+        "top_k": 2,
+        "parameters": 1087509,
+        "readout": "single-pair",
+        "architecture": "SpeckM",
+        "initialization": "existing-shared-M",
+        "routing": {
+          "word": 0.5,
+          "nibble": 0.5
+        },
+        "read_tables": {
+          "SPECK": {
+            "word": {
+              "buffer": "speck_word",
+              "sha256": "e0e530e07ac1b55336efb31d72baca1078fa35af0626ef8a15b1bce157fb2daf"
+            },
+            "nibble": {
+              "buffer": "shared.stems.nibble.indices",
+              "sha256": "8e83f4f7e30d817d7f161c67bf85a8320477bd537097d8f241db3add56d38122"
+            }
+          }
+        },
+        "unused_branches": "retained-unfrozen",
+        "zero_relation_projection": "retained-executed"
+      }
+    },
+    {
+      "arm": "ResNet",
+      "slot": "ResNet-best",
+      "spec": {
+        "architecture": "author-resnet-connected-v1",
+        "parameters": 85025,
+        "input": "N,1,2,64 -> N,4,32; C0L,C0R,C1L,C1R; MSB-first",
+        "filters": 32,
+        "depth": 3,
+        "kernel_size": 3,
+        "conv_bias": true,
+        "dense_bias": true,
+        "block": "conv-BN-ReLU-conv-BN-ReLU-add; no-post-add-ReLU",
+        "flatten": "position-major-channels-last",
+        "dense": [
+          64,
+          1
+        ],
+        "output": "logits",
+        "batch_norm": {
+          "eps": 0.001,
+          "momentum": 0.01,
+          "affine": true,
+          "running_buffers": "learned"
+        },
+        "initialization": "Glorot-uniform; bias0; BN-gamma1-beta0-mean0-var1",
+        "upstream_commit": "4ada48d3db3d1351ed26a157bac16f6a601e03b7",
+        "connected_dense_note": "only the final ds branch is connected; not two serial Dense layers"
+      }
+    }
+  ],
+  "initialization": {
+    "mode": "scratch-each",
+    "seed": 26111741,
+    "fits": 2,
+    "initializations": 2,
+    "optimizer_constructors": 2,
+    "old_weights": false
+  },
+  "data": {
+    "SPECK": {
+      "protocol": "reuse-fixed-stratified-90-10-v1",
+      "namespace": "innovation1-speck64-single-pair-v1-20261201-r7-diffalign",
+      "shuffle_namespace": "innovation1-speck64-single-pair-v1-20261201-r7-diffalign",
+      "shuffle_seed": 26111743,
+      "replay_start_cycle_each": 0,
+      "source": {
+        "root": "G:\\lxy\\shared-m-cipher-nd-runs\\20261201-speck64-single-pair-r7-diffalign-01",
+        "run_id": "innovation1-speck64-single-pair-r7-diffalign-20261201-01",
+        "record": {
+          "bytes": 38948,
+          "sha256": "9c6e6c12395546998417061bb26e663092bff2db05e64c51611da22539fecf08"
+        },
+        "train": {
+          "bytes": 153017420,
+          "sha256": "5f905b55d583cc316d26ec6f111f08888a86e5595fa50ec1d7fd64bd5064e4ee"
+        },
+        "dev": {
+          "bytes": 17017418,
+          "sha256": "3b7c5550b61737ea8440d4d2a4b41871811b2a71a4b7d0e53e6a263c429e8533"
+        },
+        "train_digest": "ebd2bc6a2336feac860c3df6a21b54b356afdb69a6fa8e76e2a188ee84b664f7",
+        "dev_digest": "08054f1761aa116ce93229a286b6f0b6622ceaa2fb145f59842244e5ec8c24d8"
+      },
+      "key_protocol": "one-independent-128-bit-key-per-pair"
+    }
+  },
+  "test": {
+    "source": "fresh",
+    "namespace": "innovation1-speck64-r7-matched-resnet-v1-20261203",
+    "domain": "test",
+    "shared": true,
+    "pairs": 262144,
+    "prior_test_reuse": false,
+    "scores_each": 1
+  },
+  "deadlines": {
+    "fit_seconds": 10800,
+    "native_wall_seconds": 28800
+  }
+}

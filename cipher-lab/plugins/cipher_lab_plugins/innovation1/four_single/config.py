@@ -139,6 +139,8 @@ def validate_replay_root(root: PurePath) -> None:
 
 
 def official(recipe: FourSingleRecipe, run_id: str) -> FourSingleRecipe:
+    from ..speck_compare.config import CompareRecipe
+    from ..speck_compare.config import official as official_compare
     from .interleave_config import InterleaveRecipe
     from .interleave_config import official as official_interleave
     from .speck_config import SpeckRecipe
@@ -149,6 +151,8 @@ def official(recipe: FourSingleRecipe, run_id: str) -> FourSingleRecipe:
     from .speck_tuning_config import official as official_tuning
 
     validate_run_id(run_id)
+    if isinstance(recipe, CompareRecipe):
+        return official_compare(recipe, run_id)
     if isinstance(recipe, SpeckTuningRecipe):
         return official_tuning(recipe, run_id)
     if isinstance(recipe, SpeckCurriculumRecipe):
@@ -172,12 +176,16 @@ def official(recipe: FourSingleRecipe, run_id: str) -> FourSingleRecipe:
 
 
 def estimate(recipe: FourSingleRecipe) -> dict[str, int]:
+    from ..speck_compare.config import CompareRecipe
+    from ..speck_compare.config import estimate as estimate_compare
     from .speck_config import SPECK_RECIPES, SpeckRecipe
     from .speck_curriculum_config import SpeckCurriculumRecipe
     from .speck_curriculum_config import estimate as estimate_curriculum
     from .speck_tuning_config import SpeckTuningRecipe
     from .speck_tuning_config import estimate as estimate_tuning
 
+    if isinstance(recipe, CompareRecipe):
+        return estimate_compare(recipe)
     if isinstance(recipe, SpeckTuningRecipe):
         return estimate_tuning(recipe)
     if isinstance(recipe, SpeckCurriculumRecipe):

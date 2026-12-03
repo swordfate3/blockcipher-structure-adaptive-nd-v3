@@ -2,6 +2,22 @@
   "schema": 1,
   "extractions": [
     {
+      "source_path": "https://github.com/CodingHsu/SKNetND/blob/4ada48d3db3d1351ed26a157bac16f6a601e03b7/sknet_vs_resnet/train_resnet_distinguisher.py",
+      "revision": "4ada48d3db3d1351ed26a157bac16f6a601e03b7",
+      "destination": "src/cipher_lab/models/dedicated/speck_resnet.py",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2025 CodingHsu",
+      "license_notice": "src/cipher_lab/models/dedicated/speck_resnet.py",
+      "algorithms": ["depth-3, width-32 word-aligned single-pair ResNet connected graph"],
+      "changes": [
+        "Independent PyTorch implementation; no upstream script import/execution or TensorFlow dependency.",
+        "Repartition FP32 [N,1,2,64] into MSB-first C0L/C0R/C1L/C1R; preserve channels-last flatten and the sole connected 1024-to-64 hidden Dense branch, not two serial hidden Dense layers.",
+        "Retain biased convolutions, pre-add second ReLU and no post-add ReLU; use Glorot uniform weights/zero biases and BN eps=.001/momentum=.01 with unit gamma/zero beta and fresh running buffers.",
+        "Return raw logits without the reference sigmoid; training/loss/L2/cyclic-LR choices remain outside the model. PyTorch/Keras BN variance details are not claimed bitwise equivalent."
+      ],
+      "validation": "Safe TDD: artificial tensor layout, inert-layer graph traces and initialization/parameter inventory (85025) only. No actual numerical NN forward/backward, optimizer construction/step, real cipher/KAT, private entropy, historical weights/data, GPU or scientific performance validation."
+    },
+    {
       "source_path": "https://nsacyber.github.io/simon-speck/implementations/ImplementationGuide1.1.pdf",
       "source_sections": [5, 15],
       "related_read_only_sources": [

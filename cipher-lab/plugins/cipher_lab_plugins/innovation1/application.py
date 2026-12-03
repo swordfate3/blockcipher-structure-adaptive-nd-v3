@@ -53,6 +53,8 @@ from .skinny_card.config import CardRecipe
 from .skinny_card.config import make_policy as make_card_policy
 from .skinny_card.config import official as official_card
 from .skinny_card.config import validate_root as validate_card_root
+from .speck_compare.config import CompareRecipe
+from .speck_compare.config import validate_launch as validate_compare_launch
 
 
 def make_resources(recipe: Recipe | LayoutRecipe | FourSingleRecipe, *,
@@ -72,7 +74,7 @@ def make_resources(recipe: Recipe | LayoutRecipe | FourSingleRecipe, *,
               if isinstance(recipe, FourSingleRecipe)
               else resources.policy(recipe, clocks))
     meter = Meter(policy, clocks, resources.production_rss_bytes)
-    if isinstance(recipe, SpeckTuningRecipe) and started_wall is not None:
+    if isinstance(recipe, (SpeckTuningRecipe, CompareRecipe)) and started_wall is not None:
         # Anchor the idle Meter before its first check. CPU and fit segment
         # clocks retain the Meter's normal sampling behavior.
         if not isfinite(started_wall) or started_wall > meter._start_wall:
@@ -174,7 +176,9 @@ def execute(recipe: Recipe | LayoutRecipe | FourSingleRecipe, store: RunStore, r
             raise ValueError('CARD_GPU_UUID')
     elif isinstance(recipe, FourSingleRecipe):
         official_four_single(recipe, run_id)
-        if isinstance(recipe, SpeckTuningRecipe):
+        if isinstance(recipe, CompareRecipe):
+            validate_compare_launch(store._root, gpu_uuid, recipe=recipe)
+        elif isinstance(recipe, SpeckTuningRecipe):
             validate_tuning_launch(store._root, gpu_uuid, recipe=recipe)
         elif isinstance(recipe, SpeckCurriculumRecipe):
             validate_curriculum_launch(store._root, gpu_uuid, recipe=recipe)
@@ -192,7 +196,7 @@ def execute(recipe: Recipe | LayoutRecipe | FourSingleRecipe, store: RunStore, r
     # even when the reduced failure summary drops launch.
     policy = dict(vars(recipe.resources), request=dict(launch))
     deadline_recipes = (SerialRecipe, CardRecipe, NeighborhoodRecipe, InterleaveRecipe, SpeckRecipe,
-                        SpeckCurriculumRecipe, SpeckTuningRecipe)
+                        SpeckCurriculumRecipe, SpeckTuningRecipe, CompareRecipe)
     if isinstance(recipe, deadline_recipes):
         policy['deadline_utc'] = res.meter._policy.deadline_utc
     summary = dict(method=recipe.method, backend_identity=BACKEND, synthetic=False,
@@ -217,6 +221,8 @@ def execute(recipe: Recipe | LayoutRecipe | FourSingleRecipe, store: RunStore, r
             )
         elif isinstance(recipe, CardRecipe):
             from .skinny_card.application import execute as execute_card
+        elif isinstance(recipe, CompareRecipe):
+            from .speck_compare.training import execute as execute_compare
         elif isinstance(recipe, SpeckTuningRecipe):
             from .four_single.speck_tuning import execute as execute_tuning
         elif isinstance(recipe, SpeckCurriculumRecipe):
@@ -249,6 +255,8 @@ def execute(recipe: Recipe | LayoutRecipe | FourSingleRecipe, store: RunStore, r
             execute_neighborhood(recipe, store, res, launch=launch)
         elif isinstance(recipe, CardRecipe):
             execute_card(recipe, store, res, launch=launch)
+        elif isinstance(recipe, CompareRecipe):
+            execute_compare(recipe, store, res, launch=launch)
         elif isinstance(recipe, SpeckTuningRecipe):
             execute_tuning(recipe, store, res, launch=launch)
         elif isinstance(recipe, SpeckCurriculumRecipe):

@@ -742,6 +742,29 @@ SPECK64 r6→r7 固定微调使用 `configs/innovation1-speck64-r6-r7-tuning.jso
 PYTHONPATH=src:plugins python -B -m cipher_lab.cli --plugin cipher_lab_plugins.innovation1.cli check --config configs/innovation1-speck64-r6-r7-tuning.json
 ```
 
+SPECK64 七轮固定双 fit 使用 `configs/innovation1-speck64-r7-matched-resnet.json`：
+M → 字对齐 ResNet，均从零训练完整 10 epoch / 18000 更新；相同历史 900 万 TRAIN / 100 万 DEV、
+shuffle namespace 和 cycle0，各按最低完整 DEV BCE 选 best（精确 tie 取早），不读旧 weights/TEST。
+两个 best 在原 module 严格重载成功（含 ResNet BN 学习 buffers）后才生成一份新 TEST 262144 对，
+每模型各评分一次。统一新 Adam / BCE / cosine .001→.0001 / clip1 / FP32；总 36000 更新、
+200524288 前向行、524288 新加密块、retry0。native 全局 wall 28800 秒、每 fit 活动 10800 秒，
+均为协作式检查。单初始化、复用探索 DEV、容量/计算不匹配，**不是调参或论文复现**。
+
+```sh
+PYTHONPATH=src:plugins python -B -m cipher_lab.cli --plugin cipher_lab_plugins.innovation1.cli check --config configs/innovation1-speck64-r7-matched-resnet.json
+```
+
+该配方绑定的新 ID、根和原 GPU0 不可替换；以下为已实现入口的正式调用语法，不代表开发阶段放行：
+
+```powershell
+$env:PYTHONPATH = 'src;plugins'
+python -B -m cipher_lab.cli --plugin cipher_lab_plugins.innovation1.cli run `
+  --config configs/innovation1-speck64-r7-matched-resnet.json `
+  --root 'G:\lxy\shared-m-cipher-nd-runs\20261203-speck64-r7-matched-resnet-01' `
+  --id innovation1-speck64-r7-matched-resnet-20261203-01 `
+  --gpu-uuid GPU-171dfbbe-c1a7-d93b-549d-8824cb8a18c7
+```
+
 串行 B/C（`configs/innovation1-four-task-serial-b.json`／`configs/innovation1-four-task-serial-c.json`）
 只比较门控输入：B 用真实公开卡，C 用固定 13 维全 0.5（不是合法公开卡）；两版仍用真实卡预处理，
 仅 SKINNY 选中 nibble 时使用原列扫。每任务从原 TRAIN／DEV 内分别分层抽取固定 90 万／10 万对，

@@ -252,7 +252,8 @@ def test_model_and_representation_import_boundaries() -> None:
                     assert not node.level
                 for module in modules:
                     assert module.split('.')[0] in {'__future__', 'torch', 'typing', 'copy',
-                                                    'dataclasses', 'cipher_lab'}
+                                                    'dataclasses', 'hashlib', 'struct',
+                                                    'cipher_lab'}
                     if module.startswith('cipher_lab.'):
                         assert module.split('.')[1] in {'models', 'representations',
                                                        'training_config'}

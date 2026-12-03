@@ -491,7 +491,7 @@ def test_reader_is_the_only_added_source_module() -> None:
     from cipher_lab_plugins.innovation1.source import source_identity
 
     source = source_identity()
-    assert len(source) == 138
+    assert len(source) == 145
     assert source['cipher_lab_plugins/innovation1/four_single/speck_replay.py'] == sha256(
         Path('plugins/cipher_lab_plugins/innovation1/four_single/speck_replay.py').read_bytes()
     ).hexdigest()
