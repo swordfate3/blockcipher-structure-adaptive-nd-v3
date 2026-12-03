@@ -1,0 +1,131 @@
+{
+  "method": "direct-block-present80-r45-transfer-v1",
+  "run_id": "innovation2-present80-r45-transfer-20261203",
+  "rounds": [
+    4,
+    5
+  ],
+  "slots": [
+    "r4-warm",
+    "r4-cold",
+    "r5-warm",
+    "r5-cold"
+  ],
+  "fits": 4,
+  "key_id": "K01",
+  "key_batch_id": "innovation2-present80-r3-cross-key-20261201",
+  "key_batch_sha256": "a37bf7ad88a0d34bbf27609724a65bcf846ea61eac24ab920c8034f6f4fc49bc",
+  "key_policy": "retained synthetic K01, label-side only",
+  "cipher": "PRESENT-80",
+  "bits": 64,
+  "key_bits": 80,
+  "model_input": "16x4 MSB0 plaintext bits only",
+  "label": "same-round absolute ciphertext with final whitening, MSB0",
+  "architecture": "one width-300 two-layer unidirectional LSTM per round, PRESENT P-layer routes, per-token residual from block 3, Linear(300,64) readout",
+  "arms": {
+    "r4-warm": {
+      "rounds": 4,
+      "arm": "warm",
+      "parameters": 5443264,
+      "init_seed": 73
+    },
+    "r4-cold": {
+      "rounds": 4,
+      "arm": "cold",
+      "parameters": 5443264,
+      "init_seed": 73
+    },
+    "r5-warm": {
+      "rounds": 5,
+      "arm": "warm",
+      "parameters": 6888064,
+      "init_seed": 73
+    },
+    "r5-cold": {
+      "rounds": 5,
+      "arm": "cold",
+      "parameters": 6888064,
+      "init_seed": 73
+    }
+  },
+  "warm_source": {
+    "run_id": "innovation2-present80-r3-residual-stability-20261202",
+    "ref": "work/models/innovation2-present80-r3-residual-stability-20261202/k01-s73-residual.pt",
+    "sha256": "6816cf8ec7edd3572e3b49d50cf5632a41164a86b3d5e9f7aa578ab45e239168",
+    "checkpoint_identity": "direct-block-present80-r3-residual-stability-v1/k01-s73-residual",
+    "rounds": 3,
+    "slot": "k01-s73-residual",
+    "prefix_blocks": 3,
+    "path_env": "PRESENT_R45_R3_CHECKPOINT"
+  },
+  "initialization": "both arms start from the same seed per round; warm replaces only the first three blocks with the checked R3 prefix; all weights trainable",
+  "train_rows": 524288,
+  "test_rows": 65536,
+  "train_panel": {
+    "domain": "cipher-lab/present80/r3/fixed-plaintext-key-control/v1",
+    "seed": 20261202,
+    "train_sha256": "ed8c4808a05dcd933510cf41c2208a87aa28b0d5e8f92d0601f77a0f6db92446",
+    "encoding": "little-endian uint64"
+  },
+  "test_panel": {
+    "domain": "cipher-lab/present80/r45-transfer/test/v1",
+    "seed": 20261203,
+    "sampling": "deterministic unique words excluding both R3 plaintext panels (TRAIN and TEST) used for the source checkpoint (residual-stability, shared with fixed-plaintext-key-control)"
+  },
+  "order_seed": 20261201,
+  "order": "shared SeedSequence([order_seed, zero_based_epoch])",
+  "epochs": 100,
+  "batch_size": 250,
+  "keep_tail_batch": true,
+  "loss": "mean BCE with logits over all 64 ciphertext bits",
+  "dtype": "FP32",
+  "amp": false,
+  "tf32": false,
+  "grad_clip": null,
+  "optimizer": {
+    "name": "RMSprop",
+    "lr": 0.001,
+    "alpha": 0.9,
+    "eps": 1e-07,
+    "momentum": 0.0,
+    "centered": false,
+    "weight_decay": 0.0,
+    "foreach": false
+  },
+  "deterministic": true,
+  "cublas_workspace_config": ":16:8",
+  "selection": "final epoch only, no DEV",
+  "dev_selections": 0,
+  "test_admission": "after all four strict reloads and activation of each scored pair",
+  "prediction": "logits >= 0; ties predict 1",
+  "groups": "MSB0 bit index modulo 4",
+  "constant": "TRAIN bitwise majority (ties 0); BCE uses TRAIN Jeffreys frequencies",
+  "paired": {
+    "contrast": "warm-cold",
+    "metric": "overall bit accuracy",
+    "alpha": 0.05,
+    "unit": "plaintext",
+    "method": "two-sided simultaneous Hoeffding",
+    "family": 2
+  },
+  "kat_real_blocks": 16,
+  "count_caps": {
+    "real_blocks": 1179664,
+    "null_words": 0,
+    "optimizer_updates": 839200,
+    "forward_rows": 209977344
+  },
+  "updates_per_fit": 209800,
+  "train_presentations_per_fit": 52428800,
+  "train_presentations_cap": 209715200,
+  "wall_seconds": 28800,
+  "cpu_seconds": 86400,
+  "rss_bytes": 8589934592,
+  "output_bytes": 536870912,
+  "checkpoint_bytes": 33554432,
+  "gpu_device": "cuda:0",
+  "gpu_uuid": "GPU-f80e8056-5b1a-a0c7-9b34-fb86b20206d5",
+  "physical_gpu_index": 1,
+  "gpu_free_bytes_min": 17179869184,
+  "retry_count": 0
+}
