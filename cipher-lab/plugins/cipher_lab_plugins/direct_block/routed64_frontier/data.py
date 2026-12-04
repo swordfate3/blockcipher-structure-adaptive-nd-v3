@@ -1,0 +1,181 @@
+"""Bind the shared Routed64 plaintext splits to one-use label panels."""
+from __future__ import annotations
+
+import secrets
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from hashlib import sha256
+from struct import unpack
+from threading import Lock
+
+import numpy as np
+
+from cipher_lab.execution import Meter, Stopped
+
+from ..present64_frontier.data import Words, _binary
+from ..present_r45_transfer import data as r45
+
+_LABEL_CHUNK_ROWS = 65_536
+_SPLIT_SEED = 20261204
+_SPLIT_DOMAIN = 'cipher-lab/routed64-frontier'
+_KEY_BYTES = {'simon': 16, 'skinny': 8, 'speck': 16}
+
+_Key = tuple[int, ...]
+_Oracle = Callable[[tuple[int, ...], _Key, int], tuple[int, ...]]
+
+# SIMON/SPECK Implementation Guide v1.1 and the SKINNY paper's SKINNY-64/64
+# vector. Plaintexts and ciphertexts use the core's MSB-first block packing.
+_KATS = {
+    'simon': (0x656B696C20646E75, bytes.fromhex('1b1a1918131211100b0a090803020100'),
+              44, 0x44C8FC20B9DFA07A),
+    'skinny': (0x06034F957724D19D, bytes.fromhex('f5269826fc681238'),
+               32, 0xBB39DFB2429B8AC7),
+    'speck': (0x3B7265747475432D, bytes.fromhex('1b1a1918131211100b0a090803020100'),
+              27, 0x8C6FA548454E028B),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Panels:
+    """Public split/key identities and the exclusive label owner."""
+
+    audit: dict[str, object]
+    panel: Callable[[str, str], r45.Panel] = field(repr=False, compare=False)
+
+
+def _oracles() -> dict[str, _Oracle]:
+    from cipher_lab.ciphers import simon, skinny, speck64
+
+    return {'simon': simon.encrypt_many, 'skinny': skinny.encrypt_many,
+            'speck': speck64.encrypt_many}
+
+
+def _key_words(raw: bytes) -> _Key:
+    # Use the printed key's byte order, then supply the least significant word first.
+    return unpack(f'>{len(raw) // 4}I', raw)[::-1]
+
+
+def _draw_key(size: int) -> bytes:
+    try:
+        raw = secrets.token_bytes(size)
+    except Exception:
+        pass
+    else:
+        if type(raw) is not bytes or len(raw) != size:
+            raise ValueError('invalid synthetic key draw')
+        return raw
+    raise Stopped('RANDOM_UNAVAILABLE')
+
+
+def _keys(meter: Meter) -> tuple[dict[tuple[str, int], _Key], dict[str, dict[str, str]]]:
+    keys: dict[tuple[str, int], _Key] = {}
+    hashes: dict[str, dict[str, str]] = {}
+    for cipher, size in _KEY_BYTES.items():
+        hashes[cipher] = {}
+        for index in (1, 2):
+            meter.check()
+            raw = _draw_key(size)
+            key = _key_words(raw)
+            if index == 2 and key == keys[cipher, 1]:
+                raise ValueError('synthetic key collision')
+            keys[cipher, index] = key
+            hashes[cipher][f'k{index:02d}'] = sha256(raw).hexdigest()
+    return keys, hashes
+
+
+def _encrypt(meter: Meter, oracle: _Oracle, points: tuple[int, ...], key: _Key,
+             rounds: int, *, expected: int | None = None) -> tuple[int, ...]:
+    rows = len(points)
+    meter.reserve('real_blocks', rows)
+    try:
+        result = oracle(points, key, rounds)
+    except Exception:
+        # Provider exceptions may contain the arguments. Discard the original chain.
+        pass
+    else:
+        if (type(result) is not tuple or len(result) != rows
+                or any(type(word) is not int or not 0 <= word < 2**64 for word in result)):
+            raise ValueError('invalid label block response')
+        if expected is not None and result != (expected,):
+            raise ValueError('KAT_FAILED')
+        meter.complete('real_blocks', rows)
+        return result
+    raise ValueError('label oracle failed')
+
+
+def _label(meter: Meter, oracle: _Oracle, points: Words, key: _Key, rounds: int) -> r45.Panel:
+    labels = np.empty((len(points), 64), dtype=np.uint8)
+    for start in range(0, len(points), _LABEL_CHUNK_ROWS):
+        stop = start + _LABEL_CHUNK_ROWS
+        chunk = tuple(map(int, points[start:stop]))
+        result = _encrypt(meter, oracle, chunk, key, rounds)
+        labels[start:stop] = _binary(np.asarray(result, dtype=np.uint64))
+    return r45.Panel(points, labels)
+
+
+def production(meter: Meter) -> Panels:
+    """Prepare both public splits and six keys, deferring every oracle call."""
+    from . import config
+
+    train_rows, test_rows = config.TRAIN_ROWS, config.TEST_ROWS
+    if train_rows <= 0 or test_rows <= 0:
+        raise ValueError('invalid plaintext split sizes')
+    cells = dict(config.CELLS)
+    train = r45._sample_test(meter, exclude=(), domain=f'{_SPLIT_DOMAIN}/train/v1',
+                             seed=_SPLIT_SEED, rows=train_rows)
+    test = r45._sample_test(meter, exclude=(train,), domain=f'{_SPLIT_DOMAIN}/test/v1',
+                            seed=_SPLIT_SEED, rows=test_rows)
+    parts = {'train': np.frombuffer(train.tobytes(), dtype=np.uint64),
+             'test': np.frombuffer(test.tobytes(), dtype=np.uint64)}
+    oracles = _oracles()
+    keys, key_hashes = _keys(meter)
+    audit: dict[str, object] = {
+        'train_rows': train_rows,
+        'test_rows': test_rows,
+        'train_plaintext_sha256': sha256(train.astype('<u8', copy=False)).hexdigest(),
+        'test_plaintext_sha256': sha256(test.astype('<u8', copy=False)).hexdigest(),
+        'key_sha256': key_hashes,
+    }
+    meter.check()
+    attempted: set[tuple[str, str]] = set()
+    trained: set[str] = set()
+    active = Lock()
+
+    def panel(slot: str, split: str) -> r45.Panel:
+        if not active.acquire(blocking=False):
+            raise ValueError('label panel request is not reentrant')
+        try:
+            if (type(slot) is not str or slot not in cells
+                    or type(split) is not str or split not in parts):
+                raise ValueError('invalid label panel')
+            identity = slot, split
+            if identity in attempted:
+                raise ValueError('label panel already requested')
+            if split == 'test' and slot not in trained:
+                raise ValueError('TEST requires completed TRAIN')
+            # An eligible request spends its single attempt even if reserve or the
+            # final resource check fails. Only returned TRAIN panels open TEST.
+            attempted.add(identity)
+            meter.check()
+            cipher, rounds, index = cells[slot]
+            result = _label(meter, oracles[cipher], parts[split], keys[cipher, index], rounds)
+            meter.check()
+            if split == 'train':
+                trained.add(slot)
+            return result
+        finally:
+            active.release()
+
+    return Panels(audit, panel)
+
+
+def gate(meter: Meter) -> None:
+    """Check the three public full-round vectors and fail on the first bad block."""
+    from . import config
+
+    if config.KAT_BLOCKS != len(_KATS):
+        raise ValueError('invalid public KAT budget')
+    oracles = _oracles()
+    for cipher, (point, raw, rounds, expected) in _KATS.items():
+        _encrypt(meter, oracles[cipher], (point,), _key_words(raw), rounds, expected=expected)
+    meter.check()

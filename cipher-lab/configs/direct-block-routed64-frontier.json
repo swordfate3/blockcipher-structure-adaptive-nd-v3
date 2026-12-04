@@ -1,0 +1,236 @@
+{
+  "method": "direct-block-routed64-frontier-v1",
+  "run_id": "innovation2-routed64-frontier-20261204",
+  "slots": [
+    "simon-r2-k01",
+    "simon-r2-k02",
+    "simon-r4-k01",
+    "simon-r4-k02",
+    "simon-r6-k01",
+    "simon-r6-k02",
+    "skinny-r2-k01",
+    "skinny-r2-k02",
+    "skinny-r4-k01",
+    "skinny-r4-k02",
+    "skinny-r6-k01",
+    "skinny-r6-k02",
+    "speck-r2-k01",
+    "speck-r2-k02",
+    "speck-r4-k01",
+    "speck-r4-k02",
+    "speck-r6-k01",
+    "speck-r6-k02"
+  ],
+  "fits": 18,
+  "ciphers": {
+    "simon": "SIMON64/128",
+    "skinny": "SKINNY-64/64",
+    "speck": "SPECK64/128"
+  },
+  "rounds": [
+    2,
+    4,
+    6
+  ],
+  "bits": 64,
+  "arms": {
+    "simon-r2-k01": {
+      "cipher": "simon",
+      "rounds": 2,
+      "key": 1,
+      "init_seed": 73,
+      "parameters": 2618914
+    },
+    "simon-r2-k02": {
+      "cipher": "simon",
+      "rounds": 2,
+      "key": 2,
+      "init_seed": 73,
+      "parameters": 2618914
+    },
+    "simon-r4-k01": {
+      "cipher": "simon",
+      "rounds": 4,
+      "key": 1,
+      "init_seed": 73,
+      "parameters": 5643814
+    },
+    "simon-r4-k02": {
+      "cipher": "simon",
+      "rounds": 4,
+      "key": 2,
+      "init_seed": 73,
+      "parameters": 5643814
+    },
+    "simon-r6-k01": {
+      "cipher": "simon",
+      "rounds": 6,
+      "key": 1,
+      "init_seed": 73,
+      "parameters": 8668714
+    },
+    "simon-r6-k02": {
+      "cipher": "simon",
+      "rounds": 6,
+      "key": 2,
+      "init_seed": 73,
+      "parameters": 8668714
+    },
+    "skinny-r2-k01": {
+      "cipher": "skinny",
+      "rounds": 2,
+      "key": 1,
+      "init_seed": 73,
+      "parameters": 3184564
+    },
+    "skinny-r2-k02": {
+      "cipher": "skinny",
+      "rounds": 2,
+      "key": 2,
+      "init_seed": 73,
+      "parameters": 3184564
+    },
+    "skinny-r4-k01": {
+      "cipher": "skinny",
+      "rounds": 4,
+      "key": 1,
+      "init_seed": 73,
+      "parameters": 7335964
+    },
+    "skinny-r4-k02": {
+      "cipher": "skinny",
+      "rounds": 4,
+      "key": 2,
+      "init_seed": 73,
+      "parameters": 7335964
+    },
+    "skinny-r6-k01": {
+      "cipher": "skinny",
+      "rounds": 6,
+      "key": 1,
+      "init_seed": 73,
+      "parameters": 11487364
+    },
+    "skinny-r6-k02": {
+      "cipher": "skinny",
+      "rounds": 6,
+      "key": 2,
+      "init_seed": 73,
+      "parameters": 11487364
+    },
+    "speck-r2-k01": {
+      "cipher": "speck",
+      "rounds": 2,
+      "key": 1,
+      "init_seed": 73,
+      "parameters": 2754364
+    },
+    "speck-r2-k02": {
+      "cipher": "speck",
+      "rounds": 2,
+      "key": 2,
+      "init_seed": 73,
+      "parameters": 2754364
+    },
+    "speck-r4-k01": {
+      "cipher": "speck",
+      "rounds": 4,
+      "key": 1,
+      "init_seed": 73,
+      "parameters": 6050164
+    },
+    "speck-r4-k02": {
+      "cipher": "speck",
+      "rounds": 4,
+      "key": 2,
+      "init_seed": 73,
+      "parameters": 6050164
+    },
+    "speck-r6-k01": {
+      "cipher": "speck",
+      "rounds": 6,
+      "key": 1,
+      "init_seed": 73,
+      "parameters": 9345964
+    },
+    "speck-r6-k02": {
+      "cipher": "speck",
+      "rounds": 6,
+      "key": 2,
+      "init_seed": 73,
+      "parameters": 9345964
+    }
+  },
+  "key_policy": "two distinct OS-entropy synthetic keys per cipher, reused across rounds",
+  "train_rows": 524288,
+  "test_rows": 65536,
+  "train_rows_shared": true,
+  "test_rows_shared": true,
+  "panel": {
+    "encoding": "SHAKE_LE64",
+    "seed": 20261204,
+    "train_domain": "cipher-lab/routed64-frontier/train/v1",
+    "test_domain": "cipher-lab/routed64-frontier/test/v1",
+    "disjoint": true
+  },
+  "model_input": "MSB0 plaintext bits only",
+  "label": "same-key absolute ciphertext, MSB0",
+  "architecture": {
+    "lstm_layers": 2,
+    "lstm_width": 300,
+    "blocks": "one per cipher round",
+    "bridges": "cipher-specific public wiring between blocks",
+    "readout": "last hidden state plus last block input token, then linear"
+  },
+  "initialization": "independent cold start per slot",
+  "order_seed": 20261201,
+  "order": "SeedSequence([order_seed, zero_based_epoch])",
+  "epochs": 100,
+  "batch_size": 250,
+  "keep_tail_batch": true,
+  "tail_batch_rows": 38,
+  "loss": "mean BCE with logits over all 64 ciphertext bits",
+  "dtype": "FP32",
+  "amp": false,
+  "tf32": false,
+  "grad_clip": null,
+  "optimizer": {
+    "name": "RMSprop",
+    "lr": 0.001,
+    "alpha": 0.9,
+    "eps": 1e-07,
+    "momentum": 0.0,
+    "centered": false,
+    "weight_decay": 0.0,
+    "foreach": false
+  },
+  "deterministic": true,
+  "cublas_workspace_config": ":16:8",
+  "selection": "final epoch only, no DEV",
+  "dev_selections": 0,
+  "test_admission": "all 18 final checkpoints strictly restored on CPU before TEST",
+  "prediction": "logits >= 0; ties predict 1",
+  "constant": "TRAIN bitwise majority (ties 0); BCE uses TRAIN Jeffreys frequencies",
+  "primary_metric": "per-key bit accuracy with per-plaintext Hoeffding intervals",
+  "kat_real_blocks": 3,
+  "count_caps": {
+    "real_blocks": 10616835,
+    "null_words": 0,
+    "optimizer_updates": 3776400,
+    "forward_rows": 944898048
+  },
+  "updates_per_fit": 209800,
+  "train_presentations_per_fit": 52428800,
+  "train_presentations_cap": 943718400,
+  "test_forward_rows_cap": 1179648,
+  "wall_seconds": 129600,
+  "cpu_seconds": 518400,
+  "rss_bytes": 8589934592,
+  "output_bytes": 1073741824,
+  "checkpoint_bytes": 67108864,
+  "retry_count": 0,
+  "gpu_device": "cuda:0",
+  "gpu_uuid": "GPU-f80e8056-5b1a-a0c7-9b34-fb86b20206d5",
+  "physical_gpu_index": 1,
+  "gpu_free_bytes_min": 17179869184
+}

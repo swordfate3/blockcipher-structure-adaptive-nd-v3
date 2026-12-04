@@ -1,4 +1,12 @@
 {
+  "innovation2_routed64_frontier_speck64": {
+    "source_commit": "5e5f38b6769f450c45c86dcd64845fc7470347ee",
+    "original_path": "cipher-lab/src/cipher_lab/ciphers/speck64.py",
+    "sha256": "8211876749b9c9897853b08910d7324b7097cef363d581f9051e8e8439af0599",
+    "destination": "cipher-lab/src/cipher_lab/ciphers/speck64.py",
+    "specification": "https://nsacyber.github.io/simon-speck/implementations/ImplementationGuide1.1.pdf",
+    "scope": "Exact extraction of the SPECK64/128 block and reduced-round prefix implementation for label-side use. Published variant and packing are checked by a runtime known-answer gate."
+  },
   "innovation2_conv_structure": {
     "record": "docs/provenance-conv.json",
     "scope": "matched multichannel residual CNN adjacency comparison; final-bit-only, no true key/state"

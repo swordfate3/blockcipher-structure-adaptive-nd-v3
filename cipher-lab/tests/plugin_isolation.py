@@ -141,7 +141,7 @@ def default_science_poison(monkeypatch: pytest.MonkeyPatch,
     from cipher_lab.models import BitMLP, FeatureBitMLP, FrontierBitMLP, SharedM
     for model_cls in (BitMLP, FeatureBitMLP, FrontierBitMLP, SharedM):
         monkeypatch.setattr(model_cls, 'forward', forbidden)
-    for family in ('simon', 'simeck', 'present', 'skinny', 'speck', 'speck_tensor'):
+    for family in ('simon', 'simeck', 'present', 'skinny', 'speck', 'speck_tensor', 'speck64'):
         module = importlib.import_module('cipher_lab.ciphers.' + family)
         for name in ('encrypt_many', 'encrypt_batch', 'encrypt',
                      'encrypt_scalar', 'encrypt_tensor'):
