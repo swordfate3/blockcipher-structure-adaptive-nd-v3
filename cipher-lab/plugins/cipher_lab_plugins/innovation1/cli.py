@@ -74,6 +74,12 @@ from .speck_compare.config import METHOD as COMPARE_METHOD
 from .speck_compare.config import SLOTS as COMPARE_SLOTS
 from .speck_compare.config import CompareRecipe
 from .speck_compare.config import validate_launch as validate_compare_launch
+from .structure_experts.config import METHOD as EXPERTS_METHOD
+from .structure_experts.config import SLOTS as EXPERTS_SLOTS
+from .structure_experts.config import ExpertsRecipe
+from .structure_experts.config import estimate as estimate_experts
+from .structure_experts.config import official as official_experts
+from .structure_experts.config import validate_launch as validate_experts_launch
 
 if TYPE_CHECKING:
     from cipher_lab.artifacts import RunStore
@@ -248,8 +254,30 @@ def _finish(store: RunStore, root: Path, run_id: str, *, resources: Resources,
             request_identity = {**requested, 'scope': 'REQUESTED_ONLY_NOT_PERSISTED'}
         if reason is None:
             try:
-                render_record = _verified_artifacts(root, saved, run_id)
-                integrity = 'VERIFIED'
+                # Only this method's verified FAILED seal may report a JSON prefix.
+                # read_model can seal before the owner's opaque barrier, retaining
+                # its reload location in progress. Admit only read_binary's fixed
+                # byte/read/size failures there, never identity/path/write failures.
+                # Successes, STOPPED and all older methods still verify every byte.
+                failed_prefix = False
+                if saved['recipe'].get('method') == EXPERTS_METHOD and scientific == 'FAILED':
+                    progress = saved['summary'].get('progress')
+                    location = progress.get('location') if isinstance(progress, Mapping) else None
+                    checkpoint_read = (scientific_reason in ('HASH_MISMATCH', 'READ_FAILED',
+                                                            'SIZE_LIMIT')
+                        and isinstance(location, Mapping)
+                        and location.get('phase') in ('best-live-reload', 'router-final-save'))
+                    failed_prefix = (scientific_reason == 'SAVED_ARTIFACT_INTEGRITY_FAILED'
+                                     or checkpoint_read)
+                if failed_prefix:
+                    integrity, reason = 'FAILED', scientific_reason
+                    render_record = {**saved, 'report_evidence': dict(
+                        artifact_integrity='FAILED', scope='SEALED_FAILURE_JSON_PREFIX_ONLY',
+                        owner_status=scientific, owner_reason=scientific_reason,
+                        artifact_bytes_verified=False)}
+                else:
+                    render_record = _verified_artifacts(root, saved, run_id)
+                    integrity = 'VERIFIED'
                 resources.check()
                 if not saved['recipe']:
                     # The owner sealed before its first business snapshot: there is no
@@ -263,6 +291,8 @@ def _finish(store: RunStore, root: Path, run_id: str, *, resources: Resources,
                     method = saved['recipe'].get('method')
                     if method in LAYOUT_NAMESPACES:
                         from .layout_probe.report import render
+                    elif method == EXPERTS_METHOD:
+                        from .structure_experts.report import render
                     elif method == COMPARE_METHOD:
                         from .speck_compare.report import render
                     elif method == TUNING_METHOD:
@@ -295,7 +325,7 @@ def _finish(store: RunStore, root: Path, run_id: str, *, resources: Resources,
                 command, report, code, reason = 'STOPPED', 'STOPPED', 3, error.reason
             except Exception:
                 command, report, code = 'FAILED', 'FAILED', 6
-                if integrity != 'VERIFIED':
+                if integrity == 'NOT_CHECKED':
                     integrity, reason = 'FAILED', 'SAVED_ARTIFACT_INTEGRITY_FAILED'
                 else:
                     reason = 'REPORT_FAILED'
@@ -336,7 +366,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         recipe = load_config(args.config)
         if args.command == 'check':
             print(json.dumps(dict(recipe=recipe.to_dict(), estimate=(
-                estimate_serial(recipe) if isinstance(recipe, SerialRecipe)
+                estimate_experts(recipe) if isinstance(recipe, ExpertsRecipe)
+                else estimate_serial(recipe) if isinstance(recipe, SerialRecipe)
                 else estimate_neighborhood(recipe) if isinstance(recipe, NeighborhoodRecipe)
                 else estimate_card(recipe) if isinstance(recipe, CardRecipe)
                 else estimate_four_single(recipe) if isinstance(recipe, FourSingleRecipe)
@@ -351,7 +382,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                                         or not _windows_root(PureWindowsPath(args.root))):
             raise ValueError
         pool_source: PoolSource | SpeckPoolSource | None
-        if isinstance(recipe, LayoutRecipe):
+        if isinstance(recipe, ExpertsRecipe):
+            recipe = official_experts(recipe, args.id)
+            validate_experts_launch(args.root, args.gpu_uuid, recipe=recipe)
+            pool_source = None  # All three roots are checked by the method's launch validator.
+        elif isinstance(recipe, LayoutRecipe):
             recipe = official(replace(recipe, run_id=args.id), args.id)
             pool_source = recipe.pool_source
         elif isinstance(recipe, SerialRecipe):
@@ -422,7 +457,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         # Start the inherited wall budget before touching the output/source owner.
         inherited = (SerialRecipe, CardRecipe, NeighborhoodRecipe, InterleaveRecipe)
         inherited_resources: Resources | None
-        if isinstance(recipe, (SpeckTuningRecipe, CompareRecipe)):
+        if isinstance(recipe, (SpeckTuningRecipe, CompareRecipe, ExpertsRecipe)):
             inherited_resources = make_resources(recipe, started_at=started_at,
                                                  started_wall=started_wall)
         elif isinstance(recipe, (SpeckRecipe, SpeckCurriculumRecipe)):
@@ -447,7 +482,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return identity
 
         claim_checked = (VolumeRecipe, CardRecipe, NeighborhoodRecipe, InterleaveRecipe,
-                         SpeckRecipe, SpeckCurriculumRecipe, SpeckTuningRecipe, CompareRecipe)
+                         SpeckRecipe, SpeckCurriculumRecipe, SpeckTuningRecipe, CompareRecipe,
+                         ExpertsRecipe)
         source_supplier = (deadline_claim_source if isinstance(recipe, claim_checked)
                            else source_identity)
         store = RunStore.claim(root, args.id, output_bytes=recipe.resources.artifact_bytes,
@@ -456,6 +492,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                                else recipe.stage_slots if isinstance(recipe, SerialRecipe)
                                else recipe.slots if isinstance(recipe, NeighborhoodRecipe)
                                else CARD_SLOTS if isinstance(recipe, CardRecipe)
+                               else EXPERTS_SLOTS if isinstance(recipe, ExpertsRecipe)
                                else COMPARE_SLOTS if isinstance(recipe, CompareRecipe)
                                else TUNING_SLOTS if isinstance(recipe, SpeckTuningRecipe)
                                else CURRICULUM_SLOTS if isinstance(recipe, SpeckCurriculumRecipe)

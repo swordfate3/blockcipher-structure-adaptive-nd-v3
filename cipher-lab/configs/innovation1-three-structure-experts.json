@@ -1,0 +1,285 @@
+{
+  "calibration_groups": 1000000,
+  "method": "innovation1-three-structure-experts-v1",
+  "namespace": "innovation1-three-structure-experts-v1-20261203",
+  "optimizer": {
+    "amsgrad": false,
+    "betas": [
+      0.9,
+      0.999
+    ],
+    "clip_norm": 1.0,
+    "eps": 1e-08,
+    "kernel_l2": 0.0,
+    "label_smoothing": 0.0,
+    "loss": "mean-BCEWithLogits",
+    "lr_max": 0.001,
+    "lr_min": 0.0001,
+    "name": "Adam",
+    "routing_penalty": 0.0,
+    "schedule": "global-update-cosine",
+    "weight_decay": 0.0
+  },
+  "output_root": "G:\\lxy\\shared-m-cipher-nd-runs\\20261203-three-structure-experts-01",
+  "resources": {
+    "amp": false,
+    "artifact_bytes": 1073741824,
+    "cpu_seconds": 115200,
+    "cudnn_benchmark": false,
+    "device_kind": "cuda",
+    "gpu_bytes": 21474836480,
+    "inter_threads": 1,
+    "intra_threads": 4,
+    "precision": "float32",
+    "rss_bytes": 17179869184,
+    "tf32": false,
+    "wall_seconds": 28800
+  },
+  "router": {
+    "hidden": 16,
+    "init_seed": 26120312,
+    "learning_rate": 0.01,
+    "objective": "mean-task-softmax-expected-calibration-BCE",
+    "parameters": 275,
+    "selection": "final-step-only; strict-live-reload; stable-argmax-W-R-S",
+    "steps": 200
+  },
+  "run_id": "innovation1-three-structure-experts-20261203-01",
+  "seeds": {
+    "init": 26120311,
+    "sample": 26120321,
+    "shuffle": 26120331
+  },
+  "sources": [
+    {
+      "cipher": "SPECK",
+      "dev": {
+        "bytes": 17017418,
+        "sha256": "3b7c5550b61737ea8440d4d2a4b41871811b2a71a4b7d0e53e6a263c429e8533"
+      },
+      "dev_digest": "08054f1761aa116ce93229a286b6f0b6622ceaa2fb145f59842244e5ec8c24d8",
+      "namespace": "innovation1-speck64-single-pair-v1-20261201-r7-diffalign",
+      "record": {
+        "bytes": 38948,
+        "sha256": "9c6e6c12395546998417061bb26e663092bff2db05e64c51611da22539fecf08"
+      },
+      "root": "G:\\lxy\\shared-m-cipher-nd-runs\\20261201-speck64-single-pair-r7-diffalign-01",
+      "run_id": "innovation1-speck64-single-pair-r7-diffalign-20261201-01",
+      "train": {
+        "bytes": 153017420,
+        "sha256": "5f905b55d583cc316d26ec6f111f08888a86e5595fa50ec1d7fd64bd5064e4ee"
+      },
+      "train_digest": "ebd2bc6a2336feac860c3df6a21b54b356afdb69a6fa8e76e2a188ee84b664f7"
+    },
+    {
+      "cipher": "SIMON",
+      "dev": {
+        "bytes": 17014421,
+        "sha256": "038c08cd6fd0a224f898df9c528ecab770b8a266cb854598e649dd024164bea3"
+      },
+      "dev_digest": "1277f08300ff6c2c9e25d7135d80f9cf6989927101e24e9bbdee95c5e33a6578",
+      "namespace": "innovation1-four-task-single-pair-v1-20261122",
+      "record": {
+        "bytes": 77847,
+        "sha256": "7a4a441ede8144b462cf15e5975240efd84eba1757a78f040c7eec3a3a665ddf"
+      },
+      "root": "G:\\lxy\\shared-m-cipher-nd-runs\\20261122-four-task-single-pair-01",
+      "run_id": "innovation1-four-task-single-pair-20261122-01",
+      "train": {
+        "bytes": 153014423,
+        "sha256": "e536ccaec7b8cd6a58967e29b000d1df0a18a9919e6685b2d476278e24452459"
+      },
+      "train_digest": "92cf07f8039bbbb4176a5f5f0a965d7494e03dd1a67602b7652aaca44cbf7907"
+    },
+    {
+      "cipher": "PRESENT",
+      "dev": {
+        "bytes": 17014423,
+        "sha256": "41169b41eaec52327c5a8158a678468213f4e776d5931e9fbde984c853d06ff4"
+      },
+      "dev_digest": "ca1d897c24addf953147c69dca992d579268bafe477d72aac1063546affe9abf",
+      "namespace": "innovation1-four-task-single-pair-v1-20261122",
+      "record": {
+        "bytes": 77847,
+        "sha256": "7a4a441ede8144b462cf15e5975240efd84eba1757a78f040c7eec3a3a665ddf"
+      },
+      "root": "G:\\lxy\\shared-m-cipher-nd-runs\\20261122-four-task-single-pair-01",
+      "run_id": "innovation1-four-task-single-pair-20261122-01",
+      "train": {
+        "bytes": 153014425,
+        "sha256": "01f4afe40b0a255c89b5c90fd736fd71d60d6f791e38d45dc321510129c5c550"
+      },
+      "train_digest": "3a45229252972bfe61b82b1f3c9ae3e782cb0fa5ec1d1ce785cef0524a138b9f"
+    }
+  ],
+  "tasks": [
+    {
+      "cipher": "SPECK",
+      "difference": 551903297536,
+      "rounds": 7
+    },
+    {
+      "cipher": "SIMON",
+      "difference": 64,
+      "rounds": 13
+    },
+    {
+      "cipher": "PRESENT",
+      "difference": 13631488,
+      "rounds": 7
+    }
+  ],
+  "training": {
+    "batch_groups": 5000,
+    "batches_per_epoch": 1600,
+    "dev_groups": 1000000,
+    "epochs": 10,
+    "eval_batch_groups": 512,
+    "gradient_accumulation": 1,
+    "pairs_per_group": 1,
+    "retries": 0,
+    "test_groups": 262144
+  },
+  "experts_schema": 1,
+  "backend": "ciphers",
+  "device": "cuda:0",
+  "gpu_uuid": "GPU-171dfbbe-c1a7-d93b-549d-8824cb8a18c7",
+  "input": {
+    "encoding": "packed-msb0-single-pair-v1",
+    "tensor": "FP32[N,1,2,64]",
+    "target": "FP32[N,1]",
+    "key_protocol": "pair-internal-same; independent-per-pair",
+    "key_bits": {
+      "SPECK": 128,
+      "SIMON": 128,
+      "PRESENT": 80
+    }
+  },
+  "models": [
+    {
+      "expert": "W",
+      "slot": "W-best",
+      "spec": {
+        "architecture": "WordExpert",
+        "parameters": 85025,
+        "mac_per_pair": 659520,
+        "channels": 4,
+        "positions": 32,
+        "filters": 32,
+        "depth": 3,
+        "kernel_size": 3,
+        "dense": [
+          64,
+          1
+        ],
+        "flatten": "position-major-channels-last",
+        "output": "raw-logit",
+        "block": "conv-BN-ReLU-conv-BN-ReLU-add; no-post-add-ReLU",
+        "batch_norm": {
+          "eps": 0.001,
+          "momentum": 0.01,
+          "affine": true,
+          "buffers": "shared-across-tasks"
+        },
+        "initialization": "Glorot-uniform; bias0; BN-gamma1-beta0-mean0-var1"
+      }
+    },
+    {
+      "expert": "R",
+      "slot": "R-best",
+      "spec": {
+        "architecture": "RotationExpert",
+        "parameters": 85153,
+        "mac_per_pair": 663616,
+        "channels": 8,
+        "positions": 32,
+        "filters": 32,
+        "depth": 3,
+        "kernel_size": 3,
+        "dense": [
+          64,
+          1
+        ],
+        "flatten": "position-major-channels-last",
+        "output": "raw-logit",
+        "block": "conv-BN-ReLU-conv-BN-ReLU-add; no-post-add-ReLU",
+        "batch_norm": {
+          "eps": 0.001,
+          "momentum": 0.01,
+          "affine": true,
+          "buffers": "shared-across-tasks"
+        },
+        "initialization": "Glorot-uniform; bias0; BN-gamma1-beta0-mean0-var1"
+      }
+    },
+    {
+      "expert": "S",
+      "slot": "S-best",
+      "spec": {
+        "architecture": "NibbleExpert",
+        "parameters": 52897,
+        "mac_per_pair": 340032,
+        "channels": 24,
+        "positions": 16,
+        "filters": 32,
+        "depth": 3,
+        "kernel_size": 3,
+        "dense": [
+          64,
+          1
+        ],
+        "flatten": "position-major-channels-last",
+        "output": "raw-logit",
+        "block": "conv-BN-ReLU-conv-BN-ReLU-add; no-post-add-ReLU",
+        "batch_norm": {
+          "eps": 0.001,
+          "momentum": 0.01,
+          "affine": true,
+          "buffers": "shared-across-tasks"
+        },
+        "initialization": "Glorot-uniform; bias0; BN-gamma1-beta0-mean0-var1"
+      }
+    }
+  ],
+  "initialization": {
+    "mode": "scratch-independent-fork",
+    "fits": 4,
+    "old_weights": false
+  },
+  "data": {
+    "protocol": "per-class-original-order-prefix-fit-rest-calibration",
+    "source_train_groups": 9000000,
+    "fit_groups": 8000000,
+    "calibration_groups": 1000000,
+    "copy_source_pool": false,
+    "view_order": "interleave-class0-class1; uint64-big-endian-row-index-SHA256",
+    "shuffle_seed": 26120331,
+    "replay_start_cycle_each": 0
+  },
+  "selection": {
+    "metric": "equal-task-macro-dev-bce",
+    "ties": "earliest",
+    "interval": "epoch-end",
+    "early_stopping": false,
+    "freeze": "including-BN",
+    "reload": "strict-live-instance; no-optimizer-rewind"
+  },
+  "test": {
+    "source": "fresh-late-factory",
+    "namespace": "innovation1-three-structure-experts-v1-20261203",
+    "domain": "test",
+    "pairs_each": 262144,
+    "prior_test_reuse": false,
+    "scores_each": 3,
+    "after": "all-reloads-freezes-router-and-saved-selections"
+  },
+  "deadlines": {
+    "expert_seconds": 7200,
+    "postprocess_seconds": 7200,
+    "native_wall_seconds": 28800
+  },
+  "criteria": {
+    "complementarity_bce_gain": 0.001,
+    "router_dev_bce_gap": 0.0005
+  }
+}

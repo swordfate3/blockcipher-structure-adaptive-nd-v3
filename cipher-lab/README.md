@@ -765,6 +765,54 @@ python -B -m cipher_lab.cli --plugin cipher_lab_plugins.innovation1.cli run `
   --gpu-uuid GPU-171dfbbe-c1a7-d93b-549d-8824cb8a18c7
 ```
 
+### 三套完整结构专家与迟 TEST（新入口，现场周期尚未执行）
+
+`configs/innovation1-three-structure-experts.json` 是一个完整正式配置：
+SPECK64/128r7 Δ`0x0000008080000000`、SIMON64/128r13 Δ`0x40`、PRESENT64/80r7 Δ`0xD00000`。
+W/R/S 独立完整网络分别在三任务间轮换，10 epoch、每任务每 epoch 1600×5000；
+每专家 48000 更新，LR 按 `u=cycle*3+task_index` 从 .001 余弦降到 .0001，
+三任务共享该专家的 BN/optimizer，不重建、不 early-stop。macro DEV BCE 严格 `<` 选最早 best。
+旧 9M TRAIN 每类前 4M 为 fit、余 .5M 为 router 校准；旧 1M DEV 仅选模/固定对照，
+三个来源分属两个历史 run。旧 weights/TEST/其他 task 二进制不读，不复制源池。
+
+3 best 磁盘字节核验、原位 strict reload（含 BN）及 freeze 全部完成后，
+每任务 1M 校准行对每专家预测一次，保存 FP64 3×3 BCE 常量。public13 router 固定 200 步，
+只存 final、原位 strict reload，再用三张公开卡确定 Top1。所有对照（always W/R/S、DEV 最佳单专家、
+固定密码分派、DEV 逐任务查表、learned）由原 best-epoch DEV 矩阵确定并保存。
+再次核所有产物字节后才构造含 cipher/private entropy 的迟 TEST factory。
+每任务仅新建 262144 对，各专家各一次前向，保存三列 FP64 logits；所有策略复用这些列。
+成功前重核 freeze 与全部产物字节。失败不触碰后续 TEST、无续训或自动重试。
+
+```sh
+PYTHONPATH=src:plugins python -B -m cipher_lab.cli --plugin cipher_lab_plugins.innovation1.cli check --config configs/innovation1-three-structure-experts.json
+```
+
+已实现正式运行语法（只用于批准周期；不是开发阶段启动命令）：
+
+```powershell
+$env:PYTHONPATH = 'src;plugins'
+python -B -m cipher_lab.cli --plugin cipher_lab_plugins.innovation1.cli run `
+  --config configs/innovation1-three-structure-experts.json `
+  --root 'G:\lxy\shared-m-cipher-nd-runs\20261203-three-structure-experts-01' `
+  --id innovation1-three-structure-experts-20261203-01 `
+  --gpu-uuid GPU-171dfbbe-c1a7-d93b-549d-8824cb8a18c7
+```
+
+唯一 method=`innovation1-three-structure-experts-v1`，RunStore 四槽
+`W-best/R-best/S-best/router-final`；固定上限 144200 更新、821359899 forward rows、
+1572864 新 real blocks、null0、retry0。native wall 从 CLI 入口计 28800s，CPU115200s，
+各专家及后处理 phase≤7200s。池校验已占时，故准入时预留未来各 phase 固定 cap，当前
+`effective=min(7200, remaining_global−future_caps)`，非正即停；实际额度与解释保存在 budget。
+这不是 OS 硬限，也不保证完成，不通过延长 global 或重试补足。显存仅进程 allocator≤20GiB，
+RSS≤16GiB、产物含临时≤1GiB；未实测现场性能/显存/Windows/CUDA。
+
+原生 `report.md/index.html/source.json` 仅消费已保存 summary JSON，包含方法图、DEV/TEST 3×3、
+实际 TRAIN/DEV/router 曲线、策略差值/同映射等价、实际成本和固定实用判据（互补 gain≥.001 且至少两专家，
+router DEV gap≤.0005；非显著性）。partial/未做不填 0；存储失败保留最后提交的 bounded progress，
+不称未启动。`source.json` 绑定 run ref/SHA；不 load PT/NPZ、不重新指标或前向。
+本轮仅三任务单 seed 探索，public13 可记住三项映射，不能证明结构理解或新任务泛化。
+原 SPECK 两 fit 窗口仍关闭；本阶段仅 inert 工程验证，78-row 人工门禁由主控另行执行一次。
+
 串行 B/C（`configs/innovation1-four-task-serial-b.json`／`configs/innovation1-four-task-serial-c.json`）
 只比较门控输入：B 用真实公开卡，C 用固定 13 维全 0.5（不是合法公开卡）；两版仍用真实卡预处理，
 仅 SKINNY 选中 nibble 时使用原列扫。每任务从原 TRAIN／DEV 内分别分层抽取固定 90 万／10 万对，

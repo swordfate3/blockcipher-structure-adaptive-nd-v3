@@ -62,6 +62,8 @@ def source_identity() -> dict[str, str]:
                              'models', 'report', 'reuse', 'runtime', 'weights'),
             'single_train': ('__init__', 'config', 'data', 'training', 'weights'),
             'speck_compare': ('__init__', 'config', 'runtime', 'data', 'training', 'report'),
+            'structure_experts': ('__init__', 'config', 'data', 'runtime', 'routing',
+                                  'training', 'report'),
             'serial_bc': ('__init__', 'config', 'data', 'models', 'training'),
             'single_pair': ('__init__', 'models'),
             'present_neighborhood': ('__init__', 'config', 'layout', 'model', 'runtime',

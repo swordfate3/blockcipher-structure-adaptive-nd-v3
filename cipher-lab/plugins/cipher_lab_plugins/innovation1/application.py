@@ -5,11 +5,12 @@ import os
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from math import isfinite
 from typing import Any
 
 from cipher_lab.artifacts import ArtifactError, RunStore
+from cipher_lab.config import Policy
 from cipher_lab.execution import Clocks, Meter, Stopped
 
 from . import resources
@@ -55,13 +56,27 @@ from .skinny_card.config import official as official_card
 from .skinny_card.config import validate_root as validate_card_root
 from .speck_compare.config import CompareRecipe
 from .speck_compare.config import validate_launch as validate_compare_launch
+from .structure_experts.config import ExpertsRecipe
+from .structure_experts.config import estimate as estimate_experts
+from .structure_experts.config import official as official_experts
+from .structure_experts.config import validate_launch as validate_experts_launch
 
 
-def make_resources(recipe: Recipe | LayoutRecipe | FourSingleRecipe, *,
+def _experts_policy(recipe: ExpertsRecipe, clocks: Clocks, started_at: datetime | None) -> Policy:
+    n, limits = estimate_experts(recipe), recipe.resources
+    deadline = (started_at if started_at is not None else clocks.utc()) + timedelta(
+        seconds=limits.wall_seconds)
+    return Policy(2, limits.wall_seconds, limits.cpu_seconds, deadline.isoformat(),
+                  n['real_blocks'], n['null_words'], limits.rss_bytes, limits.artifact_bytes,
+                  n['optimizer_updates'], n['forward_rows'])
+
+
+def make_resources(recipe: Recipe | LayoutRecipe | FourSingleRecipe | ExpertsRecipe, *,
                    started_at: datetime | None = None,
                    started_wall: float | None = None) -> Resources:
     clocks = Clocks()
-    policy = (make_card_policy(recipe, clocks, os.environ.get(DEADLINE_ENV))
+    policy = (_experts_policy(recipe, clocks, started_at) if isinstance(recipe, ExpertsRecipe)
+              else make_card_policy(recipe, clocks, os.environ.get(DEADLINE_ENV))
               if isinstance(recipe, CardRecipe)
               else make_neighborhood_policy(recipe, clocks, os.environ.get(DEADLINE_ENV))
               if isinstance(recipe, NeighborhoodRecipe)
@@ -74,7 +89,8 @@ def make_resources(recipe: Recipe | LayoutRecipe | FourSingleRecipe, *,
               if isinstance(recipe, FourSingleRecipe)
               else resources.policy(recipe, clocks))
     meter = Meter(policy, clocks, resources.production_rss_bytes)
-    if isinstance(recipe, (SpeckTuningRecipe, CompareRecipe)) and started_wall is not None:
+    if (isinstance(recipe, (SpeckTuningRecipe, CompareRecipe, ExpertsRecipe))
+            and started_wall is not None):
         # Anchor the idle Meter before its first check. CPU and fit segment
         # clocks retain the Meter's normal sampling behavior.
         if not isfinite(started_wall) or started_wall > meter._start_wall:
@@ -93,7 +109,8 @@ def _device_stage(detail: str) -> Iterator[None]:
         raise ResourceStop(detail) from None
 
 
-def prepare_device(recipe: Recipe | LayoutRecipe | FourSingleRecipe, gpu_uuid: str) -> None:
+def prepare_device(recipe: Recipe | LayoutRecipe | FourSingleRecipe | ExpertsRecipe,
+                   gpu_uuid: str) -> None:
     if ('torch' in sys.modules or sys.platform not in ('linux', 'win32')
             or not GPU_UUID.fullmatch(gpu_uuid)):
         raise ResourceStop('DEVICE_ENTRY_REJECTED')
@@ -143,13 +160,17 @@ def _assemble_four(recipe: Recipe, res: Resources) -> tuple[Any, Any]:
     return _production_provider(recipe, res), runtime
 
 
-def execute(recipe: Recipe | LayoutRecipe | FourSingleRecipe, store: RunStore, res: Resources, *,
+def execute(recipe: Recipe | LayoutRecipe | FourSingleRecipe | ExpertsRecipe,
+            store: RunStore, res: Resources, *,
             gpu_uuid: str, run_id: str) -> None:
     """No production overrides: a resolved recipe must match the frozen base."""
     validate_run_id(run_id)
     if store._run_id != run_id or not GPU_UUID.fullmatch(gpu_uuid):
         raise ValueError('RUN_IDENTITY')
-    if isinstance(recipe, LayoutRecipe):
+    if isinstance(recipe, ExpertsRecipe):
+        official_experts(recipe, run_id)
+        validate_experts_launch(store._root, gpu_uuid, recipe=recipe)
+    elif isinstance(recipe, LayoutRecipe):
         official(recipe, run_id)
     elif isinstance(recipe, SerialRecipe):
         official_serial(recipe, run_id)
@@ -196,7 +217,7 @@ def execute(recipe: Recipe | LayoutRecipe | FourSingleRecipe, store: RunStore, r
     # even when the reduced failure summary drops launch.
     policy = dict(vars(recipe.resources), request=dict(launch))
     deadline_recipes = (SerialRecipe, CardRecipe, NeighborhoodRecipe, InterleaveRecipe, SpeckRecipe,
-                        SpeckCurriculumRecipe, SpeckTuningRecipe, CompareRecipe)
+                        SpeckCurriculumRecipe, SpeckTuningRecipe, CompareRecipe, ExpertsRecipe)
     if isinstance(recipe, deadline_recipes):
         policy['deadline_utc'] = res.meter._policy.deadline_utc
     summary = dict(method=recipe.method, backend_identity=BACKEND, synthetic=False,
@@ -211,7 +232,9 @@ def execute(recipe: Recipe | LayoutRecipe | FourSingleRecipe, store: RunStore, r
         prepare_device(recipe, gpu_uuid)
         res.check()
         summary['location'] = dict(phase='assembly')
-        if isinstance(recipe, LayoutRecipe):
+        if isinstance(recipe, ExpertsRecipe):
+            from .structure_experts.training import execute as execute_experts
+        elif isinstance(recipe, LayoutRecipe):
             from .layout_probe.application import _execute
         elif isinstance(recipe, SerialRecipe):
             from .serial_bc.training import execute as execute_serial
@@ -247,7 +270,9 @@ def execute(recipe: Recipe | LayoutRecipe | FourSingleRecipe, store: RunStore, r
     except Exception:
         summary['reason'] = 'SETUP_FAILED'
     else:
-        if isinstance(recipe, LayoutRecipe):
+        if isinstance(recipe, ExpertsRecipe):
+            execute_experts(recipe, store, res, launch=launch)
+        elif isinstance(recipe, LayoutRecipe):
             _execute(recipe, store, res, BACKEND, launch=launch)
         elif isinstance(recipe, SerialRecipe):
             execute_serial(recipe, store, res, launch=launch)

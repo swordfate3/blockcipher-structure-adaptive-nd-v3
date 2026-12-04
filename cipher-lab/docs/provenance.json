@@ -2,6 +2,48 @@
   "schema": 1,
   "extractions": [
     {
+      "source_path": "src/cipher_lab/models/dedicated/speck_resnet.py",
+      "source_sha256": "ba24032406da03034ec97d4ce635a95e28beb8d7489710bed94c8ddc7fc1e605",
+      "upstream_source": "https://github.com/CodingHsu/SKNetND/blob/4ada48d3db3d1351ed26a157bac16f6a601e03b7/sknet_vs_resnet/train_resnet_distinguisher.py",
+      "revision": "4ada48d3db3d1351ed26a157bac16f6a601e03b7",
+      "destination": "src/cipher_lab/models/structure_experts.py",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2025 CodingHsu",
+      "license_notice": "src/cipher_lab/models/structure_experts.py",
+      "algorithms": ["single-pair depth-3 width-32 complete residual experts", "public13-only 13-to-16-to-3 stable Top1 router"],
+      "changes": [
+        "WordExpert wraps the unchanged SpeckResNet; RotationExpert and NibbleExpert independently adapt its complete graph to 8x32 and 24x16 inputs, not the old four-pair dedicated networks.",
+        "Preserve biased Glorot Conv/Dense, zero biases, shared dynamic affine BN eps=.001/momentum=.01, pre-add second ReLU, no post-add activation, position-major flatten and raw logits. Parameter inventories W/R/S=85025/85153/52897; router=275.",
+        "Router accepts only one reviewed public13 card; probabilities span all three scores, stable Top1 ties follow W/R/S. Dispatch consumes an existing index and calls only that expert without re-forwarding the router."
+      ],
+      "validation": "Safe TDD with manual representation tensors, CPU initialization/inventory, inert NN leaf graph traces and call counters only. No numerical NN forward/backward, optimizer construction/step, real cipher/KAT, private entropy, historical PT/NPZ, GPU or benchmark; the controller-owned 78-row gate is not consumed."
+    },
+    {
+      "source_path": "../docs/superpowers/specs/2026-12-03-three-structure-experts-design.md",
+      "source_sections": [3, 7],
+      "related_read_only_sources": [
+        {
+          "path": "src/cipher_lab/representations/dedicated.py",
+          "sha256": "092c272bd82c51c9ce71b5ffc0cb20545084198ba377a30088957ba5379c4b14"
+        },
+        {
+          "path": "src/cipher_lab/representations/tasks.py",
+          "sha256": "817d672473da4dfdde27d44be72c35b1faa51bbc5e4c5685c5caac6c76e5dbd4"
+        },
+        {
+          "path": "src/cipher_lab/present_public.py",
+          "sha256": "4599a76e5012582911a503b6127f8347204fae73fc014173c8cb2d4bba36652f"
+        }
+      ],
+      "destination": "src/cipher_lab/representations/experts.py",
+      "algorithms": ["MSB0 single-pair SIMON keyless A and key-omitted B relations", "SPECK ROR3(deltaL XOR deltaR) public right-word relation", "nibble bitplanes and PRESENT P-layer coordinate pullback Q(i)=63-P(63-i)"],
+      "changes": [
+        "Implement fresh single-pair FP32 [N,1,2,64] representations with full raw 128 bits retained; never call four-pair relation_words/component_input, a cipher or training/CLI/data owner.",
+        "Consume core public_features/validation and pure PRESENT permutation metadata. SIMON B is not a true two-round inverse state, SPECK does not approximate modular addition by XOR, and nibble alignment never substitutes S-box answers or unknown round values."
+      ],
+      "validation": "Independent scalar artificial-word references, all 128 onehots, all 64 P coordinates on both ciphertexts, MSB/batch/noncontiguous layouts, full raw recovery and invalid shape/dtype/value/card rejection under plugin_isolation. Engineering invariants only, not cipher correctness or scientific performance."
+    },
+    {
       "source_path": "https://github.com/CodingHsu/SKNetND/blob/4ada48d3db3d1351ed26a157bac16f6a601e03b7/sknet_vs_resnet/train_resnet_distinguisher.py",
       "revision": "4ada48d3db3d1351ed26a157bac16f6a601e03b7",
       "destination": "src/cipher_lab/models/dedicated/speck_resnet.py",

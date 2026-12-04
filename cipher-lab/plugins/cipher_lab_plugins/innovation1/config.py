@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from .four_single.config import FourSingleRecipe
     from .layout_probe.config import LayoutRecipe
+    from .structure_experts.config import ExpertsRecipe
 
 
 @dataclass(frozen=True)
@@ -223,7 +224,7 @@ def require_official(recipe: Recipe) -> None:
         raise ValueError('CONFIG_EXACT')
 
 
-def load_config(path: str | Path) -> Recipe | LayoutRecipe | FourSingleRecipe:
+def load_config(path: str | Path) -> Recipe | LayoutRecipe | FourSingleRecipe | ExpertsRecipe:
     from .four_single.config import FOUR_SINGLE, FOUR_SINGLE_50
     from .four_single.interleave_config import (
         BRANCH_MIX_RECIPES,
@@ -243,6 +244,7 @@ def load_config(path: str | Path) -> Recipe | LayoutRecipe | FourSingleRecipe:
     from .serial_bc.config import INDEPENDENT_RECIPES, SERIAL_B, SERIAL_C, VOLUME_RECIPES
     from .skinny_card.config import CARD
     from .speck_compare.config import COMPARE
+    from .structure_experts.config import EXPERIMENT
 
     # Reject pipes/devices; the bounded read is for regular config files only.
     path = Path(path)
@@ -255,11 +257,12 @@ def load_config(path: str | Path) -> Recipe | LayoutRecipe | FourSingleRecipe:
     try:
         raw = json.loads(content.decode('utf-8'), object_pairs_hook=_unique)
         encoded = canonical(raw)  # strict JSON types as well as values
-        exact: tuple[Recipe | LayoutRecipe | FourSingleRecipe, ...] = (
+        exact: tuple[Recipe | LayoutRecipe | FourSingleRecipe | ExpertsRecipe, ...] = (
             Recipe(), EARLY_STOP, FIXED_MSE, FIXED_BCE, FOUR_SINGLE, FOUR_SINGLE_50,
             SERIAL_B, SERIAL_C, *INDEPENDENT_RECIPES, *VOLUME_RECIPES, CARD, NEIGHBORHOOD,
             PRESENT_CARD, INTERLEAVE, STRUCTURE_INTERLEAVE, FULL_INTERLEAVE, WORD_INTERLEAVE,
-            WORD_RETRY, *BRANCH_MIX_RECIPES.values(), *SPECK_RECIPES, CURRICULUM, TUNING, COMPARE)
+            WORD_RETRY, *BRANCH_MIX_RECIPES.values(), *SPECK_RECIPES, CURRICULUM, TUNING, COMPARE,
+            EXPERIMENT)
         for recipe in exact:
             if encoded == canonical(recipe.to_dict()):
                 if isinstance(recipe, BranchMixRecipe):
