@@ -1,0 +1,94 @@
+"""Explicit check/run entry; check imports only the standard library and config."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+from typing import NoReturn
+
+from .config import METHOD, Config, parse
+
+
+def _source() -> dict[str, str]:
+    from hashlib import sha256
+
+    from cipher_lab_plugins.innovation1.source import no_reparse, source_identity
+    result = source_identity()
+    for name in ('config', 'application', 'training'):
+        path = no_reparse(Path(__file__).absolute().parent / f'{name}.py')
+        result[f'cipher_lab_plugins/arx_pairs/{name}.py'] = sha256(path.read_bytes()).hexdigest()
+    return result
+
+
+def _run(config: Config, root: Path, run_id: str) -> int:
+    import secrets
+    from datetime import UTC, datetime, timedelta
+
+    import torch
+    from cipher_lab_plugins.innovation1.report import render_arx
+    from cipher_lab_plugins.innovation1.resources import production_rss_bytes
+
+    from cipher_lab.artifacts import RunStore, read_saved
+    from cipher_lab.ciphers import cham, lea, speck64
+    from cipher_lab.config import Policy
+    from cipher_lab.execution import Clocks, Meter
+
+    from .training import SLOTS, run
+
+    torch.set_num_threads(1)
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
+    torch.backends.cudnn.benchmark = False
+    if config.device.startswith('cuda'):
+        total = torch.cuda.get_device_properties(config.device).total_memory
+        torch.cuda.set_per_process_memory_fraction(
+            min(1., config.cuda_bytes / total), config.device)
+    policy = Policy(schema=2, wall_seconds=config.wall_seconds, cpu_seconds=config.cpu_seconds,
+        deadline_utc=(datetime.now(UTC) + timedelta(seconds=config.wall_seconds)).isoformat(),
+        real_blocks=6 * (config.train + config.dev + config.test), null_words=0,
+        rss_stop_bytes=config.rss_bytes, output_bytes=config.output_bytes,
+        optimizer_updates=6 * config.epochs * (config.train // config.batch),
+        forward_rows=6 * (config.epochs * (config.train + config.dev) + config.test))
+    meter = Meter(policy, Clocks(), production_rss_bytes)
+    store = RunStore.claim(root, run_id, output_bytes=config.output_bytes, needs_models=True,
+                           model_slots=SLOTS, source_supplier=_source)
+    store.write_snapshot({'policy': policy.to_dict()})
+    result = run(config, store, meter, device=config.device,
+        oracles={'SPECK': speck64.encrypt_word_rows, 'LEA': lea.encrypt_word_rows,
+                 'CHAM': cham.encrypt_word_rows}, private_bytes=secrets.token_bytes)
+    store.write_report_files(render_arx(read_saved(root, run_id)))
+    return {'SUCCEEDED': 0, 'STOPPED': 3, 'FAILED': 4}[result['status']]
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        raise ValueError('INVALID_ARGUMENTS')
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = _Parser(
+        description='ARX src reuse; static recipe is not authorization')
+    commands = parser.add_subparsers(dest='command', required=True)
+    check = commands.add_parser('check')
+    check.add_argument('--config', required=True, type=Path)
+    execute = commands.add_parser('run')
+    execute.add_argument('--config', required=True, type=Path)
+    execute.add_argument('--root', required=True, type=Path)
+    execute.add_argument('--id', required=True)
+    try:
+        args = parser.parse_args(argv)
+        config = parse(json.loads(args.config.read_text(encoding='utf-8')))
+        if args.command == 'check':
+            print('STATIC_CONFIG_OK; future capability only, no execution authorization')
+            return 0
+        if not args.id.startswith(METHOD + '-'):
+            raise ValueError('NEW_ID_REQUIRED')
+        return _run(config, args.root, args.id)
+    except KeyboardInterrupt:
+        print('arx-pairs: CANCELLED', file=sys.stderr)
+        return 3
+    except Exception:
+        print('arx-pairs: REQUEST_FAILED', file=sys.stderr)
+        return 4

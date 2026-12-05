@@ -93,6 +93,17 @@ def render_arx(saved: dict[str, Any]) -> dict[str, bytes]:
     if formal_adaptation:
         limitations += (' NOT exact thesis reproduction or matching published accuracy; '
             'full-text key sampling/start-round/word-mapping conventions remain unresolved.')
+    src_method = isinstance(recipe, dict) and recipe.get('method') == 'arx-pairs-src-v1'
+    if src_method:
+        adaptation = (' src single-pair sampling / compact uint8 split encoding; independent '
+            'six fits with registered best reload on original instances before late TEST. '
+            'CHAM64/128-80 r25 Delta=(0x8000,0x4000,0,0) is a literature-inspired local '
+            'adaptation, NOT exact thesis reproduction; published conventions remain unresolved.')
+        limitations = limitations.replace('当前仅native owner支持ARX，generic evaluate不支持。',
+            'New src-assembled plugin; generic evaluate is unsupported. '
+            'Hard crash: unflushed in-memory progress is UNKNOWN, never zero. '
+            'No per-batch source scans or durable snapshots; no measured speed claim. '
+            'Static future capability is not running authorization.')
     decision = ('UNKNOWN' if promote is None else 'worth independent followup' if promote
                 else 'not promoted under this finite recipe')
     evidence = json.dumps(dict(status=saved.get('status'), recipe=recipe, summary=summary,
@@ -107,6 +118,9 @@ def render_arx(saved: dict[str, Any]) -> dict[str, bytes]:
         '\n'.join(rows)+'\n\n晋级：'+decision+
         '（三wired ACC≥.55、全部BCE更好、至少两task ACCgain≥.005；不自动确认）。'
         '\n\n## 成本与限制\n\n'+limitations+'\n\n## 保存证据\n\n```json\n'+evidence+'\n```\n')
+    if src_method:
+        markdown = markdown.replace('六项持久RUNNING/source/owner复核',
+                                    '六项完成/source/固定buffer边界复核')
     charts = (('<svg viewBox="0 0 500 200" aria-label="保存TEST ACC">'+''.join(bars)+'</svg>')
               if bars else '<p>TEST 未保存：UNKNOWN</p>')
     charts += (('<svg viewBox="0 0 500 320" aria-label="保存TRAIN在线与完整DEV曲线点">'+
@@ -115,6 +129,8 @@ def render_arx(saved: dict[str, Any]) -> dict[str, bytes]:
         '<h1>ARX保存报告</h1><p>TRAIN/DEV → 6best → strict reload/freeze → '
         '持久门控 → late TEST → saved report</p>'+''.join(graphs)+charts+
         '<pre>'+html.escape(markdown)+'</pre></html>')
+    if src_method:
+        page = page.replace('持久门控 → late TEST', '边界复核 → late TEST')
     source = dict(schema=1, run_id=saved['run_id'], run_ref=saved['run_ref'],
                   run_sha256=saved['run_sha256'])
     return {'report.md': markdown.encode(), 'index.html': page.encode(),

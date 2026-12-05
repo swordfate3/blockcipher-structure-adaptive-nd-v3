@@ -1,0 +1,223 @@
+"""Thin six-fit assembly. Batch paths touch only compact panels, models and Meter."""
+from __future__ import annotations
+
+import io
+import math
+from collections.abc import Callable, Mapping
+from dataclasses import asdict
+from hashlib import sha256
+from typing import Any, cast
+
+import numpy as np
+import torch
+from cipher_lab_plugins.innovation1.checkpoint import canonical, encode
+from cipher_lab_plugins.innovation1.contracts import MAX_CHECKPOINT
+from cipher_lab_plugins.innovation1.scoring import paired_scores, score_logits
+from cipher_lab_plugins.innovation1.single_train.weights import decode_state
+
+from cipher_lab.artifacts import ArtifactError, RunStore
+from cipher_lab.data.single_pair import sample_pairs
+from cipher_lab.execution import Meter, Stopped
+from cipher_lab.models.arx import ArxNet
+from cipher_lab.representations.arx import build_wiring, wiring_identity
+from cipher_lab.representations.arx_input import encode_pairs
+from cipher_lab.training.steps import (
+    BestSelection,
+    initialized_network,
+    make_optimizer,
+    train_step,
+)
+
+from .config import METHOD, MODES, TASKS, Config, Task
+
+SLOTS = tuple(f'{task.cipher}-{mode}-best' for task in TASKS for mode in MODES)
+ENCODING = 'uint8-pair-big-endian-MSB0-2x4x32-v1'
+
+
+def run(config: Config, store: RunStore, meter: Meter, *, device: str,
+        oracles: Mapping[str, Callable[..., Any]], private_bytes: Callable[[int], bytes]
+        ) -> dict[str, Any]:
+    recipe, source = config.to_dict(), store.source_snapshot()
+    frozen = canonical(recipe)
+    summary: dict[str, Any] = dict(method=METHOD, fits=[], test={}, wiring={}, reason='',
+        crash_progress='Hard crash: unflushed in-memory batch progress is UNKNOWN, never zero.')
+    models: list[Any] = []
+    optimizers: list[Any] = []  # Retain all six original objects through TEST.
+    fixed_states: list[dict[str, Any]] = []
+    updates = config.epochs * (config.train // config.batch)
+    rates = [config.lr * (.1 + .45 * (1 + math.cos(math.pi * u / (updates - 1))))
+             for u in range(updates)]
+
+    def guard() -> None:
+        meter.check()
+        try:
+            current = store.current_source_identity()
+        except ArtifactError:
+            raise ValueError('IDENTITY_CHANGED') from None
+        if current != source or canonical(config.to_dict()) != frozen:
+            raise ValueError('IDENTITY_CHANGED')
+        meter.check()
+
+    def snapshot() -> None:
+        store.write_snapshot(dict(recipe=recipe, summary=summary, counts=meter.snapshot()))
+
+    def panel(task: Task, task_index: int, split_index: int) -> tuple[Any, Any, str]:
+        split = ('train', 'dev', 'test')[split_index]
+        ciphertext, labels = sample_pairs(getattr(config, split), task.difference,
+            task.word_bits, task.rounds, oracle=oracles[task.cipher], private_bytes=private_bytes,
+            rng=np.random.default_rng(np.random.SeedSequence(
+                [config.sample_seed, task_index, split_index])), meter=meter)
+        stream = io.BytesIO()
+        np.savez(stream, ciphertext=ciphertext, labels=labels, method=METHOD,
+                 task=task.cipher, split=split, word_bits=task.word_bits, rounds=task.rounds)
+        raw = stream.getvalue()
+        digest = sha256(raw).hexdigest()  # Once at saved split boundary, never per batch.
+        store.write_dataset(f'{task.cipher}-{split}', raw)
+        bits = encode_pairs(ciphertext, words=len(task.difference), word_bits=task.word_bits)
+        return bits, labels, digest
+
+    def tensor(array: Any) -> Any:
+        return torch.tensor(array, dtype=torch.float32, device=device)
+
+    def predict(model: Any, bits: Any) -> Any:
+        model.eval()
+        values = []
+        with torch.no_grad():
+            for start in range(0, len(bits), config.eval_batch):
+                section = bits[start:start + config.eval_batch]
+                meter.reserve('forward_rows', len(section))
+                logits = model(tensor(section))
+                if logits.shape != (len(section), 1) or not bool(torch.isfinite(logits).all()):
+                    raise ValueError('INVALID_LOGITS')
+                if device.startswith('cuda'):
+                    torch.cuda.synchronize(device)
+                meter.complete('forward_rows', len(section))
+                values.append(logits.detach().cpu().numpy().astype(np.float64))
+                meter.check()
+        return np.concatenate(values)
+
+    def check_fixed(model: Any, trusted: dict[str, Any]) -> None:
+        state = dict(model.named_buffers())
+        if any(name not in state or not torch.equal(state[name].detach().cpu(), value)
+               for name, value in trusted.items()):
+            raise ValueError('FIXED_BUFFER_CHANGED')
+
+    status = 'SUCCEEDED'
+    try:
+        if torch.get_default_dtype() != torch.float32:
+            raise ValueError('DEFAULT_DTYPE_NOT_FP32')
+        if device != config.device:
+            raise ValueError('DEVICE_MISMATCH')
+        guard()
+        snapshot()
+        for task_index, task in enumerate(TASKS):
+            train, labels, train_digest = panel(task, task_index, 0)
+            dev, dev_labels, dev_digest = panel(task, task_index, 1)
+            for mode in MODES:
+                slot = f'{task.cipher}-{mode}-best'
+                wiring = build_wiring(task.cipher, task.rounds, mode)
+                graph = wiring_identity(wiring)
+                summary['wiring'][slot] = graph
+                with torch.device('cpu'):
+                    model: Any = initialized_network(lambda: ArxNet(wiring), config.init_seed)
+                # Learned template carries only shape/dtype; fixed clones are independent trust.
+                trusted = {k: v.detach().cpu().clone() for k, v in model.named_buffers()
+                           if k in model.fixed_state_names}
+                if set(trusted) != set(model.fixed_state_names):
+                    raise ValueError('FIXED_BUFFER_MISSING')
+                template = {k: torch.empty(v.shape, dtype=v.dtype, device='meta')
+                            for k, v in model.state_dict().items() if k not in trusted}
+                template.update(trusted)
+                model.to(device=device, dtype=torch.float32)
+                optimizer = make_optimizer(model, rates[0])
+                models.append(model)
+                optimizers.append(optimizer)
+                fixed_states.append(trusted)
+                fit: dict[str, Any] = dict(id=slot, curves=[], best_epoch=None)
+                summary['fits'].append(fit)
+                best = BestSelection()
+                metadata: dict[str, Any] = {}
+                ref, model_sha = '', ''
+                fit_completed = 0
+                for epoch in range(1, config.epochs + 1):
+                    shuffle = np.random.default_rng(np.random.SeedSequence(
+                        [config.shuffle_seed, task_index, epoch]))
+                    order = shuffle.permutation(np.arange(len(train)))
+                    online: dict[str, Any] = dict(completed=0, loss_sum=0., unknown_losses=0)
+                    curve: dict[str, Any] = dict(epoch=epoch, train=online, dev=None)
+                    fit['curves'].append(curve)
+                    for start in range(0, len(order), config.batch):
+                        indices = order[start:start + config.batch]
+                        for group in optimizer.param_groups:
+                            group['lr'] = rates[fit_completed]
+                        before = cast(int, meter.snapshot()['completed_optimizer_updates'])
+                        try:
+                            loss = train_step(model, tensor(train[indices]),
+                                tensor(labels[indices]), task, optimizer, meter, device=device)
+                        except BaseException:
+                            after = cast(int, meter.snapshot()['completed_optimizer_updates'])
+                            delta = after - before
+                            online['completed'] += delta
+                            online['unknown_losses'] += delta
+                            raise
+                        fit_completed += 1
+                        online['completed'] += 1
+                        online['loss_sum'] += loss
+                        meter.check()
+                    curve['dev'] = score_logits(predict(model, dev), dev_labels)
+                    guard()  # End of epoch, never inside its batch loop.
+                    if best.consider(epoch, curve['dev']['bce']):
+                        check_fixed(model, trusted)
+                        metadata = dict(method=METHOD, task=asdict(task), mode=mode,
+                            wiring=graph['sha256'], encoding=ENCODING, config=recipe,
+                            panels=dict(train=train_digest, dev=dev_digest), source=source,
+                            epoch=epoch, bce=best.dev_bce)
+                        content = encode(metadata, model.state_dict())
+                        guard()
+                        ref = store.write_model(slot, content, replace=bool(ref))
+                        model_sha = sha256(content).hexdigest()
+                        fit.update(best_epoch=epoch, best_bce=best.dev_bce,
+                                   ref=ref, sha256=model_sha)
+                        guard()
+                    snapshot()
+                guard()
+                check_fixed(model, trusted)
+                state = decode_state(store.read_model(ref, model_sha, MAX_CHECKPOINT),
+                                     lambda: metadata, template, trusted.keys())
+                model.load_state_dict(state, strict=True)
+                check_fixed(model, trusted)
+                model.eval()
+                model.requires_grad_(False)
+                guard()
+            del train, labels, dev, dev_labels
+        guard()
+        for model, trusted in zip(models, fixed_states, strict=True):
+            check_fixed(model, trusted)
+            if model.training or any(p.requires_grad for p in model.parameters()):
+                raise ValueError('NOT_FROZEN')
+        # All six fits, registered reloads and freeze checks precede TEST generation.
+        for task_index, task in enumerate(TASKS):
+            test, test_labels, _ = panel(task, task_index, 2)
+            generic = predict(models[2 * task_index], test)
+            wired = predict(models[2 * task_index + 1], test)
+            summary['test'][task.cipher] = paired_scores(generic, wired, test_labels)
+    except ArtifactError:
+        raise  # Storage seals itself: never finalize a failed writer again.
+    except (Stopped, KeyboardInterrupt) as error:
+        status = 'STOPPED'
+        summary['reason'] = error.reason if isinstance(error, Stopped) else 'CANCELLED'
+    except Exception:
+        status = 'FAILED'
+        summary['reason'] = 'ASSEMBLY_FAILED'
+    if summary['reason'] != 'CANCELLED':
+        try:
+            guard()  # Terminal boundary; cancellation never starts further work.
+        except ArtifactError:
+            raise
+        except Stopped as error:
+            status, summary['reason'] = 'STOPPED', error.reason
+        except Exception:
+            status, summary['reason'] = 'FAILED', 'IDENTITY_CHECK_FAILED'
+    result = dict(status=status, recipe=recipe, summary=summary, counts=meter.snapshot())
+    store.finalize(result)
+    return result

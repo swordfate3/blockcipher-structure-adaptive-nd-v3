@@ -45,6 +45,11 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src:plugins /workspace/.venv/bin/python -m 
 |`cipher_lab_plugins.speck_study.cli`|check / run；无 evaluate 子命令|`configs/speck-study-paper.json`；run 仅 speck-study，须现场门禁|
 |`cipher_lab_plugins.integral_search.cli`|check / run；无 evaluate 子命令|`configs/integral-search.json` / `integral-search-k18k20.json`；demo/simon|
 |`cipher_lab_plugins.innovation1.cli`|check / run|三份冻结配方，见下文创新1；run 显式 GPU UUID 与新 ID|
+|`cipher_lab_plugins.arx_pairs.application`|check / run|`configs/arx-pairs.json`；新 namespace `arx-pairs-src-v1`，run 必须显式 `--root --id`|
+
+新 ARX 薄插件静态检查：`python -m cipher_lab check --plugin cipher_lab_plugins.arx_pairs.application --config configs/arx-pairs.json`。
+该配置仅未来能力，不是科学运行授权；本次仅人工依赖工程测试，B gate 仍关闭，无 GPU 实测。
+面板紧凑缓存、batch 内无源码扫描/持久快照；硬崩溃未落盘进度为 UNKNOWN，不补零；不声称提速或 OS 沙箱。
 
 统一形式：`python -m cipher_lab check|run|evaluate --plugin <上表模块> <该插件参数>`。
 只有列出的命令已实现，core 的统一 evaluate 委派能力不表示每个插件都有 evaluate。

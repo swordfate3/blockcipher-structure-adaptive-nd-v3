@@ -88,11 +88,27 @@ def initialized_model(spec: PublicModelSpec, seed: int) -> Model:
 
 def train_step(model: Model, inputs: Tensor, labels: Tensor,
                public_context: PublicTask, optimizer: torch.optim.Optimizer,
-               meter: Meter, *, forward: Callable[[Tensor], Tensor] | None = None) -> float:
-    """Only owner of update reservations and training forward-row reservations."""
+               meter: Meter, *, forward: Callable[[Tensor], Tensor] | None = None,
+               device: str | torch.device = 'cpu') -> float:
+    """Own update/forward reservations; never move tensors or probe CUDA availability.
+
+    CPU/CUDA only: inputs, labels, parameters and buffers must share a device.
+    Inputs, labels and parameters must be FP32; buffers must be FP32/integer/bool.
+    An unindexed device uses the input's index; an explicit index must match.
+    CUDA completion is recorded only after synchronization on that input device.
+    The caller still owns model/optimizer construction and any custom forward.
+    """
     meter.reserve('optimizer_updates', 1)
     try:
-        if (inputs.device.type != 'cpu' or labels.device.type != 'cpu'
+        target = torch.device(device)
+        if (target.type not in ('cpu', 'cuda') or inputs.device.type != target.type
+                or (target.index is not None and inputs.device.index != target.index)
+                or labels.device != inputs.device
+                or any(p.device != inputs.device or p.dtype != torch.float32
+                       for p in model.parameters())
+                or any(b.device != inputs.device
+                       or (b.dtype.is_floating_point and b.dtype != torch.float32)
+                       or b.dtype.is_complex for b in model.buffers())
                 or inputs.dtype != torch.float32 or labels.dtype != torch.float32
                 or labels.shape != (len(inputs), 1) or not len(inputs)
                 or not bool(torch.isfinite(inputs).all())
@@ -105,12 +121,15 @@ def train_step(model: Model, inputs: Tensor, labels: Tensor,
         if forward is not None:
             logits = forward(inputs)
         elif type(model) is SharedM:
-            public = torch.tensor(public_features(public_context.cipher), dtype=torch.float32)
+            public = torch.tensor(public_features(public_context.cipher), dtype=torch.float32,
+                                  device=inputs.device)
             logits = model(inputs, public, rounds=public_context.rounds)
         else:
             logits = model(inputs)
         if logits.shape != labels.shape or not bool(torch.isfinite(logits).all()):
             raise ValueError
+        if target.type == 'cuda':
+            torch.cuda.synchronize(inputs.device)
         meter.complete('forward_rows', len(inputs))
         loss = F.binary_cross_entropy_with_logits(logits, labels)
         if not bool(torch.isfinite(loss)):
@@ -119,6 +138,8 @@ def train_step(model: Model, inputs: Tensor, labels: Tensor,
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1., error_if_nonfinite=True)
         meter.check()
         optimizer.step()
+        if target.type == 'cuda':
+            torch.cuda.synchronize(inputs.device)
         meter.complete('optimizer_updates', 1)
         return float(loss.detach())
     except Stopped:
