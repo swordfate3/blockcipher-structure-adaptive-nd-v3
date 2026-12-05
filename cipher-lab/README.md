@@ -684,6 +684,34 @@ R1公开面板使用RunStore opaque `.npz`槽，实际为`SPKR1-v1-public-only`�
 ## 创新1：四密码 M/D 与 SKINNY 行扫／列扫
 
 唯一入口是 `cipher-lab --plugin cipher_lab_plugins.innovation1.cli {check,run}`。
+
+ARX 公开接线方法 `innovation1-arx-public-adapter-v1` 的 C1 正式静态配方已冻结于
+`configs/innovation1-arx-public-adapter.json`，由 stdlib-only `arx_config.FORMAL_RECIPE`
+逐字段精确核验；人工工程配方仍可直接用于替身测试，但不能通过生产配置解析。
+固定任务为 SPECK64/128 r7 Δ=(0x80,0x80000000)、LEA128/128 r10
+Δ=(0x80000000,0x80000000,0x80000000,0x80000004)、原 CHAM64/128-80 r25
+Δ=(0x8000,0x4000,0,0)。CHAM 使用 i=0..24、本地 X0..X3 左至右、每字大端/MSB0；
+这是文献启发的本地适配，**不是论文逐项复现或匹配文献 accuracy**。r25 取公开曲线下降过渡区，
+取代近随机端点 r28 的暂建议，未进行本地真实轮数/差分扫描；原文字序、key 抽样及起轮约定仍未完整核实。
+来源图 URL/已核 SHA 和适配边界见 `docs/provenance.json`。
+
+三任务各自 generic/wired 独立从零 fit，共六 fit；既有 Training/Adam/seeds/预算不变：
+10 epoch、每 fit 5120 更新、合计 30720 更新 / 72351744 前向行 / 8650752 加密块，
+单初始化、retry0、dispatch1，无 warmup/备用卡/弱结果补救。原生 owner 保持严格原位
+checkpoint reload/freeze、晚 TEST 与 saved-only 报告；不扩展通用 `evaluate`。
+run_id=`innovation1-arx-public-adapter-20261204-01`，
+namespace=`innovation1-arx-public-adapter-v1-20261204`，
+output_root=`G:\lxy\shared-m-cipher-nd-runs\20261204-arx-public-adapter-01`，
+host=`DESKTOP-BBLPACJ`，GPU UUID=`GPU-171dfbbe-c1a7-d93b-549d-8824cb8a18c7`，device_kind=`cuda`。
+CLI 在资源/claim 前核 root/GPU/run；application 在 device 前重核 launch 和精确主机名。
+**现场 physical GPU0 身份、可用依赖及准入仍待新核验**（free≥24000 MiB、util≤30%，不符即停），
+静态通过不证明设备可用。wall28800/CPU57600/每 fit3600 秒是协作检查，不是硬 deadline。
+本地 C1 不发布、不 SSH、不运行正式训练，也不添加远程编排。
+
+B CPU 数值门禁已一次通过并关闭（`PASSED_CLOSED`，2 tests / 6 updates / 72 rows），**不得重跑**；
+原始记录路径/哈希见唯一计划账本及 provenance。0.05s 资源采样不保证内核硬峰值/限额，
+native bootstrap entropy 为 UNKNOWN；B 不代表 runtime/full-owner 科学验收，正式 science 尚未执行。
+C1 的 guarded 非 science 替身测试不产生新的密码/RNG/NN 或现场验收证据。
 `check` 只用标准库读取和校验完整配方，输出静态预算；不申请输出目录、探测设备或
 导入 NumPy/Torch。它不是运行授权或 CUDA 可用性证明。只接受以下冻结配方：
 

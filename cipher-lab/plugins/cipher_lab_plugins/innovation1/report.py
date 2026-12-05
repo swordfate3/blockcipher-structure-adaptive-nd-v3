@@ -6,6 +6,121 @@ import json
 from typing import Any
 
 
+def render_arx(saved: dict[str, Any]) -> dict[str, bytes]:
+    """Render saved public JSON only; no binary reads or science/metric imports."""
+    summary = saved.get('summary', {})
+    summary = summary.get('progress', summary) if 'fits' not in summary else summary
+    tests, fits = summary.get('test') or {}, summary.get('fits') or []
+    rows, bars, points, graphs = [], [], [], []
+    complete = saved.get('status') == 'SUCCEEDED' and set(tests) == {'SPECK', 'LEA', 'CHAM'}
+    promote = None
+    if complete:
+        promote = (all(v['wired']['accuracy'] >= .55 and
+                       v['wired']['bce'] < v['generic']['bce'] for v in tests.values())
+                   and sum(v['accuracy_gain'] >= .005 for v in tests.values()) >= 2)
+    for i, task in enumerate(('SPECK', 'LEA', 'CHAM')):
+        pair = tests.get(task)
+        if pair is None:
+            rows.append(f'|{task}|UNKNOWN|UNKNOWN|UNKNOWN|UNKNOWN|')
+            continue
+        g, w = pair['generic'], pair['wired']
+        rows.append(f"|{task}|{g['accuracy']:.6f}|{w['accuracy']:.6f}|"
+                    f"{g['bce']:.6f}|{w['bce']:.6f}|")
+        for arm, score in enumerate((g, w)):
+            bars.append(f'<text x="0" y="{30+i*50+arm*20}">{task} '
+                f'{("generic", "wired")[arm]}</text><rect x="140" '
+                f'y="{18+i*50+arm*20}" width="{300*score["accuracy"]:.3f}" height="12" '
+                f'fill="{("#2463eb", "#d97706")[arm]}"/>')
+    for i, fit in enumerate(fits):
+        for curve in fit.get('curves', []):
+            values = []
+            if curve.get('dev') is not None:
+                values.append(('DEV BCE', curve['dev']['bce']))
+            online = curve.get('train', {})
+            if online.get('completed', 0) and online.get('unknown_losses') == 0:
+                values.append(('TRAIN 在线 BCE', online['loss_sum']/online['completed']))
+            for label, value in values:
+                epoch = curve['epoch']
+                points.append(f'<circle cx="{30+epoch*35}" cy="{30+i*40+min(value, 2.)*15}" '
+                    f'r="3"><title>{html.escape(fit["id"])} epoch={epoch} '
+                    f'{label}={value}</title></circle>')
+    # Draw actual saved seven-slot indices, not an invented cipher diagram.
+    for name, graph in (summary.get('wiring') or {}).items():
+        indices = graph.get('indices', [])
+        valid = graph.get('valid', [])
+        target = next((j*32+b for j, word in enumerate(valid)
+                       for b, yes in enumerate(word) if yes), None)
+        if target is None or not indices:
+            continue
+        edges = []
+        for slot, source in enumerate(indices[0][target]):
+            if source != 128:
+                token = html.escape(str(source))
+                edges.append(f'<text x="0" y="{25+slot*20}">slot{slot}: token {token}</text>'
+                    f'<line x1="150" y1="{20+slot*20}" x2="280" y2="80" stroke="black"/>')
+        graphs.append('<h3>'+html.escape(name)+'</h3><svg viewBox="0 0 450 180" '
+            'role="img" aria-label="真实保存第0层首有效token七槽">'+''.join(edges)+
+            f'<text x="285" y="80">target {target}</text></svg><p>graph SHA256: '+
+            html.escape(str(graph.get('sha256')))+
+            '；图示为第0层首有效token，完整图身份见保存JSON。</p>')
+    # Disclose the historical adaptation only when this saved record identifies it.
+    # Never consult today's FORMAL_RECIPE to infer what an archived run executed.
+    recipe = saved.get('recipe')
+    formal_adaptation = (isinstance(recipe, dict)
+        and saved.get('run_id') == recipe.get('run_id')
+        == 'innovation1-arx-public-adapter-20261204-01'
+        and recipe.get('method') == 'innovation1-arx-public-adapter-v1'
+        and recipe.get('namespace') == 'innovation1-arx-public-adapter-v1-20261204'
+        and recipe.get('tasks') == [
+            dict(cipher='SPECK', variant='SPECK64/128', rounds=7,
+                 difference=[0x80, 0x80000000]),
+            dict(cipher='LEA', variant='LEA128/128', rounds=10,
+                 difference=[0x80000000, 0x80000000, 0x80000000, 0x80000004]),
+            dict(cipher='CHAM', variant='CHAM64/128-80', rounds=25,
+                 difference=[0x8000, 0x4000, 0, 0]),
+        ])
+    adaptation = (' Saved formal task: original CHAM64/128-80 r25, i=0..24, '
+        'Delta=(0x8000,0x4000,0,0), local X0..X3 left-to-right, '
+        'each word big-endian/MSB0; literature-inspired local adaptation.'
+        if formal_adaptation else '')
+    limitations = ('whole-wiring 比较；等参数≠等compute/effective capacity；单seed≠稳定。'
+        '配对SE条件于两份已训练模型，不是seed variance；无bootstrap。'
+        '缩减轮synthetic不等于real break；不证明跨key/新密码泛化。'
+        '历史ResNet 71.13%仅unmatched reference，不是公平baseline。'
+        '时间门禁为协作停止，不是OS硬截止；GPU/RSS/现场能力未经本次验证。'
+        'FAILED/STOPPED/UNKNOWN不是科学阴性；null未知不补0；无automatic fit。'
+        '当前仅native owner支持ARX，generic evaluate不支持。')
+    if formal_adaptation:
+        limitations += (' NOT exact thesis reproduction or matching published accuracy; '
+            'full-text key sampling/start-round/word-mapping conventions remain unresolved.')
+    decision = ('UNKNOWN' if promote is None else 'worth independent followup' if promote
+                else 'not promoted under this finite recipe')
+    evidence = json.dumps(dict(status=saved.get('status'), recipe=recipe, summary=summary,
+        counts=saved.get('counts'), source=saved.get('source'), artifacts=saved.get('artifacts'),
+        report_evidence=saved.get('report_evidence')),
+        ensure_ascii=False, indent=2, allow_nan=False)
+    markdown = ('# ARX公开接线对照\n\nRun: '+str(saved.get('run_id'))+
+        '\n\n## 方法\n\n同task TRAIN/DEV panel与行序 → generic/wired各独立初始化/Adam → '
+        '完整DEV严格<最早tie → 保存注册best → 原实例strict reload/freeze → '
+        '六项持久RUNNING/source/owner复核 → 晚TEST各一次预测 → saved-only报告。'+adaptation+
+        '\n\n|task|generic ACC|wired ACC|generic BCE|wired BCE|\n|---|---:|---:|---:|---:|\n'+
+        '\n'.join(rows)+'\n\n晋级：'+decision+
+        '（三wired ACC≥.55、全部BCE更好、至少两task ACCgain≥.005；不自动确认）。'
+        '\n\n## 成本与限制\n\n'+limitations+'\n\n## 保存证据\n\n```json\n'+evidence+'\n```\n')
+    charts = (('<svg viewBox="0 0 500 200" aria-label="保存TEST ACC">'+''.join(bars)+'</svg>')
+              if bars else '<p>TEST 未保存：UNKNOWN</p>')
+    charts += (('<svg viewBox="0 0 500 320" aria-label="保存TRAIN在线与完整DEV曲线点">'+
+                ''.join(points)+'</svg>') if points else '<p>无保存曲线，不画假点。</p>')
+    page = ('<!doctype html><html lang="zh"><meta charset="utf-8"><title>ARX保存报告</title>'
+        '<h1>ARX保存报告</h1><p>TRAIN/DEV → 6best → strict reload/freeze → '
+        '持久门控 → late TEST → saved report</p>'+''.join(graphs)+charts+
+        '<pre>'+html.escape(markdown)+'</pre></html>')
+    source = dict(schema=1, run_id=saved['run_id'], run_ref=saved['run_ref'],
+                  run_sha256=saved['run_sha256'])
+    return {'report.md': markdown.encode(), 'index.html': page.encode(),
+            'source.json': json.dumps(source, sort_keys=True).encode()}
+
+
 def render(saved: dict[str, Any]) -> dict[str, bytes]:
     summary = saved['summary']
     rows = []

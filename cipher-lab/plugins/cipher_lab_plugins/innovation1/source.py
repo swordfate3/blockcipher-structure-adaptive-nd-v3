@@ -49,7 +49,8 @@ def source_identity() -> dict[str, str]:
         modules = {
             '': ('__init__', 'application', 'batch', 'checkpoint', 'cli', 'config',
                  'contracts', 'data', 'dataset', 'metrics', 'models', 'report', 'resources',
-                 'scoring', 'source', 'training'),
+                 'scoring', 'source', 'training', 'arx_config', 'arx_data',
+                 'arx_runtime', 'arx_training'),
             'four_single': ('__init__', 'config', 'data', 'models', 'runtime', 'training',
                             'report', 'replay', 'interleave_config', 'interleave_runtime',
                             'structure_cards', 'speck_config', 'speck_runtime', 'speck_replay',

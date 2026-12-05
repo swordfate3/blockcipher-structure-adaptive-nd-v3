@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import socket
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -14,6 +15,10 @@ from cipher_lab.config import Policy
 from cipher_lab.execution import Clocks, Meter, Stopped
 
 from . import resources
+from .arx_config import ArxRecipe
+from .arx_config import estimate as estimate_arx
+from .arx_config import official as official_arx
+from .arx_config import validate_launch as validate_arx_launch
 from .config import GPU_UUID, Recipe, require_official, validate_run_id
 from .four_single.config import FourSingleRecipe, ReplayRecipe, validate_replay_root
 from .four_single.config import make_policy as make_four_single_policy
@@ -62,20 +67,24 @@ from .structure_experts.config import official as official_experts
 from .structure_experts.config import validate_launch as validate_experts_launch
 
 
-def _experts_policy(recipe: ExpertsRecipe, clocks: Clocks, started_at: datetime | None) -> Policy:
-    n, limits = estimate_experts(recipe), recipe.resources
+def _experts_policy(recipe: ExpertsRecipe | ArxRecipe, clocks: Clocks,
+                    started_at: datetime | None) -> Policy:
+    n = estimate_arx(recipe) if isinstance(recipe, ArxRecipe) else estimate_experts(recipe)
+    limits = recipe.resources
     deadline = (started_at if started_at is not None else clocks.utc()) + timedelta(
         seconds=limits.wall_seconds)
     return Policy(2, limits.wall_seconds, limits.cpu_seconds, deadline.isoformat(),
-                  n['real_blocks'], n['null_words'], limits.rss_bytes, limits.artifact_bytes,
+                  n['real_blocks'], n['null_blocks'] if isinstance(recipe, ArxRecipe)
+                  else n['null_words'], limits.rss_bytes, limits.artifact_bytes,
                   n['optimizer_updates'], n['forward_rows'])
 
 
-def make_resources(recipe: Recipe | LayoutRecipe | FourSingleRecipe | ExpertsRecipe, *,
+def make_resources(recipe: Recipe | LayoutRecipe | FourSingleRecipe | ExpertsRecipe | ArxRecipe, *,
                    started_at: datetime | None = None,
                    started_wall: float | None = None) -> Resources:
     clocks = Clocks()
-    policy = (_experts_policy(recipe, clocks, started_at) if isinstance(recipe, ExpertsRecipe)
+    policy = (_experts_policy(recipe, clocks, started_at)
+              if isinstance(recipe, (ExpertsRecipe, ArxRecipe))
               else make_card_policy(recipe, clocks, os.environ.get(DEADLINE_ENV))
               if isinstance(recipe, CardRecipe)
               else make_neighborhood_policy(recipe, clocks, os.environ.get(DEADLINE_ENV))
@@ -89,7 +98,7 @@ def make_resources(recipe: Recipe | LayoutRecipe | FourSingleRecipe | ExpertsRec
               if isinstance(recipe, FourSingleRecipe)
               else resources.policy(recipe, clocks))
     meter = Meter(policy, clocks, resources.production_rss_bytes)
-    if (isinstance(recipe, (SpeckTuningRecipe, CompareRecipe, ExpertsRecipe))
+    if (isinstance(recipe, (SpeckTuningRecipe, CompareRecipe, ExpertsRecipe, ArxRecipe))
             and started_wall is not None):
         # Anchor the idle Meter before its first check. CPU and fit segment
         # clocks retain the Meter's normal sampling behavior.
@@ -109,8 +118,10 @@ def _device_stage(detail: str) -> Iterator[None]:
         raise ResourceStop(detail) from None
 
 
-def prepare_device(recipe: Recipe | LayoutRecipe | FourSingleRecipe | ExpertsRecipe,
+def prepare_device(recipe: Recipe | LayoutRecipe | FourSingleRecipe | ExpertsRecipe | ArxRecipe,
                    gpu_uuid: str) -> None:
+    if isinstance(recipe, ArxRecipe) and recipe.resources.device_kind != 'cuda':
+        raise ValueError('ARX_PROTOCOL_NOT_FROZEN')
     if ('torch' in sys.modules or sys.platform not in ('linux', 'win32')
             or not GPU_UUID.fullmatch(gpu_uuid)):
         raise ResourceStop('DEVICE_ENTRY_REJECTED')
@@ -160,10 +171,15 @@ def _assemble_four(recipe: Recipe, res: Resources) -> tuple[Any, Any]:
     return _production_provider(recipe, res), runtime
 
 
-def execute(recipe: Recipe | LayoutRecipe | FourSingleRecipe | ExpertsRecipe,
+def execute(recipe: Recipe | LayoutRecipe | FourSingleRecipe | ExpertsRecipe | ArxRecipe,
             store: RunStore, res: Resources, *,
             gpu_uuid: str, run_id: str) -> None:
     """No production overrides: a resolved recipe must match the frozen base."""
+    if isinstance(recipe, ArxRecipe):
+        official_arx(recipe, run_id)
+        validate_arx_launch(store._root, gpu_uuid, run_id, recipe=recipe)
+        if socket.gethostname() != recipe.host:
+            raise ValueError('ARX_HOST')
     validate_run_id(run_id)
     if store._run_id != run_id or not GPU_UUID.fullmatch(gpu_uuid):
         raise ValueError('RUN_IDENTITY')
@@ -209,7 +225,7 @@ def execute(recipe: Recipe | LayoutRecipe | FourSingleRecipe | ExpertsRecipe,
             validate_interleave_launch(store._root, gpu_uuid, recipe=recipe)
         elif isinstance(recipe, ReplayRecipe):
             validate_replay_root(store._root)
-    else:
+    elif not isinstance(recipe, ArxRecipe):
         require_official(recipe)
 
     launch = dict(gpu_uuid=gpu_uuid, device=DEVICE, gpu_memory_scope='process_allocator')
@@ -232,7 +248,9 @@ def execute(recipe: Recipe | LayoutRecipe | FourSingleRecipe | ExpertsRecipe,
         prepare_device(recipe, gpu_uuid)
         res.check()
         summary['location'] = dict(phase='assembly')
-        if isinstance(recipe, ExpertsRecipe):
+        if isinstance(recipe, ArxRecipe):
+            from .arx_training import execute as execute_arx
+        elif isinstance(recipe, ExpertsRecipe):
             from .structure_experts.training import execute as execute_experts
         elif isinstance(recipe, LayoutRecipe):
             from .layout_probe.application import _execute
@@ -270,7 +288,9 @@ def execute(recipe: Recipe | LayoutRecipe | FourSingleRecipe | ExpertsRecipe,
     except Exception:
         summary['reason'] = 'SETUP_FAILED'
     else:
-        if isinstance(recipe, ExpertsRecipe):
+        if isinstance(recipe, ArxRecipe):
+            execute_arx(recipe, store, res, launch=launch)
+        elif isinstance(recipe, ExpertsRecipe):
             execute_experts(recipe, store, res, launch=launch)
         elif isinstance(recipe, LayoutRecipe):
             _execute(recipe, store, res, BACKEND, launch=launch)

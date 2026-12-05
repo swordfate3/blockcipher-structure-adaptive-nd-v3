@@ -13,6 +13,11 @@ from pathlib import Path, PureWindowsPath
 from time import monotonic
 from typing import TYPE_CHECKING, Any, cast
 
+from .arx_config import METHOD as ARX_METHOD
+from .arx_config import ArxRecipe
+from .arx_config import estimate as estimate_arx
+from .arx_config import official as official_arx
+from .arx_config import validate_launch as validate_arx_launch
 from .config import GPU_UUID, Recipe, canonical, estimate, load_config, validate_run_id
 from .four_single.config import METHOD as FOUR_SINGLE_METHOD
 from .four_single.config import (
@@ -269,6 +274,12 @@ def _finish(store: RunStore, root: Path, run_id: str, *, resources: Resources,
                         and location.get('phase') in ('best-live-reload', 'router-final-save'))
                     failed_prefix = (scientific_reason == 'SAVED_ARTIFACT_INTEGRITY_FAILED'
                                      or checkpoint_read)
+                if saved['recipe'].get('method') == ARX_METHOD and scientific == 'FAILED':
+                    # Saved JSON prefix only, never decode/retry a corrupt ARX artifact.
+                    # Storage may already have sealed with a fixed core reason.
+                    failed_prefix = scientific_reason in (
+                        'ARX_ARTIFACT_INTEGRITY_FAILED', 'HASH_MISMATCH', 'READ_FAILED',
+                        'SIZE_LIMIT', 'WRITE_FAILED', 'OUTPUT_LIMIT', 'OWNERSHIP_LOST')
                 if failed_prefix:
                     integrity, reason = 'FAILED', scientific_reason
                     render_record = {**saved, 'report_evidence': dict(
@@ -291,6 +302,8 @@ def _finish(store: RunStore, root: Path, run_id: str, *, resources: Resources,
                     method = saved['recipe'].get('method')
                     if method in LAYOUT_NAMESPACES:
                         from .layout_probe.report import render
+                    elif method == ARX_METHOD:
+                        from .report import render_arx as render
                     elif method == EXPERTS_METHOD:
                         from .structure_experts.report import render
                     elif method == COMPARE_METHOD:
@@ -366,7 +379,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         recipe = load_config(args.config)
         if args.command == 'check':
             print(json.dumps(dict(recipe=recipe.to_dict(), estimate=(
-                estimate_experts(recipe) if isinstance(recipe, ExpertsRecipe)
+                estimate_arx(recipe) if isinstance(recipe, ArxRecipe)
+                else estimate_experts(recipe) if isinstance(recipe, ExpertsRecipe)
                 else estimate_serial(recipe) if isinstance(recipe, SerialRecipe)
                 else estimate_neighborhood(recipe) if isinstance(recipe, NeighborhoodRecipe)
                 else estimate_card(recipe) if isinstance(recipe, CardRecipe)
@@ -375,6 +389,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 else estimate(recipe)),
                 scope='STATIC_ONLY_NO_DEVICE_ADMISSION'), allow_nan=False))
             return 0
+        # Exact ARX launch identity precedes resources, claim and device admission.
+        if isinstance(recipe, ArxRecipe):
+            official_arx(recipe, args.id)
+            validate_arx_launch(args.root, args.gpu_uuid, args.id, recipe=recipe)
         validate_run_id(args.id)
         if not GPU_UUID.fullmatch(args.gpu_uuid):
             raise ValueError
@@ -382,7 +400,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                                         or not _windows_root(PureWindowsPath(args.root))):
             raise ValueError
         pool_source: PoolSource | SpeckPoolSource | None
-        if isinstance(recipe, ExpertsRecipe):
+        if isinstance(recipe, ArxRecipe):
+            pool_source = None
+        elif isinstance(recipe, ExpertsRecipe):
             recipe = official_experts(recipe, args.id)
             validate_experts_launch(args.root, args.gpu_uuid, recipe=recipe)
             pool_source = None  # All three roots are checked by the method's launch validator.
@@ -441,8 +461,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             if (requested_root.is_relative_to(source_root)
                     or source_root.is_relative_to(requested_root)):
                 raise ValueError('POOL_ROOT_OVERLAP')
-    except (ValueError, OSError):
-        print('innovation1: invalid settings', file=sys.stderr)
+    except (ValueError, OSError) as error:
+        reason = ('ARX_PROTOCOL_NOT_FROZEN' if isinstance(error, ValueError)
+                  and str(error) == 'ARX_PROTOCOL_NOT_FROZEN' else 'invalid settings')
+        print(f'innovation1: {reason}', file=sys.stderr)
         return 2
 
     from cipher_lab.artifacts import RunStore
@@ -457,7 +479,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         # Start the inherited wall budget before touching the output/source owner.
         inherited = (SerialRecipe, CardRecipe, NeighborhoodRecipe, InterleaveRecipe)
         inherited_resources: Resources | None
-        if isinstance(recipe, (SpeckTuningRecipe, CompareRecipe, ExpertsRecipe)):
+        if isinstance(recipe, (SpeckTuningRecipe, CompareRecipe, ExpertsRecipe, ArxRecipe)):
             inherited_resources = make_resources(recipe, started_at=started_at,
                                                  started_wall=started_wall)
         elif isinstance(recipe, (SpeckRecipe, SpeckCurriculumRecipe)):
@@ -483,12 +505,15 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         claim_checked = (VolumeRecipe, CardRecipe, NeighborhoodRecipe, InterleaveRecipe,
                          SpeckRecipe, SpeckCurriculumRecipe, SpeckTuningRecipe, CompareRecipe,
-                         ExpertsRecipe)
+                         ExpertsRecipe, ArxRecipe)
         source_supplier = (deadline_claim_source if isinstance(recipe, claim_checked)
                            else source_identity)
         store = RunStore.claim(root, args.id, output_bytes=recipe.resources.artifact_bytes,
                                needs_models=needs_models, source_supplier=source_supplier,
-                               model_slots=LAYOUT_SLOTS if isinstance(recipe, LayoutRecipe)
+                               model_slots=tuple(f'{t.cipher}-{m}-best' for t in recipe.tasks
+                                                 for m in recipe.modes)
+                               if isinstance(recipe, ArxRecipe)
+                               else LAYOUT_SLOTS if isinstance(recipe, LayoutRecipe)
                                else recipe.stage_slots if isinstance(recipe, SerialRecipe)
                                else recipe.slots if isinstance(recipe, NeighborhoodRecipe)
                                else CARD_SLOTS if isinstance(recipe, CardRecipe)

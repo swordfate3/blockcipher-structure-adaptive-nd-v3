@@ -1,6 +1,162 @@
 {
   "schema": 1,
+  "arx_cpu_gate": {
+    "status": "PASSED_CLOSED",
+    "execution_count": 1,
+    "retry": 0,
+    "rerun_permitted": false,
+    "tests_passed": 2,
+    "optimizer_updates": 6,
+    "forward_rows": 72,
+    "scope": "Bounded cipher KAT/prefix/scalar-batch/invalid-input and six independent Net/Adam/backward fits; NOT runtime/full-owner science validation or formal training.",
+    "raw_evidence": "data/arx-cpu-gate-20261204/{launch.json,stdout.log,exit.json}; lengths and SHA256 in T/docs/superpowers/plans/2026-12-04-arx-public-adapter.md section B. C1 only transcribes the closed result; no numerical rerun or metric recomputation.",
+    "resource_evidence": "0.05s process-group sampling: RSS peak 746770432 bytes, tmp peak 51159 bytes; sampling is not a kernel hard-limit/peak guarantee. Native dependency bootstrap entropy UNKNOWN, not OS entropy zero.",
+    "formal_science": "NOT_EXECUTED",
+    "runtime_full_owner_science": "NOT_VALIDATED"
+  },
+  "arx_formal_freeze": {
+    "config": "configs/innovation1-arx-public-adapter.json",
+    "run_id": "innovation1-arx-public-adapter-20261204-01",
+    "namespace": "innovation1-arx-public-adapter-v1-20261204",
+    "scope": "C1 exact static recipe/launch freeze only; six independent generic/wired fits, existing Training/Optimizer/seeds/budget unchanged. No remote orchestration or publication.",
+    "device_admission": "PENDING_ONSITE: DESKTOP-BBLPACJ physical GPU0 / GPU-171dfbbe-c1a7-d93b-549d-8824cb8a18c7 must be freshly verified; static check makes no device availability claim."
+  },
   "extractions": [
+    {
+      "source_path": "https://nsacyber.github.io/simon-speck/implementations/ImplementationGuide1.1.pdf",
+      "source_sections": [5, 15],
+      "destination": "src/cipher_lab/ciphers/speck64.py",
+      "entrypoint": "encrypt_word_rows",
+      "algorithms": ["SPECK64/128 per-row low-word-first key schedule; prefixes 1..27"],
+      "changes": ["Independent NumPy word-row arithmetic; preserve original encrypt_many body, signature, errors and historical KAT record. No broadcast keys, data serialization, sampling or secret output."],
+      "numeric_validation": "NOT_EXECUTED",
+      "validation": "Task2 static import/signature/AST/provenance and forbidden-entry checks only; no cipher/round/helper execution. Retained numerical gate is not authorization.",
+      "validation_scope": "The preceding numeric_validation/validation fields preserve the historical Task2 snapshot, not current status.",
+      "current_numeric_validation": "PASSED_CLOSED",
+      "current_validation": "Later single bounded B gate passed; see arx_cpu_gate and ledger raw evidence. No C1 rerun; no formal/runtime/full-owner science claim."
+    },
+    {
+      "source_path": "https://raw.githubusercontent.com/weidai11/cryptopp/CRYPTOPP_8_9_0/lea.cpp",
+      "revision": "CRYPTOPP_8_9_0",
+      "destination": "src/cipher_lab/ciphers/lea.py",
+      "license": "public domain (individual source); Boost-1.0 (compilation)",
+      "copyright": "Crypto++ lea.cpp authors: Jeffrey Walton; LEA contributors credited upstream",
+      "license_notice": "src/cipher_lab/ciphers/lea.py",
+      "license_url": "https://raw.githubusercontent.com/weidai11/cryptopp/CRYPTOPP_8_9_0/License.txt",
+      "reference_only": true,
+      "related_read_only_sources": [
+        {
+          "path": "lea.cpp",
+          "url": "https://raw.githubusercontent.com/weidai11/cryptopp/CRYPTOPP_8_9_0/lea.cpp",
+          "bytes": 55182,
+          "sha256": "8b3b60c8278aedbec05930d4b7d8fe719a03505c5f91fa4ad56204587910f720"
+        },
+        {
+          "path": "TestVectors/lea.txt",
+          "url": "https://raw.githubusercontent.com/weidai11/cryptopp/CRYPTOPP_8_9_0/TestVectors/lea.txt",
+          "bytes": 102263,
+          "sha256": "4952428428318e4829c550fd2dbaafdd10afa66d7ac9fb4779a583975c32e791"
+        },
+        {
+          "path": "License.txt",
+          "url": "https://raw.githubusercontent.com/weidai11/cryptopp/CRYPTOPP_8_9_0/License.txt",
+          "bytes": 4032,
+          "sha256": "78e4010b682cb94187fe0b57e50116d0ba271ef81104d1ddb35c80c3d81e3169"
+        }
+      ],
+      "algorithms": ["LEA-128/128 24-round schedule and encryption, index-zero prefixes 1..24"],
+      "changes": [
+        "Fresh independent NumPy implementation from public equations and pinned Crypto++ references; no C++ import, execution, translation copy or AutoND code reuse. AutoND license is not frozen.",
+        "Only native uint32 state/key word rows; each key independent. KAT key 07AB6305B025D83F79ADDAA63AC8AD00, plaintext F28AE3256AAD23B415E028063B610C60, ciphertext 64D908FCB7EBFEF90FD670106DE7C7C5: each four bytes decoded LITTLE-endian for arithmetic words. Future production data canonical big-endian bytes are a separate owner contract."
+      ],
+      "source_verification": "Controller supplied raw-byte lengths/SHA256 and read-only source review; Task2 checks pinned metadata statically, with no network, upstream execution or independent raw-byte rehash.",
+      "numeric_validation": "NOT_EXECUTED",
+      "validation": "Static/import/AST/dependency/signature/forbidden-entry tests only. Numerical scalar/batch/prefix/KAT/invalid-input gate retained but not run; correctness not established.",
+      "validation_scope": "The preceding numeric_validation/validation fields preserve the historical Task2 snapshot, not current status.",
+      "current_numeric_validation": "PASSED_CLOSED",
+      "current_validation": "Later single bounded B gate passed; see arx_cpu_gate and ledger raw evidence. No C1 rerun; no formal/runtime/full-owner science claim."
+    },
+    {
+      "source_path": "https://raw.githubusercontent.com/weidai11/cryptopp/CRYPTOPP_8_9_0/cham.cpp",
+      "revision": "CRYPTOPP_8_9_0",
+      "destination": "src/cipher_lab/ciphers/cham.py",
+      "license": "public domain (individual source); Boost-1.0 (compilation)",
+      "copyright": "Crypto++ cham.cpp: Jeffrey Walton",
+      "license_notice": "src/cipher_lab/ciphers/cham.py",
+      "license_url": "https://raw.githubusercontent.com/weidai11/cryptopp/CRYPTOPP_8_9_0/License.txt",
+      "reference_only": true,
+      "related_read_only_sources": [
+        {
+          "path": "cham.cpp",
+          "url": "https://raw.githubusercontent.com/weidai11/cryptopp/CRYPTOPP_8_9_0/cham.cpp",
+          "bytes": 15745,
+          "sha256": "2f1231d1f5d890f45efeba1e95ddc05418e49bbe5fdb1d50fea27195ebc00b6e"
+        },
+        {
+          "path": "TestVectors/cham.txt",
+          "url": "https://raw.githubusercontent.com/weidai11/cryptopp/CRYPTOPP_8_9_0/TestVectors/cham.txt",
+          "bytes": 35780,
+          "sha256": "c8d5db285b15bc10e220a320a0ac9a883cf90d11e05fb3cd8388242f2a477aaf"
+        },
+        {
+          "path": "License.txt",
+          "url": "https://raw.githubusercontent.com/weidai11/cryptopp/CRYPTOPP_8_9_0/License.txt",
+          "bytes": 4032,
+          "sha256": "78e4010b682cb94187fe0b57e50116d0ba271ef81104d1ddb35c80c3d81e3169"
+        }
+      ],
+      "algorithms": ["Original CHAM-64/128 80-round variant, 16 round keys, index-zero prefixes 1..80; NOT revised 88 rounds"],
+      "changes": [
+        "Fresh independent NumPy implementation from public equations and pinned Crypto++ references; no C++ import, execution, translation copy or AutoND code reuse. AutoND license is not frozen.",
+        "Native uint16 four-word states/eight-word independent keys. Public 80-round KAT numeric words: state (1100,3322,5544,7766), key (0100,0302,0504,0706,0908,0b0a,0d0c,0f0e), ciphertext (453c,63bc,dcfa,bf4e). These are hexadecimal arithmetic words (this API accepts numeric words without byte decoding; Crypto++ reads/writes 16-bit words BIG-endian), not future production canonical big-endian byte strings."
+      ],
+      "source_verification": "Controller supplied raw-byte lengths/SHA256 and read-only source review; Task2 checks pinned metadata statically, with no network, upstream execution or independent raw-byte rehash.",
+      "numeric_validation": "NOT_EXECUTED",
+      "validation": "Static/import/AST/dependency/signature/forbidden-entry tests only. Numerical scalar/batch/prefix/KAT/invalid-input gate retained but not run; correctness not established. CHAM experimental reduced rounds/difference remain unfrozen.",
+      "validation_scope": "The preceding numeric_validation/validation fields preserve the historical Task2 snapshot, not current status.",
+      "current_numeric_validation": "PASSED_CLOSED",
+      "current_validation": "Later single bounded B gate passed; see arx_cpu_gate and ledger raw evidence. C1 freezes r25 local adaptation below, not exact thesis replication. No C1 rerun; no formal/runtime/full-owner science claim."
+    },
+    {
+      "source_path": "https://library.kaist.ac.kr/etcImg/thesis/2020/2020M020184327_A1/",
+      "destination": "plugins/cipher_lab_plugins/innovation1/arx_config.py",
+      "reference_only": true,
+      "source_verification": "Previously verified public images and controller visual inspection recorded in the ledger; C1 uses only those URLs/hashes, no network or literature re-verification. Filename digits are not printed page/table numbers.",
+      "related_read_only_sources": [
+        {
+          "url": "https://library.kaist.ac.kr/etcImg/thesis/2020/2020M020184327_A1/2020M020184327_A1_30_t0001.png",
+          "bytes": 98348,
+          "sha256": "e089ffbd3417e41c904ab3747f6b6004f2f2ee8cee1feff934821e19c327033f",
+          "evidence": "Original 80-round/16-bit-word variant; displayed difference 8000 4000 0000 0000. 80 is not the reduced experiment round count."
+        },
+        {
+          "url": "https://library.kaist.ac.kr/etcImg/thesis/2020/2020M020184327_A1/2020M020184327_A1_32_05_Table.jpg",
+          "bytes": 85835,
+          "sha256": "6dd27971db798b471686965e623de27c989e0ad2439f6b0039aa4c0a25f512de",
+          "evidence": "Two-ciphertext cIUF-class endpoint 28 rounds; differential-input game 29 rounds is a different game."
+        },
+        {
+          "url": "https://library.kaist.ac.kr/etcImg/thesis/2020/2020M020184327_A1/2020M020184327_A1_35_01_Picture.jpg",
+          "bytes": 160539,
+          "sha256": "3ece667414a37feadf8a84414116ad996f38db0d8544eb48558e7028e36f1812",
+          "evidence": "Public accuracy-vs-round curves motivate r25 in the declining transition region instead of near-random r28; no exact accuracy inferred."
+        },
+        {
+          "url": "https://library.kaist.ac.kr/etcImg/thesis/2020/2020M020184327_A1/2020M020184327_A1_15_f0001.png",
+          "bytes": 118801,
+          "sha256": "fa8f32c219314f4998b1ce363c2296b8e613c43251d685440b13012ace61d4dd",
+          "evidence": "Z0..Z3 left-to-right, even alpha1/beta8 and odd alpha8/beta1; does not prove experimental starting round."
+        },
+        {
+          "url": "https://library.kaist.ac.kr/etcImg/thesis/2020/2020M020184327_A1/2020M020184327_A1_23_05_Table.jpg",
+          "bytes": 84611,
+          "sha256": "4f2a6a640526f287ba5113a6866b33f12a7126c624076311c0108f464334ce4c",
+          "evidence": "cIUF* positive Enc_k(p)||Enc_k(p xor difference), negative R||R2; not common-mask mIUF*."
+        }
+      ],
+      "adaptation": "Original CHAM64/128-80 reduced r25, i=0..24, local 16-bit state X0..X3 left-to-right, difference (0x8000,0x4000,0,0), canonical big-endian words/MSB0. Existing independent private key per pair and independent-uniform negative plaintext protocol unchanged. Uniform plaintext under the same-key permutation gives distribution-equivalent negative ciphertexts, not evidence of the thesis generator implementation.",
+      "limitations": "Literature-inspired local adaptation, NOT exact thesis replication or matched published accuracy. Full-text word-order/key-sampling/start-round conventions remain incompletely verified. r25 replaced provisional r28 before local formal science, consistent with choosing LEA10 rather than 11 but not equal difficulty/cost or absence of difficulty-selection bias. No real local round/difference scan or weak-result rescue."
+    },
     {
       "source_path": "src/cipher_lab/models/dedicated/speck_resnet.py",
       "source_sha256": "ba24032406da03034ec97d4ce635a95e28beb8d7489710bed94c8ddc7fc1e605",

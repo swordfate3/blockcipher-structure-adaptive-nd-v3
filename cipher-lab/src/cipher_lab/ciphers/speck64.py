@@ -1,6 +1,11 @@
 """SPECK64/128 block arithmetic from Implementation Guide 1.1, §§5 and 15."""
 from __future__ import annotations
 
+from typing import Any
+
+import numpy as np
+from numpy.typing import NDArray
+
 _MASK = (1 << 32) - 1
 
 
@@ -33,3 +38,44 @@ def encrypt_many(points: tuple[int, ...], key_words: tuple[int, ...],
             x, y = _round(x, y, key)
         result.append(x << 32 | y)
     return tuple(result)
+
+
+def _rol(value: NDArray[Any], count: int) -> NDArray[Any]:
+    count %= 32
+    return (value << count) | (value >> ((32 - count) % 32))
+
+
+def _ror(value: NDArray[Any], count: int) -> NDArray[Any]:
+    return _rol(value, -count)
+
+
+def encrypt_word_rows(state: NDArray[Any], keys: NDArray[Any],
+                      rounds: int) -> NDArray[Any]:
+    """Independent uint32 rows (X,Y), each with four low-first key words.
+
+    Implementation Guide 1.1 §§5/15, as for encrypt_many above. Only arithmetic;
+    no packing, sampling, labels, traces or key/schedule output. Fresh output.
+    """
+    if type(rounds) is not int or not 1 <= rounds <= 27:
+        raise ValueError('rounds must be in 1..27')
+    if (not isinstance(state, np.ndarray) or not isinstance(keys, np.ndarray)
+            or state.dtype != np.dtype('uint32') or keys.dtype != np.dtype('uint32')
+            or not state.dtype.isnative or not keys.dtype.isnative
+            or not state.flags.c_contiguous or not keys.flags.c_contiguous
+            or state.ndim != 2 or keys.ndim != 2
+            or not 1 <= state.shape[0] <= 65536
+            or state.shape[1] != 2 or keys.shape != (state.shape[0], 4)):
+        raise ValueError('state and keys must be native unsigned C-contiguous word rows')
+    output = state.copy()
+    key = keys[:, 0].copy()
+    left = keys[:, 1:].copy()
+    for index in range(rounds):
+        x = (_ror(output[:, 0], 8) + output[:, 1]) ^ key
+        y = _rol(output[:, 1], 3) ^ x
+        output[:, 0], output[:, 1] = x, y
+        if index + 1 < rounds:
+            slot = index % 3
+            word = (_ror(left[:, slot], 8) + key) ^ np.uint32(index)
+            key = _rol(key, 3) ^ word
+            left[:, slot] = word
+    return output

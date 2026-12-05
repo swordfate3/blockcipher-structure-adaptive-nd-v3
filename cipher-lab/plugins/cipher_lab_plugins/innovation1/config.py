@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from .arx_config import ArxRecipe
     from .four_single.config import FourSingleRecipe
     from .layout_probe.config import LayoutRecipe
     from .structure_experts.config import ExpertsRecipe
@@ -224,7 +225,10 @@ def require_official(recipe: Recipe) -> None:
         raise ValueError('CONFIG_EXACT')
 
 
-def load_config(path: str | Path) -> Recipe | LayoutRecipe | FourSingleRecipe | ExpertsRecipe:
+def load_config(path: str | Path) -> (
+        Recipe | LayoutRecipe | FourSingleRecipe | ExpertsRecipe | ArxRecipe):
+    from .arx_config import METHOD as ARX_METHOD
+    from .arx_config import parse_config as parse_arx
     from .four_single.config import FOUR_SINGLE, FOUR_SINGLE_50
     from .four_single.interleave_config import (
         BRANCH_MIX_RECIPES,
@@ -277,7 +281,10 @@ def load_config(path: str | Path) -> Recipe | LayoutRecipe | FourSingleRecipe | 
                     return official_interleave(STRUCTURE_INTERLEAVE, STRUCTURE_INTERLEAVE.run_id)
                 return recipe
     except (ValueError, RecursionError):
-        pass
+        raise ValueError('CONFIG_EXACT') from None
+    # Outside the old whitelist's exception boundary: never swallow ARX's public block.
+    if type(raw) is dict and raw.get('method') == ARX_METHOD:
+        return parse_arx(content)
     raise ValueError('CONFIG_EXACT')
 
 
