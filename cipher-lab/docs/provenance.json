@@ -666,6 +666,44 @@
         "Implement a narrow platform-specific current RSS function; no Job object, child process, SSH, scheduler or installation behavior. Missing/unsupported telemetry fails closed."
       ],
       "validation": "Static signature review and injected failure fixtures only; production RSS entry is poisoned in engineering tests. No actual Linux procfs or Windows GetProcessMemoryInfo measurement, peak-memory proof or target-machine acceptance."
+    },
+    {
+      "source_path": "https://eprint.iacr.org/2012/600",
+      "revision": "225ab5ac85d91627f7ebcec426939edbecbc48af",
+      "destination": "src/cipher_lab/ciphers/led.py",
+      "entrypoint": "encrypt_word_rows",
+      "reference_only": true,
+      "license": "Reference header: All rights reserved / AS IS; no license found. Read-only algorithm/vector reference, not copied or vendored source; attribution is not a license grant.",
+      "copyright": "Reference header Copyright 2014, All rights reserved; LastModified 2014-06-27.",
+      "related_read_only_sources": [
+        {
+          "path": "Reference-LED-ePrint/led-bytes.c",
+          "url": "https://raw.githubusercontent.com/inwpu/LED-Block-Cipher/225ab5ac85d91627f7ebcec426939edbecbc48af/Reference-LED-ePrint/led-bytes.c",
+          "use": "Algorithm and key-size/round-constant phase reference only; no source copying, import, translation copy or execution."
+        },
+        {
+          "path": "Reference-LED-ePrint/LED2-byte-TestVectors.txt",
+          "url": "https://raw.githubusercontent.com/inwpu/LED-Block-Cipher/225ab5ac85d91627f7ebcec426939edbecbc48af/Reference-LED-ePrint/LED2-byte-TestVectors.txt",
+          "use": "Three nonzero LED-128 full-48-round expected vectors retained as unexecuted science tests."
+        }
+      ],
+      "algorithms": ["LED-128: 64-bit state, 128-bit key, 48 rounds, four rounds per step"],
+      "changes": [
+        "Independent NumPy implementation from public algorithm equations and controller-reviewed pinned references; no copyrighted C copied/vendored, no backup imports or upstream execution.",
+        "Native uint16[N,4] state / uint16[N,8] independent keys, 1..65536 rows. Word0 MSB16; shifts 12,8,4,0 give row-major nibbles; K1 first16 key nibbles, K2 last16. Fresh output, no input mutation or key broadcasting.",
+        "Initial K1; each round AddConstants, SubCells, left ShiftRows, matrix-times-column GF16 MixColumns using polynomial0x13. RC starts0 and advances before use, first1. AddConstants column0=(8,9,2,3), column1=high3 RC on rows0/2 and low3 on rows1/3. Boundary key at t%4==0 is K2 for odd t//4, K1 for even; no extra partial-step end key.",
+        "Avoid optimized-reference zero-key KAT ambiguity and the 2012 led.c missing key-size constants / invalid 3131c231... vector. Existing ciphers and package exports unchanged."
+      ],
+      "round_definition": "48 is standard LED-128. Index-zero prefixes 1..47 are a local convention: literal prefixes of that 48-round computation, retaining only completed four-round boundary keys; not separately standardized reduced-round variants.",
+      "source_verification": "Read-only research 01a24c62 and controller independently fetched/read the pinned raw reference and vector text without execution, as recorded in T/docs/superpowers/plans/2026-12-06-lea-led-structure-card.md. This implementer used that normative excerpt; no new fetch, raw-byte rehash or external execution is claimed. Reference repository README matches reference algorithms, not optimized-source key bugs.",
+      "known_answer_vectors": [
+        {"key": "1c1784b5484eecdb393f6a0aca11b91d", "plaintext": "8588826a419d5831", "ciphertext": "3e54e8380cf8ba7f", "rounds": 48},
+        {"key": "1fd7eb9bce09a17d74124b4605adfc07", "plaintext": "f0866b500b8dee50", "ciphertext": "c0de2ce83ac94500", "rounds": 48},
+        {"key": "88544a18d8045cb3283b0a752b881b5f", "plaintext": "77bed9816d8d7e84", "ciphertext": "6a1f3d54e4438fe2", "rounds": 48}
+      ],
+      "numeric_validation": "NOT_EXECUTED",
+      "status": "NOT_NUMERICALLY_VERIFIED",
+      "validation": "Only local import/signature/AST/source/provenance contracts and invalid arguments rejected before poisoned cipher helpers. Valid-input cipher/helper calls, KATs, scalar/prefix/batch/ownership checks are retained solely in explicit future science nodes and NOT executed. Requires separately authorized fresh numeric gate and independent parent review; static GREEN does not establish cryptographic correctness."
     }
   ]
 }

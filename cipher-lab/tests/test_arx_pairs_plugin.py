@@ -345,7 +345,10 @@ def test_report_old_fixture_parity_and_new_disclosure() -> None:
 
 
 @pytest.mark.parametrize('config_name', ['configs/arx-pairs.json',
-                                         'configs/arx-pairs-speck-10m.json'])
+                                         'configs/arx-pairs-speck-10m.json',
+                                         'configs/card-m-lea.json',
+                                         'configs/card-m-lea-r10-10m.json',
+                                         'configs/card-m-lea-r11-10m.json'])
 def test_static_check_child_blocks_science_processes_and_writes(
         tmp_path: Path, config_name: str) -> None:
     import os
@@ -356,12 +359,16 @@ def test_static_check_child_blocks_science_processes_and_writes(
 import importlib.abc, os, pathlib, sys
 class Guard(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
-        if (fullname.split('.')[0] in {'torch', 'numpy', 'subprocess', 'multiprocessing'}
+        if (fullname.split('.')[0] in {'torch', 'numpy', 'subprocess', 'multiprocessing', 'secrets'}
             or fullname.startswith(('cipher_lab.ciphers', 'cipher_lab.execution',
+                                    'cipher_lab.models', 'cipher_lab.data', 'cipher_lab.training.',
                                     'cipher_lab_plugins.innovation1'))
-            or fullname == 'cipher_lab_plugins.arx_pairs.training'):
+            or fullname in {'cipher_lab.training', 'cipher_lab_plugins.arx_pairs.training'}):
             raise AssertionError('FORBIDDEN_IMPORT')
 sys.meta_path.insert(0, Guard())
+def no_private(*args, **kwargs):
+    raise AssertionError('FORBIDDEN_PRIVATE_ENTROPY')
+os.urandom = no_private
 def audit(event, args):
     if event == 'open':
         mode, flags = args[1:3]
@@ -528,6 +535,9 @@ def test_selected_config_and_complete_10m_recipe() -> None:
     default = Config()
     old = asdict(default)
     old.pop('ciphers', None)
+    old.pop('led_rounds', None)
+    old.pop('led_difference', None)
+    old.pop('lea_rounds', None)
     old.update(tasks=[asdict(t) for t in TASKS], modes=['generic', 'wired'])
     assert default.to_dict() == old == parse({'ciphers': ['SPECK', 'LEA', 'CHAM']}).to_dict()
     assert default.tasks == TASKS
@@ -758,6 +768,512 @@ def test_src_legacy_report_sha_and_all_three_gate_preserved() -> None:
     md = render_arx(saved)['report.md'].decode()
     assert 'worth independent followup' in md and '三wired ACC≥.55' in md
     assert 'six fits' in md and 'CHAM64/128-80' in md
+
+
+CARD_METHOD = 'card-m-pairs-src-v1'
+
+
+def card_config(**changes: Any) -> Any:
+    return tiny(**dict(dict(method=CARD_METHOD, namespace=CARD_METHOD, ciphers=['LEA']),
+                       **changes))
+
+
+def test_card_config_static_and_old_identity() -> None:
+    from cipher_lab_plugins.arx_pairs.config import CARD_METHOD as method
+    from cipher_lab_plugins.arx_pairs.config import TASKS, Config, parse
+    assert method == CARD_METHOD
+    old = Config().to_dict()
+    assert 'led_rounds' not in old and 'led_difference' not in old
+    assert old['modes'] == ['generic', 'wired']
+    config = card_config()
+    assert config.tasks == (TASKS[1],) and config.modes == ('card',)
+    assert 'led_rounds' not in config.to_dict() and 'led_difference' not in config.to_dict()
+    both = card_config(ciphers=['LEA', 'LED'], led_rounds=4, led_difference=[0, 0, 0, 1])
+    assert both.tasks[1].cipher == 'LED' and both.tasks[1].variant == 'LED64/128'
+    assert (both.tasks[1].rounds, both.tasks[1].difference, both.tasks[1].word_bits) == (
+        4, (0, 0, 0, 1), 16)
+    assert both.led_difference == (0, 0, 0, 1)
+    assert parse({
+        'method': CARD_METHOD, 'namespace': CARD_METHOD, 'ciphers': ['LED'],
+        'led_rounds': 4, 'led_difference': [0, 0, 0, 1]}).tasks[0].rounds == 4
+    future = parse(json.loads(Path('configs/card-m-lea.json').read_text()))
+    assert future.ciphers == ('LEA',) and future.tasks == (TASKS[1],)
+    assert (future.train, future.dev, future.test, future.epochs, future.batch,
+            future.eval_batch) == (1048576, 131072, 262144, 10, 2048, 4096)
+    assert (future.init_seed, future.sample_seed, future.shuffle_seed) == (
+        26120611, 26120621, 26120631)
+    assert (future.device, future.lr, future.wall_seconds, future.cpu_seconds,
+            future.rss_bytes, future.output_bytes, future.cuda_bytes) == (
+        'cuda:0', .001, 28800, 57600, 8*1024**3, 2*1024**3, 20*1024**3)
+
+
+@pytest.mark.parametrize('change', [dict(ciphers=[]), dict(ciphers=['LED', 'LEA']),
+    dict(ciphers=['LEA', 'LEA']), dict(ciphers=['SPECK']), dict(ciphers=None),
+    dict(ciphers=['LED']), dict(ciphers=['LED'], led_rounds=4),
+    dict(ciphers=['LED'], led_difference=[0, 0, 0, 1]), dict(led_rounds=4),
+    dict(led_difference=[0, 0, 0, 1]), dict(unknown=1), dict(namespace='arx-pairs-src-v1')])
+def test_card_config_rejects_implicit_or_wrong_fields(change: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match='INVALID_CONFIG'):
+        card_config(**change)
+
+
+@pytest.mark.parametrize('rounds,difference', [(True, [0, 0, 0, 1]), (0, [0, 0, 0, 1]),
+    (49, [0, 0, 0, 1]), (4., [0, 0, 0, 1]), (4, [0, 0, 0, 0]),
+    (4, [0, 0, 1]), (4, [0, 0, 0, True]), (4, [0, 0, 0, 65536]),
+    (4, [0, 0, 0, -1]), (4, '0001'), (4, None)])
+def test_card_led_native_fields(rounds: Any, difference: Any) -> None:
+    with pytest.raises(ValueError, match='INVALID_CONFIG'):
+        card_config(ciphers=['LED'], led_rounds=rounds, led_difference=difference)
+
+
+def test_card_explicit_selection_and_old_led_rejection() -> None:
+    from cipher_lab_plugins.arx_pairs.config import parse
+    for value in ({'method': CARD_METHOD, 'namespace': CARD_METHOD},
+                  {'led_rounds': 4}, {'led_difference': [0, 0, 0, 1]}):
+        with pytest.raises(ValueError, match='INVALID_CONFIG'):
+            parse(value)
+
+
+@pytest.fixture
+def fake_card(fake_science: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    from cipher_lab_plugins.arx_pairs import training as tr
+
+    from cipher_lab.ciphers import led
+    from cipher_lab.models import SharedM
+    e = fake_science
+    e.update(publics={}, forwards={}, shapes=[], constructors=[])
+
+    def forbidden(*args: Any, **kw: Any) -> Any:
+        raise AssertionError('UNAUTHORIZED_SCIENCE: use RecordingCard only')
+
+    monkeypatch.setattr(SharedM, '__init__', forbidden)
+    monkeypatch.setattr(led, 'encrypt_word_rows', forbidden)
+
+    class RecordingCard(torch.nn.Module):
+        # No fixed_state_names: the real SharedM has no such property either.
+        def __init__(self, spec: Any, **kw: Any) -> None:
+            super().__init__()
+            e['constructors'].append((spec.to_dict(), kw))
+            self.weight = torch.nn.Parameter(torch.tensor([0., 0., 0.]))
+            self.stems = torch.nn.ModuleDict()
+            for name, table in kw['tables']:
+                stem = torch.nn.Module()
+                stem.register_buffer('indices', torch.tensor(table, dtype=torch.int64))
+                self.stems[name] = stem
+            self.width = kw['block_bits']
+            self.index = len(e['models'])
+            e['models'].append(self)
+
+        def forward(self, x: Any, public: Any, *, rounds: int) -> Any:
+            assert x.shape[1:] == (1, 2, self.width) and x.dtype == torch.float32
+            assert public.shape == (13,)
+            assert rounds == (e.get('lea_rounds', 10) if self.width == 128 else 4)
+            e.setdefault('rounds', []).append(rounds)
+            assert bool(((x == 0) | (x == 1)).all())
+            if 'expected_raw' in e:
+                assert all(row.numpy().astype('uint8').tobytes() in e['expected_raw']
+                           for row in x)
+            e['publics'].setdefault(self.index, []).append(public)
+            e['shapes'].append(tuple(x.shape))
+            return torch.zeros((len(x), 1), dtype=torch.float32)
+
+        def load_state_dict(self, state_dict: Any, strict: bool = True,
+                            assign: bool = False) -> Any:
+            assert strict and not assign
+            e['loads'] += 1
+            return super().load_state_dict(state_dict, strict=strict, assign=assign)
+
+    original_step = getattr(tr, 'train_step')
+
+    def step(model: Any, x: Any, *args: Any, **kw: Any) -> float:
+        forward = kw['forward']
+        e['forwards'].setdefault(model.index, []).append(forward)
+        forward(x)  # Explicit fake only, not a real NN forward.
+        return cast(float, original_step(model, x, *args, **kw))
+
+    monkeypatch.setattr(tr, 'SharedM', RecordingCard, raising=False)
+    monkeypatch.setattr(tr, 'train_step', step)
+    e['oracles']['LED'] = lambda state, key, rounds: state.copy()
+    return e
+
+
+@pytest.mark.parametrize('ciphers', [['LEA'], ['LED'], ['LEA', 'LED']])
+def test_card_single_fit_raw_identity_bound_forward_and_late_test(
+        tmp_path: Path, fake_card: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+        ciphers: list[str]) -> None:
+    import numpy as np
+    from cipher_lab_plugins.arx_pairs import training as tr
+    from cipher_lab_plugins.innovation1.checkpoint import canonical
+
+    from cipher_lab.representations.card_m import card_layout
+    e = fake_card
+    fields = dict(led_rounds=4, led_difference=[0, 0, 0, 1]) if 'LED' in ciphers else {}
+    config = card_config(ciphers=ciphers, batch=1, **fields)  # No four-pair divisibility.
+    store = RunStore.claim(tmp_path, 'artificial', output_bytes=10000000, needs_models=True,
+        model_slots=tuple(f'{c}-card-best' for c in ciphers),
+        source_supplier=lambda: {'artificial/fake.py': '0'*64})
+    domains: list[list[int]] = []
+    original_seed, original_encode = np.random.SeedSequence, getattr(tr, 'encode_pairs')
+    e['expected_raw'] = set()
+
+    def seed(entropy: list[int]) -> Any:
+        domains.append(entropy)
+        return original_seed(entropy)
+
+    def encode(*args: Any, **kw: Any) -> Any:
+        bits = original_encode(*args, **kw)
+        # Independent full-width reference from fake public ciphertext, including LEA word4.
+        expected = np.unpackbits(args[0], axis=-1, bitorder='big')
+        e['expected_raw'].update(row.tobytes() for row in expected)
+        assert bits.dtype == np.uint8
+        # Poison padding so a naive flatten cannot accidentally pass.
+        bits[:, :, :, kw['word_bits']:] = 9
+        return bits
+
+    original_sample = getattr(tr, 'sample_pairs')
+
+    def sample(*args: Any, **kw: Any) -> Any:
+        if len(e['samples']) >= 2*len(ciphers):
+            assert e['loads'] == len(e['models']) == len(ciphers)
+            assert all(not m.training and not m.weight.requires_grad for m in e['models'])
+        return original_sample(*args, **kw)
+
+    monkeypatch.setattr(np.random, 'SeedSequence', seed)
+    monkeypatch.setattr(tr, 'encode_pairs', encode)
+    monkeypatch.setattr(tr, 'sample_pairs', sample)
+    result = tr.run(config, store, meter(), device='cpu', oracles=e['oracles'],
+                    private_bytes=e['private'])
+    assert result['status'] == 'SUCCEEDED', result['summary']
+    assert len(e['models']) == len(e['optimizers']) == e['loads'] == len(ciphers)
+    assert len({id(m) for m in e['models']}) == len(ciphers)
+    assert len({id(o) for o in e['optimizers']}) == len(ciphers)
+    assert len(e['samples']) == len(e['encodes']) == 3*len(ciphers)
+    assert result['counts']['completed_real_blocks'] == 16*len(ciphers)
+    assert result['counts']['completed_optimizer_updates'] == 8*len(ciphers)
+    assert result['counts']['completed_forward_rows'] == 14*len(ciphers)
+    assert set(result['summary']['test']) == set(ciphers)
+    from hashlib import sha256
+    for i, cipher in enumerate(ciphers):
+        layout = card_layout(cipher)
+        identity = result['summary']['models'][f'{cipher}-card-best']
+        digest = identity['sha256']
+        assert digest == sha256(canonical({k: v for k, v in identity.items()
+                                          if k != 'sha256'}).encode()).hexdigest()
+        assert identity['architecture'] == 'structure-card-M-v1'
+        assert identity['parameter_count'] == 3 and identity['public13'] == layout.card
+        assert identity['block_bits'] == layout.block_bits and identity['pair_count'] == 1
+        assert identity['input_view'] == 'raw' and identity['tables'] == layout.tables
+        assert identity['index_sha256'] == sha256(canonical(layout.tables).encode()).hexdigest()
+        spec, kw = e['constructors'][i]
+        assert identity['spec'] == spec
+        assert tuple(spec.values()) == (96, 96, 8, [3, 5, 7, 9, 11], 64, 16)
+        assert kw == dict(block_bits=layout.block_bits, pair_count=1, input_view='raw',
+                          tables=layout.tables)
+        assert all(v is e['publics'][i][0] for v in e['publics'][i])
+        assert len(e['publics'][i]) == 11  # Eight TRAIN + two DEV + one late TEST.
+        assert len({id(f) for f in e['forwards'][i]}) == 1
+        assert all(np.max(np.frombuffer(batch, dtype=np.float32)) <= 1
+                   for batch in e['orders'][i])
+        assert 'generic' not in result['summary']['test'][cipher]
+        metadata = e['metadata'][i]
+        assert metadata['model'] == digest and 'wiring' not in metadata
+        stable = ('LEA', 'LED').index(cipher)
+        assert [config.sample_seed, stable, 0] in domains
+        assert [config.shuffle_seed, stable, 1] in domains
+    saved = read_saved(tmp_path, 'artificial')
+    assert cast(dict[str, Any], saved['summary'])['models']
+
+
+@pytest.mark.parametrize('has_scores', [False, True])
+def test_card_saved_report_pure_honest_and_distinct(
+        monkeypatch: pytest.MonkeyPatch, has_scores: bool) -> None:
+    import builtins
+
+    from cipher_lab_plugins.innovation1.report import render_card_m_pairs
+    saved = dict(run_id='artificial', run_ref='data/artificial/run.json', run_sha256='0'*64,
+        status='FAILED', recipe=card_config().to_dict(), counts={}, source={}, artifacts={},
+        summary=dict(test={'LEA': dict(accuracy=.625, bce=.675)} if has_scores else {},
+                     models={'LEA-card-best': dict(parameter_count=3, public13=[1.]*13,
+                         tables=[['local', [[128, 128, 128, 128, 0, 1, 2, 3, 4]]]],
+                         sha256='1'*64)},
+                     fits=[dict(id='LEA-card-best', curves=[dict(epoch=1,
+                         dev=dict(bce=.68), train=dict(completed=2, unknown_losses=0,
+                                                     loss_sum=1.4))])]))
+    before = copy.deepcopy(saved)
+
+    def forbidden(*args: Any, **kw: Any) -> Any:
+        raise AssertionError('saved-only, no science or files')
+
+    monkeypatch.setattr(builtins, 'open', forbidden)
+    monkeypatch.setattr(Path, 'open', forbidden)
+    original_import = builtins.__import__
+
+    def guarded(name: str, *args: Any, **kw: Any) -> Any:
+        if name.split('.')[0] in ('numpy', 'torch') or 'cipher' in name:
+            return forbidden()
+        return original_import(name, *args, **kw)
+
+    monkeypatch.setattr(builtins, '__import__', guarded)
+    files = render_card_m_pairs(saved)
+    assert saved == before and set(files) == {'report.md', 'index.html', 'source.json'}
+    md, page = files['report.md'].decode(), files['index.html'].decode()
+    assert CARD_METHOD in md and 'structure-card-M-v1' in md
+    assert '9-slot' in page and 'illustrative' in page and 'not real state' in page
+    assert 'UNKNOWN' in md and 'FAILED' in md and 'single initialization' in md
+    assert 'key per pair' in md and 'reduced-round' in md and 'local adaptation' in md
+    assert 'DEV BCE' in page and 'TRAIN online BCE' in page
+    assert 'slot8: 4' in page and 'actual parameter count: 3' in page
+    assert ('|LEA|0.625000|0.675000|' in md) == has_scores
+    assert ('aria-label="saved TEST ACC"' in page) == has_scores
+    assert not any(s in md+page for s in ('ArxNet', '7-slot', '306049', 'promoted'))
+    assert json.loads(files['source.json'])['run_sha256'] == '0'*64
+
+
+@pytest.mark.parametrize('ciphers', [['LEA'], ['LEA', 'LED']])
+def test_card_cli_policy_slots_real_store_meter_fake_only(
+        tmp_path: Path, fake_card: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+        ciphers: list[str]) -> None:
+    import secrets
+
+    from cipher_lab_plugins.arx_pairs import application as app
+    from cipher_lab_plugins.innovation1 import resources
+
+    import cipher_lab.execution as execution
+    from cipher_lab.ciphers import lea, led
+    e = fake_card
+    policies: list[Policy] = []
+    slots: list[tuple[str, ...]] = []
+    original_claim = RunStore.claim
+
+    def claim_card(*args: Any, **kw: Any) -> RunStore:
+        slots.append(kw['model_slots'])
+        return original_claim(*args, **kw)
+
+    def make_meter(policy: Policy, clocks: Any, rss: Any) -> Meter:
+        policies.append(policy)
+        return Meter(policy, meter()._clocks, lambda: 1)
+
+    monkeypatch.setattr(RunStore, 'claim', claim_card)
+    monkeypatch.setattr(execution, 'Meter', make_meter)
+    monkeypatch.setattr(resources, 'production_rss_bytes', lambda: 1)
+    monkeypatch.setattr(lea, 'encrypt_word_rows', e['oracles']['LEA'])
+    monkeypatch.setattr(led, 'encrypt_word_rows', e['oracles']['LED'])
+    monkeypatch.setattr(secrets, 'token_bytes', e['private'])
+    # Keep the real source supplier: includes every core module, including card_m/led.
+    source = app._source()
+    assert {'cipher_lab/representations/card_m.py', 'cipher_lab/ciphers/led.py'} <= set(source)
+    value = dict(method=CARD_METHOD, namespace=CARD_METHOD, ciphers=ciphers,
+                 train=4, dev=2, test=2, batch=2, eval_batch=2, epochs=2, device='cpu')
+    if 'LED' in ciphers:
+        value.update(led_rounds=4, led_difference=[0, 0, 0, 1])
+    config = tmp_path / 'config.json'
+    config.write_text(json.dumps(value))
+    root, run_id = tmp_path / 'output', CARD_METHOD+'-artificial'
+    assert app.main(['run', '--config', str(config), '--root', str(root),
+                     '--id', 'arx-pairs-src-v1-wrong']) == 4
+    assert not policies and not root.exists()
+    assert app.main(['run', '--config', str(config), '--root', str(root), '--id', run_id]) == 0
+    assert slots == [tuple(f'{c}-card-best' for c in ciphers)]
+    assert len(policies) == 1
+    assert (policies[0].real_blocks, policies[0].optimizer_updates,
+            policies[0].forward_rows) == tuple(n*len(ciphers) for n in (16, 4, 14))
+    saved = read_saved(root, run_id)
+    assert saved['status'] == 'SUCCEEDED'
+    assert len(e['models']) == len(e['optimizers']) == len(ciphers)
+    assert len(e['samples']) == 3*len(ciphers)
+    assert e['loads'] == len(ciphers)
+    assert set(p.name for p in (root / 'result' / run_id).iterdir()) == {
+        'report.md', 'index.html', 'source.json'}
+
+
+@pytest.mark.parametrize('corruption', ['identity', 'fixed'])
+def test_card_strict_reload_rejects_before_test(
+        tmp_path: Path, fake_card: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+        corruption: str) -> None:
+    from cipher_lab_plugins.arx_pairs import training as tr
+    e = fake_card
+    store = RunStore.claim(tmp_path, 'artificial', output_bytes=10000000, needs_models=True,
+        model_slots=('LEA-card-best',), source_supplier=lambda: {'artificial/fake.py': '0'*64})
+    original = getattr(tr, 'encode')
+
+    def corrupt(metadata: Any, state: Any) -> bytes:
+        changed = dict(state)
+        if corruption == 'identity':
+            metadata = dict(metadata, model='0'*64)
+        else:
+            name = 'stems.word.indices'
+            changed[name] = changed[name].clone()
+            changed[name][0, 0] += 1
+        return cast(bytes, original(metadata, changed))
+
+    monkeypatch.setattr(tr, 'encode', corrupt)
+    result = tr.run(card_config(), store, meter(), device='cpu',
+                    oracles=e['oracles'], private_bytes=e['private'])
+    assert result['status'] == 'FAILED' and not result['summary']['test']
+    assert len(e['samples']) == 2 and e['loads'] == 0
+
+
+@pytest.mark.parametrize('rounds', [10, 11])
+def test_card_lea_explicit_rounds_propagate_fake_only(
+        tmp_path: Path, fake_card: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+        rounds: int) -> None:
+    from cipher_lab_plugins.arx_pairs import training as tr
+    from cipher_lab_plugins.arx_pairs.config import TASKS
+
+    e = fake_card
+    e['lea_rounds'] = rounds
+    oracle_rounds: list[int] = []
+    panel_rounds: list[int] = []
+    import numpy as np
+    original_savez = np.savez
+
+    def oracle(state: Any, key: Any, selected_rounds: int) -> Any:
+        oracle_rounds.append(selected_rounds)
+        return state.copy()  # Public artificial words, never cipher arithmetic.
+
+    def savez(*args: Any, **kw: Any) -> Any:
+        panel_rounds.append(kw['rounds'])
+        return original_savez(*args, **kw)
+
+    monkeypatch.setattr(np, 'savez', savez)
+    config = card_config(lea_rounds=rounds)
+    assert config.tasks[0].rounds == rounds and TASKS[1].rounds == 10
+    store = RunStore.claim(tmp_path, 'artificial', output_bytes=10000000, needs_models=True,
+        model_slots=('LEA-card-best',), source_supplier=lambda: {'artificial/fake.py': '0'*64})
+    result = tr.run(config, store, meter(), device='cpu', oracles={'LEA': oracle},
+                    private_bytes=e['private'])
+    assert result['status'] == 'SUCCEEDED', result['summary']
+    assert oracle_rounds and set(oracle_rounds) == {rounds}
+    assert panel_rounds == [rounds] * 3 and set(e['rounds']) == {rounds}
+    assert len(e['models']) == len(e['optimizers']) == e['loads'] == 1
+    assert all(v['task']['rounds'] == v['config']['lea_rounds'] == rounds for v in e['metadata'])
+    saved = read_saved(tmp_path, 'artificial')
+    assert cast(dict[str, Any], saved['recipe'])['tasks'][0]['rounds'] == rounds
+    assert result['recipe'] == config.to_dict()
+    from cipher_lab_plugins.innovation1.report import render_card_m_pairs
+    report = render_card_m_pairs(saved)['report.md'].decode()
+    assert f'"rounds": {rounds}' in report and f'"lea_rounds": {rounds}' in report
+
+
+@pytest.mark.parametrize('rounds', [None, 10, 11])
+def test_card_lea_optional_rounds_and_legacy_bytes(rounds: int | None) -> None:
+    from cipher_lab_plugins.arx_pairs.config import TASKS, Config
+    config = card_config(lea_rounds=rounds)
+    assert config.lea_rounds == rounds and Config().lea_rounds is None
+    assert config.tasks[0].rounds == (10 if rounds is None else rounds)
+    assert config.tasks[0].difference == TASKS[1].difference
+    assert config.tasks[0].variant == 'LEA128/128' and config.tasks[0].word_bits == 32
+    assert ('lea_rounds' in config.to_dict()) == (rounds is not None)
+    assert 'lea_rounds' not in Config().to_dict() and TASKS[1].rounds == 10
+    # Golden serialization captured before adding the optional field.
+    from hashlib import sha256
+    assert sha256(json.dumps(Config().to_dict(), sort_keys=True).encode()).hexdigest() == (
+        '175917de0d69f26701e37eb0477d4c5cb8c75c2510b0f544cc11dd64f9fec28d')
+
+
+@pytest.mark.parametrize('rounds', [True, False, 10., 11., '11', 0, 9, 12, [], {}])
+def test_card_lea_round_type_and_bounds(rounds: Any) -> None:
+    with pytest.raises(ValueError, match='INVALID_CONFIG'):
+        card_config(lea_rounds=rounds)
+
+
+@pytest.mark.parametrize('value', [dict(lea_rounds=10), dict(lea_rounds=11, ciphers=['LEA']),
+    dict(method=CARD_METHOD, namespace=CARD_METHOD, ciphers=['LED'], lea_rounds=11,
+         led_rounds=4, led_difference=[0, 0, 0, 1])])
+def test_lea_rounds_rejected_outside_selected_card_lea(value: dict[str, Any]) -> None:
+    from cipher_lab_plugins.arx_pairs.config import parse
+    with pytest.raises(ValueError, match='INVALID_CONFIG'):
+        parse(value)
+
+
+@pytest.mark.parametrize('rounds, seeds', [(10, (26120611, 26120621, 26120631)),
+                                         (11, (26120612, 26120622, 26120632))])
+def test_card_lea_full_10m_recipes(rounds: int, seeds: tuple[int, int, int]) -> None:
+    from dataclasses import asdict
+
+    from cipher_lab_plugins.arx_pairs.config import parse
+    value = json.loads(Path(f'configs/card-m-lea-r{rounds}-10m.json').read_text())
+    config = parse(value)
+    assert value == {k: v for k, v in asdict(config).items()
+                     if k not in ('led_rounds', 'led_difference', 'ciphers')} | {'ciphers': ['LEA']}
+    assert (config.method, config.namespace, config.ciphers, config.lea_rounds) == (
+        CARD_METHOD, CARD_METHOD, ('LEA',), rounds)
+    assert (config.train, config.dev, config.test, config.epochs, config.batch,
+            config.eval_batch) == (9000000, 1000000, 262144, 10, 5000, 4096)
+    assert (config.init_seed, config.sample_seed, config.shuffle_seed) == seeds
+    assert (config.lr, config.device, config.wall_seconds, config.cpu_seconds,
+            config.rss_bytes, config.output_bytes, config.cuda_bytes) == (
+        .001, 'cuda:0', 28800, 57600, 8*1024**3, 2*1024**3, 20*1024**3)
+    assert (2 * len(config.tasks) * (config.train + config.dev + config.test),
+            len(config.tasks) * len(config.modes) * config.epochs * (config.train // config.batch),
+            len(config.tasks) * len(config.modes) * (
+                config.epochs * (config.train + config.dev) + config.test)) == (
+                    20524288, 18000, 100262144)
+
+
+def test_card_lea_gate_static_authorization_and_call_graph() -> None:
+    import ast
+    tree = ast.parse(Path('tests/test_card_m_lea_gate.py').read_text())
+    tests = [n for n in tree.body if isinstance(n, ast.FunctionDef)]
+    assert [n.name for n in tests] == ['test_card_m_lea_numeric_gate']
+    gate = tests[0]
+    assert [ast.unparse(n) for n in gate.decorator_list] == ['pytest.mark.science']
+    assert [a.arg for a in gate.args.args] == ['monkeypatch']
+    loops = [n for n in ast.walk(gate) if isinstance(n, ast.For)
+             and ast.unparse(n.target) == '(rounds, seed)']
+    assert len(loops) == 1
+    assert ast.literal_eval(loops[0].iter) == ((10, 26120611), (11, 26120612))
+    calls = [ast.unparse(n.func) for n in ast.walk(gate) if isinstance(n, ast.Call)]
+    for name in ('initialized_network', 'SharedM', 'make_optimizer', 'train_step',
+                 'encode', 'decode_state', 'model.load_state_dict'):
+        assert calls.count(name) == 1
+    assert calls.count('forward') == 2 and calls.count('model') == 1
+    text = ast.unparse(gate)
+    assert 'counts == dict(models=2, calls=6, rows=12, updates=2)' in text
+    assert 'calls < 3' in text and 'strict=True' in text
+    assert 'torch.equal(actual, expected)' in text
+    assert 'type(module) is torch.nn.Sequential' in text
+    assert 'module.parameters(recurse=False)' in text and 'module.buffers(recurse=False)' in text
+    assert 'all((id(m) in allowed for m in list(module.modules())[1:]))' in text
+    assert not any(name in calls for name in ('eval', 'exec', 'compile', 'torch.rand',
+        'torch.randn', 'sample_pairs', 'torch.cuda.is_available', 'production_rss_bytes'))
+
+
+@pytest.mark.parametrize('rounds', [10, 11])
+def test_card_lea_large_cli_policy_without_science(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rounds: int) -> None:
+    from cipher_lab_plugins.arx_pairs import application as app
+    from cipher_lab_plugins.arx_pairs import training as tr
+    from cipher_lab_plugins.innovation1 import resources
+
+    import cipher_lab.execution as execution
+    policies: list[Policy] = []
+
+    def make_meter(policy: Policy, clocks: Any, rss: Any) -> Meter:
+        policies.append(policy)
+        return Meter(policy, meter()._clocks, lambda: 0)
+
+    def stop(config: Any, store: Any, m: Any, **kw: Any) -> dict[str, Any]:
+        assert config.tasks[0].rounds == rounds
+        result = dict(status='STOPPED', recipe=config.to_dict(), summary={}, counts=m.snapshot())
+        store.finalize(result)
+        return result
+
+    monkeypatch.setattr(execution, 'Meter', make_meter)
+    monkeypatch.setattr(resources, 'production_rss_bytes', lambda: 0)
+    monkeypatch.setattr(tr, 'run', stop)
+    root, run_id = tmp_path / 'output', CARD_METHOD+'-artificial'
+    value = json.loads(Path(f'configs/card-m-lea-r{rounds}-10m.json').read_text())
+    value['device'] = 'cpu'  # No GPU probes: only real CLI policy/store assembly.
+    config_path = tmp_path / 'config.json'
+    config_path.write_text(json.dumps(value))
+    assert app.main(['run', '--config', str(config_path),
+                     '--root', str(root), '--id', run_id]) == 3
+    assert len(policies) == 1
+    p = policies[0]
+    assert (p.real_blocks, p.null_words, p.optimizer_updates, p.forward_rows) == (
+        20524288, 0, 18000, 100262144)
+    assert set(p.name for p in (root / 'models' / run_id).iterdir()) == set()
 
 
 OLD_REPORT_SHA = {

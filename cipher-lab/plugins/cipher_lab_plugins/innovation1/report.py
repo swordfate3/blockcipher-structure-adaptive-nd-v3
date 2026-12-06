@@ -153,6 +153,98 @@ def render_arx(saved: dict[str, Any]) -> dict[str, bytes]:
             'source.json': json.dumps(source, sort_keys=True).encode()}
 
 
+def render_card_m_pairs(saved: dict[str, Any]) -> dict[str, bytes]:
+    """Card-M saved JSON only; diagrams describe hints, never scientific completion."""
+    summary = saved.get('summary') or {}
+    summary = summary.get('progress', summary) if 'fits' not in summary else summary
+    recipe = saved.get('recipe') or {}
+    tasks = recipe.get('tasks') or []
+    tests = summary.get('test') or {}
+    rows, bars, points, diagrams = [], [], [], []
+    for i, task in enumerate(tasks):
+        cipher = str(task['cipher'])
+        score = tests.get(cipher)
+        label = html.escape(cipher)
+        if score is None:
+            rows.append(f'|{cipher}|UNKNOWN|UNKNOWN|')
+        else:
+            rows.append(f'|{cipher}|{score["accuracy"]:.6f}|{score["bce"]:.6f}|')
+            bars.append(f'<text x="0" y="{30+i*25}">{label} card</text>'
+                f'<rect x="140" y="{18+i*25}" width="{300*score["accuracy"]:.3f}" '
+                'height="12" fill="#2463eb"/>')
+    for i, fit in enumerate(summary.get('fits') or []):
+        for curve in fit.get('curves') or []:
+            values = []
+            if curve.get('dev') is not None:
+                values.append(('DEV BCE', curve['dev']['bce']))
+            online = curve.get('train') or {}
+            if online.get('completed', 0) and online.get('unknown_losses') == 0:
+                values.append(('TRAIN online BCE', online['loss_sum']/online['completed']))
+            for label, value in values:
+                points.append(f'<circle cx="{30+curve["epoch"]*35}" '
+                    f'cy="{30+i*40+min(value, 2.)*15}" r="3"><title>'
+                    f'{html.escape(str(fit["id"]))} epoch={curve["epoch"]} '
+                    f'{label}={value}</title></circle>')
+    for slot, identity in (summary.get('models') or {}).items():
+        examples, edges = [], []
+        for name, table in identity.get('tables') or []:
+            if table:
+                examples.append(f'{name} target0: {table[0]}')
+                for j, source in enumerate(table[0]):
+                    y = 20+j*18
+                    edges.append(f'<text x="0" y="{y}">{html.escape(str(name))} '
+                        f'slot{j}: {source}</text><line x1="190" y1="{y}" x2="280" '
+                        'y2="85" stroke="gray"/>')
+                break  # One illustrative saved entry; all tables remain in the JSON evidence.
+        diagrams.append('<h3>'+html.escape(str(slot))+'</h3><p>Saved table entry (9-slot): '+
+            html.escape('; '.join(examples) or 'UNKNOWN')+'</p><p>identity SHA256: '+
+            html.escape(str(identity.get('sha256', 'UNKNOWN')))+
+            '; actual parameter count: '+
+            html.escape(str(identity.get('parameter_count', 'UNKNOWN')))+
+            '</p><p>public13: '+html.escape(str(identity.get('public13', 'UNKNOWN')))+
+            '</p><svg viewBox="0 0 450 190" aria-label="saved 9-slot illustrative entry">'+
+            ''.join(edges)+'<text x="285" y="85">target0 input hint</text></svg>')
+    method = ('card-m-pairs-src-v1 / structure-card-M-v1: one independent model per cipher; '
+        'compact single pair [N,1,2,L] + public13 → local/word/nibble 9-slot entries → '
+        'learned stable top2 router → M residual convolutional trunk → '
+        'affine base + nonlinear residual readout → one logit. '
+        'TRAIN/DEV → registered best → original strict reload/freeze for ALL fits → late TEST. '
+        'This method description is NOT completion evidence; missing results are UNKNOWN.')
+    limits = ('single initialization; independent key per pair, same key on both sides; '
+        'no secret key or real intermediate state enters the model. '
+        'reduced-round synthetic classification and local adaptation, not an exact paper '
+        'reproduction, full-round break, cross-key guarantee or stability result. '
+        'No automatic retry or promotion rule. Static future capability is not authorization. '
+        'GPU/RSS/performance and scientific numerics were not verified by fake engineering. '
+        'FAILED/STOPPED/UNKNOWN is not scientific negative evidence; '
+        'hard crash unflushed progress is UNKNOWN, never zero.')
+    evidence = json.dumps(dict(status=saved.get('status'), recipe=recipe, summary=summary,
+        counts=saved.get('counts'), source=saved.get('source'), artifacts=saved.get('artifacts')),
+        ensure_ascii=False, indent=2, allow_nan=False)
+    markdown = ('# Card-M single-pair saved report\n\nRun: '+str(saved.get('run_id'))+
+        '\nStatus: '+str(saved.get('status', 'UNKNOWN'))+'\n\n## Method\n\n'+method+
+        '\n\n|task|card TEST ACC|card TEST BCE|\n|---|---:|---:|\n'+'\n'.join(rows)+
+        '\n\nModel identity / tables / public13: '+
+        ('saved below' if summary.get('models') else 'UNKNOWN')+
+        '\n\n## Limits\n\n'+limits+'\n\n## Saved evidence\n\n```json\n'+evidence+'\n```\n')
+    flow = ('<svg viewBox="0 0 1000 100" role="img" aria-label="illustrative model layer">'
+        '<text x="0" y="25">illustrative layer, not real state: '
+        'C0/C1/XOR → 3 × 9-slot hints + public13 → top2 → M → logit</text>'
+        '<text x="0" y="55">Tables are input hints, not round simulation or complete '
+        'modular-add/MDS dependencies.</text></svg>')
+    charts = ('<svg viewBox="0 0 500 200" aria-label="saved TEST ACC">'+''.join(bars)+
+              '</svg>' if bars else '<p>TEST: UNKNOWN</p>')
+    charts += ('<svg viewBox="0 0 500 320" aria-label="saved DEV and TRAIN online BCE">'+
+               ''.join(points)+'</svg>' if points else '<p>DEV / TRAIN online BCE: UNKNOWN</p>')
+    page = ('<!doctype html><html lang="en"><meta charset="utf-8"><title>Card-M saved report'
+            '</title><h1>Card-M saved report</h1>'+flow+''.join(diagrams)+charts+
+            '<pre>'+html.escape(markdown)+'</pre></html>')
+    source = dict(schema=1, run_id=saved['run_id'], run_ref=saved['run_ref'],
+                  run_sha256=saved['run_sha256'])
+    return {'report.md': markdown.encode(), 'index.html': page.encode(),
+            'source.json': json.dumps(source, sort_keys=True).encode()}
+
+
 def render(saved: dict[str, Any]) -> dict[str, bytes]:
     summary = saved['summary']
     rows = []

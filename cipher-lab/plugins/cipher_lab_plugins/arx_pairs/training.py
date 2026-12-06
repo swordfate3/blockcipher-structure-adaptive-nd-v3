@@ -18,17 +18,22 @@ from cipher_lab_plugins.innovation1.single_train.weights import decode_state
 from cipher_lab.artifacts import ArtifactError, RunStore
 from cipher_lab.data.single_pair import sample_pairs
 from cipher_lab.execution import Meter, Stopped
+from cipher_lab.models import SharedM
 from cipher_lab.models.arx import ArxNet
 from cipher_lab.representations.arx import build_wiring, wiring_identity
 from cipher_lab.representations.arx_input import encode_pairs
+from cipher_lab.representations.card_m import card_layout
 from cipher_lab.training.steps import (
     BestSelection,
     initialized_network,
     make_optimizer,
     train_step,
 )
+from cipher_lab.training_config import SharedMSpec
 
-from .config import METHOD, MODES, TASKS, Config, Task
+from .config import CARD_METHOD, MODES, TASKS, Config, Task
+
+SPEC = SharedMSpec(96, 96, 8, (3, 5, 7, 9, 11), 64, 16)
 
 SLOTS = tuple(f'{task.cipher}-{mode}-best' for task in TASKS for mode in MODES)
 ENCODING = 'uint8-pair-big-endian-MSB0-2x4x32-v1'
@@ -38,11 +43,15 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
         oracles: Mapping[str, Callable[..., Any]], private_bytes: Callable[[int], bytes]
         ) -> dict[str, Any]:
     tasks = config.tasks
+    card = config.method == CARD_METHOD
     recipe, source = config.to_dict(), store.source_snapshot()
     frozen = canonical(recipe)
-    summary: dict[str, Any] = dict(method=METHOD, fits=[], test={}, wiring={}, reason='',
+    summary: dict[str, Any] = dict(method=config.method, fits=[], test={}, wiring={}, reason='',
         crash_progress='Hard crash: unflushed in-memory batch progress is UNKNOWN, never zero.')
+    if card:
+        summary['models'] = {}
     models: list[Any] = []
+    forwards: list[Callable[..., Any]] = []
     optimizers: list[Any] = []  # Retain all selected original objects through TEST.
     fixed_states: list[dict[str, Any]] = []
     updates = config.epochs * (config.train // config.batch)
@@ -69,25 +78,28 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
             rng=np.random.default_rng(np.random.SeedSequence(
                 [config.sample_seed, task_index, split_index])), meter=meter)
         stream = io.BytesIO()
-        np.savez(stream, ciphertext=ciphertext, labels=labels, method=METHOD,
+        np.savez(stream, ciphertext=ciphertext, labels=labels, method=config.method,
                  task=task.cipher, split=split, word_bits=task.word_bits, rounds=task.rounds)
         raw = stream.getvalue()
         digest = sha256(raw).hexdigest()  # Once at saved split boundary, never per batch.
         store.write_dataset(f'{task.cipher}-{split}', raw)
         bits = encode_pairs(ciphertext, words=len(task.difference), word_bits=task.word_bits)
+        if card:
+            bits = np.ascontiguousarray(bits[:, :, :len(task.difference), :task.word_bits]
+                                        ).reshape(len(bits), 1, 2, -1)
         return bits, labels, digest
 
     def tensor(array: Any) -> Any:
         return torch.tensor(array, dtype=torch.float32, device=device)
 
-    def predict(model: Any, bits: Any) -> Any:
+    def predict(model: Any, bits: Any, forward: Callable[..., Any]) -> Any:
         model.eval()
         values = []
         with torch.no_grad():
             for start in range(0, len(bits), config.eval_batch):
                 section = bits[start:start + config.eval_batch]
                 meter.reserve('forward_rows', len(section))
-                logits = model(tensor(section))
+                logits = forward(tensor(section))
                 if logits.shape != (len(section), 1) or not bool(torch.isfinite(logits).all()):
                     raise ValueError('INVALID_LOGITS')
                 if device.startswith('cuda'):
@@ -112,25 +124,55 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
         guard()
         snapshot()
         for task in tasks:
-            task_index = TASKS.index(task)  # Stable public sampling/shuffle seed domain.
+            task_index = (('LEA', 'LED').index(task.cipher) if card else TASKS.index(task))
+            # Stable public sampling/shuffle domains, independent of subset selection.
             train, labels, train_digest = panel(task, task_index, 0)
             dev, dev_labels, dev_digest = panel(task, task_index, 1)
-            for mode in MODES:
+            for mode in config.modes:
                 slot = f'{task.cipher}-{mode}-best'
-                wiring = build_wiring(task.cipher, task.rounds, mode)
-                graph = wiring_identity(wiring)
-                summary['wiring'][slot] = graph
-                with torch.device('cpu'):
-                    model: Any = initialized_network(lambda: ArxNet(wiring), config.init_seed)
+                model: Any
+                if card:
+                    layout = card_layout(task.cipher)
+                    with torch.device('cpu'):
+                        model = initialized_network(lambda: SharedM(SPEC,
+                            block_bits=layout.block_bits, pair_count=1, input_view='raw',
+                            tables=layout.tables), config.init_seed)
+                    graph = dict(architecture='structure-card-M-v1', spec=SPEC.to_dict(),
+                        public13=layout.card, block_bits=layout.block_bits, pair_count=1,
+                        input_view='raw', tables=layout.tables,
+                        index_sha256=sha256(canonical(layout.tables).encode()).hexdigest(),
+                        parameter_count=sum(p.numel() for p in model.parameters()))
+                    graph['sha256'] = sha256(canonical(graph).encode()).hexdigest()
+                    summary['models'][slot] = graph
+                    fixed_names = frozenset(f'stems.{name}.indices' for name, _ in layout.tables)
+                else:
+                    if task.cipher == 'LED' or mode == 'card':
+                        raise ValueError('INVALID_CONFIG')
+                    wiring = build_wiring(task.cipher, task.rounds, mode)
+                    graph = wiring_identity(wiring)
+                    summary['wiring'][slot] = graph
+                    with torch.device('cpu'):
+                        model = initialized_network(lambda: ArxNet(wiring), config.init_seed)
+                    fixed_names = model.fixed_state_names
                 # Learned template carries only shape/dtype; fixed clones are independent trust.
                 trusted = {k: v.detach().cpu().clone() for k, v in model.named_buffers()
-                           if k in model.fixed_state_names}
-                if set(trusted) != set(model.fixed_state_names):
+                           if k in fixed_names}
+                if set(trusted) != set(fixed_names):
                     raise ValueError('FIXED_BUFFER_MISSING')
                 template = {k: torch.empty(v.shape, dtype=v.dtype, device='meta')
                             for k, v in model.state_dict().items() if k not in trusted}
                 template.update(trusted)
                 model.to(device=device, dtype=torch.float32)
+                forward: Callable[..., Any] = model
+                if card:
+                    public = tensor(layout.card)
+
+                    def bound(bits: Any, _model: Any = model, _public: Any = public,
+                              _rounds: int = task.rounds) -> Any:
+                        return _model(bits, _public, rounds=_rounds)
+
+                    forward = bound
+                forwards.append(forward)
                 optimizer = make_optimizer(model, rates[0])
                 models.append(model)
                 optimizers.append(optimizer)
@@ -155,7 +197,8 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                         before = cast(int, meter.snapshot()['completed_optimizer_updates'])
                         try:
                             loss = train_step(model, tensor(train[indices]),
-                                tensor(labels[indices]), task, optimizer, meter, device=device)
+                                tensor(labels[indices]), task, optimizer, meter, device=device,
+                                **({'forward': forward} if card else {}))
                         except BaseException:
                             after = cast(int, meter.snapshot()['completed_optimizer_updates'])
                             delta = after - before
@@ -166,12 +209,14 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                         online['completed'] += 1
                         online['loss_sum'] += loss
                         meter.check()
-                    curve['dev'] = score_logits(predict(model, dev), dev_labels)
+                    curve['dev'] = score_logits(predict(model, dev, forward), dev_labels)
                     guard()  # End of epoch, never inside its batch loop.
                     if best.consider(epoch, curve['dev']['bce']):
                         check_fixed(model, trusted)
-                        metadata = dict(method=METHOD, task=asdict(task), mode=mode,
-                            wiring=graph['sha256'], encoding=ENCODING, config=recipe,
+                        metadata = dict(method=config.method, task=asdict(task), mode=mode,
+                            **({'model': graph['sha256']} if card else {'wiring': graph['sha256']}),
+                            encoding=('uint8-single-pair-raw-MSB0-v1' if card else ENCODING),
+                            config=recipe,
                             panels=dict(train=train_digest, dev=dev_digest), source=source,
                             epoch=epoch, bce=best.dev_bce)
                         content = encode(metadata, model.state_dict())
@@ -199,10 +244,15 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                 raise ValueError('NOT_FROZEN')
         # All selected fits, registered reloads and freeze checks precede TEST generation.
         for selected_index, task in enumerate(tasks):
-            test, test_labels, _ = panel(task, TASKS.index(task), 2)
-            generic = predict(models[2 * selected_index], test)
-            wired = predict(models[2 * selected_index + 1], test)
-            summary['test'][task.cipher] = paired_scores(generic, wired, test_labels)
+            task_index = (('LEA', 'LED').index(task.cipher) if card else TASKS.index(task))
+            test, test_labels, _ = panel(task, task_index, 2)
+            index = len(config.modes) * selected_index
+            logits = predict(models[index], test, forwards[index])
+            if card:
+                summary['test'][task.cipher] = score_logits(logits, test_labels)
+            else:
+                wired = predict(models[index + 1], test, forwards[index + 1])
+                summary['test'][task.cipher] = paired_scores(logits, wired, test_labels)
     except ArtifactError:
         raise  # Storage seals itself: never finalize a failed writer again.
     except (Stopped, KeyboardInterrupt) as error:

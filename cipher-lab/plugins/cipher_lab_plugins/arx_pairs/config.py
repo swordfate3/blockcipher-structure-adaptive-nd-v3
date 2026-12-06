@@ -6,12 +6,13 @@ from dataclasses import asdict, dataclass, fields
 from typing import Any, Literal
 
 METHOD = 'arx-pairs-src-v1'
+CARD_METHOD = 'card-m-pairs-src-v1'
 MODES: tuple[Literal['generic', 'wired'], ...] = ('generic', 'wired')
 
 
 @dataclass(frozen=True)
 class Task:
-    cipher: Literal['SPECK', 'LEA', 'CHAM']
+    cipher: Literal['SPECK', 'LEA', 'CHAM', 'LED']
     variant: str
     rounds: int
     difference: tuple[int, ...]
@@ -46,27 +47,64 @@ class Config:
     rss_bytes: int = 8 * 1024**3
     output_bytes: int = 2 * 1024**3
     cuda_bytes: int = 20 * 1024**3
+    lea_rounds: int | None = None
+    led_rounds: int | None = None
+    led_difference: tuple[int, ...] | None = None
+
+    @property
+    def modes(self) -> tuple[Literal['generic', 'wired', 'card'], ...]:
+        return ('card',) if self.method == CARD_METHOD else MODES
 
     @property
     def tasks(self) -> tuple[Task, ...]:
+        if self.method == CARD_METHOD:
+            lea = TASKS[1]
+            tasks = [Task(lea.cipher, lea.variant,
+                          lea.rounds if self.lea_rounds is None else self.lea_rounds,
+                          lea.difference, lea.word_bits)] if 'LEA' in self.ciphers else []
+            if 'LED' in self.ciphers:
+                if self.led_rounds is None or self.led_difference is None:
+                    raise ValueError('INVALID_CONFIG')
+                tasks.append(Task('LED', 'LED64/128', self.led_rounds, self.led_difference, 16))
+            return tuple(tasks)
         return tuple(task for task in TASKS if task.cipher in self.ciphers)
 
     def to_dict(self) -> dict[str, Any]:
         value = asdict(self)
         if self.ciphers == ('SPECK', 'LEA', 'CHAM'):
             del value['ciphers']  # Preserve the original default saved recipe.
-        return {**value, 'tasks': [asdict(task) for task in self.tasks], 'modes': list(MODES)}
+        for name in ('lea_rounds', 'led_rounds', 'led_difference'):
+            if value[name] is None:
+                del value[name]
+        return {**value, 'tasks': [asdict(task) for task in self.tasks], 'modes': list(self.modes)}
 
 
 def parse(value: object) -> Config:
     if not isinstance(value, dict) or set(value) - {f.name for f in fields(Config)}:
         raise ValueError('INVALID_CONFIG')
-    ciphers = value.get('ciphers', ('SPECK', 'LEA', 'CHAM'))
+    card = value.get('method') == CARD_METHOD
+    names = ('LEA', 'LED') if card else tuple(task.cipher for task in TASKS)
+    ciphers = value.get('ciphers', None if card else names)
     if (not isinstance(ciphers, (list, tuple)) or not ciphers
             or any(not isinstance(name, str) for name in ciphers)
-            or tuple(ciphers) != tuple(task.cipher for task in TASKS if task.cipher in ciphers)):
+            or tuple(ciphers) != tuple(name for name in names if name in ciphers)):
         raise ValueError('INVALID_CONFIG')
-    config = Config(**{**value, 'ciphers': tuple(ciphers)})
+    lea_rounds = value.get('lea_rounds')
+    if lea_rounds is not None and (
+            not card or 'LEA' not in ciphers or type(lea_rounds) is not int
+            or lea_rounds not in (10, 11)):
+        raise ValueError('INVALID_CONFIG')
+    rounds, difference = value.get('led_rounds'), value.get('led_difference')
+    if card and 'LED' in ciphers:
+        if (type(rounds) is not int or not 1 <= rounds <= 48
+                or not isinstance(difference, (list, tuple)) or len(difference) != 4
+                or any(type(word) is not int or not 0 <= word <= 65535 for word in difference)
+                or not any(difference)):
+            raise ValueError('INVALID_CONFIG')
+        difference = tuple(difference)
+    elif rounds is not None or difference is not None:
+        raise ValueError('INVALID_CONFIG')
+    config = Config(**{**value, 'ciphers': tuple(ciphers), 'led_difference': difference})
     for name in ('train', 'dev', 'test', 'batch', 'eval_batch', 'epochs', 'rss_bytes',
                  'output_bytes', 'cuda_bytes', 'init_seed', 'sample_seed', 'shuffle_seed'):
         v = getattr(config, name)
@@ -75,7 +113,7 @@ def parse(value: object) -> Config:
     if (any(getattr(config, s) % 2 for s in ('train', 'dev', 'test'))
             or config.train % config.batch or config.epochs > 100000
             or config.epochs * (config.train // config.batch) < 2
-            or config.method != METHOD or config.namespace != METHOD
+            or config.method not in (METHOD, CARD_METHOD) or config.namespace != config.method
             or config.device not in ('cpu', 'cuda:0')):
         raise ValueError('INVALID_CONFIG')
     for name in ('lr', 'wall_seconds', 'cpu_seconds'):

@@ -1,0 +1,21 @@
+{
+  "method": "card-m-pairs-src-v1",
+  "namespace": "card-m-pairs-src-v1",
+  "ciphers": ["LEA"],
+  "train": 1048576,
+  "dev": 131072,
+  "test": 262144,
+  "epochs": 10,
+  "batch": 2048,
+  "eval_batch": 4096,
+  "init_seed": 26120611,
+  "sample_seed": 26120621,
+  "shuffle_seed": 26120631,
+  "lr": 0.001,
+  "device": "cuda:0",
+  "wall_seconds": 28800,
+  "cpu_seconds": 57600,
+  "rss_bytes": 8589934592,
+  "output_bytes": 2147483648,
+  "cuda_bytes": 21474836480
+}

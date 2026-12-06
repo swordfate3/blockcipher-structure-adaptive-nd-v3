@@ -11,18 +11,19 @@ from torch import nn
 from cipher_lab.representations.tasks import validate_public, validate_rounds
 
 
-def validate_bits(bits: torch.Tensor) -> None:
+def validate_bits(bits: torch.Tensor, *, block_bits: int = 64, pair_count: int = 4) -> None:
     if (not isinstance(bits, torch.Tensor) or bits.layout != torch.strided
             or bits.is_complex()):
         raise ValueError("expected dense real binary bits")
-    if bits.ndim != 4 or bits.shape[1:] != (4, 2, 64) or bits.shape[0] < 1:
-        raise ValueError("expected bits [B,4,2,64], exactly four 64-bit pairs")
+    if bits.ndim != 4 or bits.shape[1:] != (pair_count, 2, block_bits) or bits.shape[0] < 1:
+        raise ValueError(f"expected bits [B,{pair_count},2,{block_bits}]")
     if not bool(torch.isfinite(bits).all() & ((bits == 0) | (bits == 1)).all()):
         raise ValueError("ciphertext bits must be finite and binary")
 
 
-def canonical_input(bits: torch.Tensor) -> torch.Tensor:
-    validate_bits(bits)
+def canonical_input(bits: torch.Tensor, *, block_bits: int = 64,
+                    pair_count: int = 4) -> torch.Tensor:
+    validate_bits(bits, block_bits=block_bits, pair_count=pair_count)
     raw = bits.float()
     return torch.cat((raw, (raw[:, :, :1] != raw[:, :, 1:]).float()), dim=2)
 
@@ -71,7 +72,26 @@ class RepresentedInput:
 class InputRepresentation(nn.Module):
     """One canonical single view plus the public two-word relation channel."""
 
+    def __init__(self, *, block_bits: int = 64, pair_count: int = 4,
+                 input_view: str = 'legacy') -> None:
+        super().__init__()
+        if (type(block_bits) is not int or block_bits not in (64, 128)
+                or type(pair_count) is not int or pair_count < 1
+                or input_view not in ('legacy', 'raw')
+                or (input_view == 'legacy' and (block_bits, pair_count) != (64, 4))):
+            raise ValueError('unsupported input geometry/view')
+        self.block_bits = block_bits
+        self.pair_count = pair_count
+        self.input_view = input_view
+
     def forward(self, bits: torch.Tensor, public: torch.Tensor, *, rounds: int) -> RepresentedInput:
+        if self.input_view == 'raw':
+            validate_rounds(public, rounds)
+            if bits.device != public.device:
+                raise ValueError('bits and public must be on the same device')
+            raw = canonical_input(bits, block_bits=self.block_bits, pair_count=self.pair_count)
+            return RepresentedInput(raw, raw.new_zeros(
+                (raw.shape[0], self.pair_count, 1, self.block_bits)))
         raw = canonical_input(input_view(bits, public, rounds=rounds))
         return RepresentedInput(raw, _input_channel(raw, public))
 

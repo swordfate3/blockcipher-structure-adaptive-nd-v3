@@ -46,6 +46,15 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src:plugins /workspace/.venv/bin/python -m 
 |`cipher_lab_plugins.integral_search.cli`|check / run；无 evaluate 子命令|`configs/integral-search.json` / `integral-search-k18k20.json`；demo/simon|
 |`cipher_lab_plugins.innovation1.cli`|check / run|三份冻结配方，见下文创新1；run 显式 GPU UUID 与新 ID|
 |`cipher_lab_plugins.arx_pairs.application`|check / run|`configs/arx-pairs.json`；新 namespace `arx-pairs-src-v1`，run 必须显式 `--root --id`|
+|`cipher_lab_plugins.arx_pairs.application`|check / run；method=`card-m-pairs-src-v1`|`configs/card-m-lea.json`；仅 LEA 静态未来能力，非运行授权；同名 namespace 新 ID|
+
+Card-M 静态检查：`python -m cipher_lab check --plugin cipher_lab_plugins.arx_pairs.application --config configs/card-m-lea.json`。
+复用原 SharedM 的 public13 / 三入口九槽 / M 主干，单对 raw 全宽输入，每 cipher 独立单模型；不是 ARX 两臂对照。
+配置必须显式选择 LEA/LED 有序非空子集；LEA 默认 r10 与原差分，仅 Card-M 且选中 LEA 时可显式给出整数 `lea_rounds=10/11`（拒绝 bool/float），未指定时旧保存配方不增加字段，旧 ARX TASKS 的 LEA r10 不变。LED 必须显式给出 `led_rounds`（1..48）与非零四 uint16 `led_difference`，没有默认或正式 LED 科学配方。
+旧 `configs/card-m-lea.json` 保持百万 TRAIN 的静态未来能力。新增完整配方 `configs/card-m-lea-r10-10m.json` / `configs/card-m-lea-r11-10m.json`：各 TRAIN9M/DEV1M/TEST262144、10epoch、batch5000、eval4096，单模型18000updates/20524288real blocks/100262144forward rows；init/sample/shuffle seeds 分别为26120611/26120621/26120631及26120612/26120622/26120632。两项独立初始化与面板，无迁移/共享旧权重，差值不是纯同面板轮数消融；LEA128/128 原算术字差分保持 `(0x80000000,0x80000000,0x80000000,0x80000004)`。
+本次 Task1 仅 fake 工程接线和静态验证，未执行数值门禁或训练，科学数值与资源能力仍未验证。两轮正式训练虽已获用户后续执行批准，仍由 parent 独占 review/门禁/启动，不由配置或示例自动执行；不扩大到 LED、旧 ARX gate、额外 fit 或安装。
+独立待审节点 `tests/test_card_m_lea_gate.py::test_card_m_lea_numeric_gate` 显式标记 science，默认排除；仅 parent review 后单次 CPU FP32/1线程/CUDA隐藏调用，不加载 `plugin_isolation`（其全局 poison 不放行此 gate），不使用旧 ARX 授权 fixture。该节点实际原 SharedM/SPEC、raw pair1、LEA128 全宽、public13/三张128×9固定表；r10/r11各batch2人工确定 bit/label、各1更新，每项 step/post-update/post-reload 共3次forward，总2更新/12rows。只做内存codec严格原实例加载/固定表独立clone/逐值及输出exact验证、有限非零梯度与参数变化；技术import bootstrap仅fake字节，CPU accelerator路由不探测CUDA，无密码/私有熵/RSS/科学随机数据。协作wall/CPU各300s，不是OS硬限；失败停，不重跑。准备此节点不等于调用许可已花费。
+报告只读已存单模式 TEST 与 DEV/在线 TRAIN 曲线，缺失 UNKNOWN；缩减轮/local adaptation 与每 pair 独立 key 的限制不省略，无 ARX 晋级门槛。
 
 新 ARX 薄插件静态检查：`python -m cipher_lab check --plugin cipher_lab_plugins.arx_pairs.application --config configs/arx-pairs.json`。
 该配置仅未来能力，不是科学运行授权；本次仅人工依赖工程测试，B gate 仍关闭，无 GPU 实测。
