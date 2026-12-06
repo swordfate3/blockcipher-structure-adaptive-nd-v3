@@ -1,4 +1,4 @@
-"""Thin six-fit assembly. Batch paths touch only compact panels, models and Meter."""
+"""Thin selected-fit assembly. Batch paths touch only compact panels, models and Meter."""
 from __future__ import annotations
 
 import io
@@ -37,12 +37,13 @@ ENCODING = 'uint8-pair-big-endian-MSB0-2x4x32-v1'
 def run(config: Config, store: RunStore, meter: Meter, *, device: str,
         oracles: Mapping[str, Callable[..., Any]], private_bytes: Callable[[int], bytes]
         ) -> dict[str, Any]:
+    tasks = config.tasks
     recipe, source = config.to_dict(), store.source_snapshot()
     frozen = canonical(recipe)
     summary: dict[str, Any] = dict(method=METHOD, fits=[], test={}, wiring={}, reason='',
         crash_progress='Hard crash: unflushed in-memory batch progress is UNKNOWN, never zero.')
     models: list[Any] = []
-    optimizers: list[Any] = []  # Retain all six original objects through TEST.
+    optimizers: list[Any] = []  # Retain all selected original objects through TEST.
     fixed_states: list[dict[str, Any]] = []
     updates = config.epochs * (config.train // config.batch)
     rates = [config.lr * (.1 + .45 * (1 + math.cos(math.pi * u / (updates - 1))))
@@ -110,7 +111,8 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
             raise ValueError('DEVICE_MISMATCH')
         guard()
         snapshot()
-        for task_index, task in enumerate(TASKS):
+        for task in tasks:
+            task_index = TASKS.index(task)  # Stable public sampling/shuffle seed domain.
             train, labels, train_digest = panel(task, task_index, 0)
             dev, dev_labels, dev_digest = panel(task, task_index, 1)
             for mode in MODES:
@@ -195,11 +197,11 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
             check_fixed(model, trusted)
             if model.training or any(p.requires_grad for p in model.parameters()):
                 raise ValueError('NOT_FROZEN')
-        # All six fits, registered reloads and freeze checks precede TEST generation.
-        for task_index, task in enumerate(TASKS):
-            test, test_labels, _ = panel(task, task_index, 2)
-            generic = predict(models[2 * task_index], test)
-            wired = predict(models[2 * task_index + 1], test)
+        # All selected fits, registered reloads and freeze checks precede TEST generation.
+        for selected_index, task in enumerate(tasks):
+            test, test_labels, _ = panel(task, TASKS.index(task), 2)
+            generic = predict(models[2 * selected_index], test)
+            wired = predict(models[2 * selected_index + 1], test)
             summary['test'][task.cipher] = paired_scores(generic, wired, test_labels)
     except ArtifactError:
         raise  # Storage seals itself: never finalize a failed writer again.

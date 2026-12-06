@@ -12,13 +12,20 @@ def render_arx(saved: dict[str, Any]) -> dict[str, bytes]:
     summary = summary.get('progress', summary) if 'fits' not in summary else summary
     tests, fits = summary.get('test') or {}, summary.get('fits') or []
     rows, bars, points, graphs = [], [], [], []
-    complete = saved.get('status') == 'SUCCEEDED' and set(tests) == {'SPECK', 'LEA', 'CHAM'}
+    recipe = saved.get('recipe')
+    src_method = isinstance(recipe, dict) and recipe.get('method') == 'arx-pairs-src-v1'
+    tasks = tuple(task['cipher'] for task in recipe['tasks']) if (
+        src_method and isinstance(recipe, dict) and isinstance(recipe.get('tasks'), list)
+    ) else ('SPECK', 'LEA', 'CHAM')
+    subset = src_method and tasks != ('SPECK', 'LEA', 'CHAM')
+    complete = (not subset and saved.get('status') == 'SUCCEEDED'
+                and set(tests) == {'SPECK', 'LEA', 'CHAM'})
     promote = None
     if complete:
         promote = (all(v['wired']['accuracy'] >= .55 and
                        v['wired']['bce'] < v['generic']['bce'] for v in tests.values())
                    and sum(v['accuracy_gain'] >= .005 for v in tests.values()) >= 2)
-    for i, task in enumerate(('SPECK', 'LEA', 'CHAM')):
+    for i, task in enumerate(tasks):
         pair = tests.get(task)
         if pair is None:
             rows.append(f'|{task}|UNKNOWN|UNKNOWN|UNKNOWN|UNKNOWN|')
@@ -65,7 +72,6 @@ def render_arx(saved: dict[str, Any]) -> dict[str, bytes]:
             '；图示为第0层首有效token，完整图身份见保存JSON。</p>')
     # Disclose the historical adaptation only when this saved record identifies it.
     # Never consult today's FORMAL_RECIPE to infer what an archived run executed.
-    recipe = saved.get('recipe')
     formal_adaptation = (isinstance(recipe, dict)
         and saved.get('run_id') == recipe.get('run_id')
         == 'innovation1-arx-public-adapter-20261204-01'
@@ -93,12 +99,15 @@ def render_arx(saved: dict[str, Any]) -> dict[str, bytes]:
     if formal_adaptation:
         limitations += (' NOT exact thesis reproduction or matching published accuracy; '
             'full-text key sampling/start-round/word-mapping conventions remain unresolved.')
-    src_method = isinstance(recipe, dict) and recipe.get('method') == 'arx-pairs-src-v1'
     if src_method:
+        fit_count = ('two' if len(tasks) == 1 else str(2 * len(tasks))) if subset else 'six'
         adaptation = (' src single-pair sampling / compact uint8 split encoding; independent '
-            'six fits with registered best reload on original instances before late TEST. '
-            'CHAM64/128-80 r25 Delta=(0x8000,0x4000,0,0) is a literature-inspired local '
-            'adaptation, NOT exact thesis reproduction; published conventions remain unresolved.')
+            f'{fit_count} fits with registered best reload on original instances '
+            'before late TEST. ')
+        if 'CHAM' in tasks:
+            adaptation += ('CHAM64/128-80 r25 Delta=(0x8000,0x4000,0,0) is a literature-inspired '
+                'local adaptation, NOT exact thesis reproduction; published conventions remain '
+                'unresolved.')
         limitations = limitations.replace('当前仅native owner支持ARX，generic evaluate不支持。',
             'New src-assembled plugin; generic evaluate is unsupported. '
             'Hard crash: unflushed in-memory progress is UNKNOWN, never zero. '
@@ -121,6 +130,11 @@ def render_arx(saved: dict[str, Any]) -> dict[str, bytes]:
     if src_method:
         markdown = markdown.replace('六项持久RUNNING/source/owner复核',
                                     '六项完成/source/固定buffer边界复核')
+    if subset:
+        markdown = markdown.replace('六项完成', f'{2 * len(tasks)}项完成').replace(
+            '晋级：'+decision+
+            '（三wired ACC≥.55、全部BCE更好、至少两task ACCgain≥.005；不自动确认）。',
+            'task ACC/BCE comparison only; original three-task promotion rule is not applicable.')
     charts = (('<svg viewBox="0 0 500 200" aria-label="保存TEST ACC">'+''.join(bars)+'</svg>')
               if bars else '<p>TEST 未保存：UNKNOWN</p>')
     charts += (('<svg viewBox="0 0 500 320" aria-label="保存TRAIN在线与完整DEV曲线点">'+
@@ -131,6 +145,8 @@ def render_arx(saved: dict[str, Any]) -> dict[str, bytes]:
         '<pre>'+html.escape(markdown)+'</pre></html>')
     if src_method:
         page = page.replace('持久门控 → late TEST', '边界复核 → late TEST')
+    if subset:
+        page = page.replace('6best', f'{2 * len(tasks)}best')
     source = dict(schema=1, run_id=saved['run_id'], run_ref=saved['run_ref'],
                   run_sha256=saved['run_sha256'])
     return {'report.md': markdown.encode(), 'index.html': page.encode(),

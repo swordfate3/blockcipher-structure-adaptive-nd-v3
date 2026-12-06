@@ -29,6 +29,7 @@ TASKS = (
 class Config:
     method: str = METHOD
     namespace: str = METHOD
+    ciphers: tuple[str, ...] = ('SPECK', 'LEA', 'CHAM')
     train: int = 1048576
     dev: int = 131072
     test: int = 262144
@@ -46,14 +47,26 @@ class Config:
     output_bytes: int = 2 * 1024**3
     cuda_bytes: int = 20 * 1024**3
 
+    @property
+    def tasks(self) -> tuple[Task, ...]:
+        return tuple(task for task in TASKS if task.cipher in self.ciphers)
+
     def to_dict(self) -> dict[str, Any]:
-        return {**asdict(self), 'tasks': [asdict(task) for task in TASKS], 'modes': list(MODES)}
+        value = asdict(self)
+        if self.ciphers == ('SPECK', 'LEA', 'CHAM'):
+            del value['ciphers']  # Preserve the original default saved recipe.
+        return {**value, 'tasks': [asdict(task) for task in self.tasks], 'modes': list(MODES)}
 
 
 def parse(value: object) -> Config:
     if not isinstance(value, dict) or set(value) - {f.name for f in fields(Config)}:
         raise ValueError('INVALID_CONFIG')
-    config = Config(**value)
+    ciphers = value.get('ciphers', ('SPECK', 'LEA', 'CHAM'))
+    if (not isinstance(ciphers, (list, tuple)) or not ciphers
+            or any(not isinstance(name, str) for name in ciphers)
+            or tuple(ciphers) != tuple(task.cipher for task in TASKS if task.cipher in ciphers)):
+        raise ValueError('INVALID_CONFIG')
+    config = Config(**{**value, 'ciphers': tuple(ciphers)})
     for name in ('train', 'dev', 'test', 'batch', 'eval_batch', 'epochs', 'rss_bytes',
                  'output_bytes', 'cuda_bytes', 'init_seed', 'sample_seed', 'shuffle_seed'):
         v = getattr(config, name)

@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import NoReturn
 
-from .config import METHOD, Config, parse
+from .config import METHOD, MODES, Config, parse
 
 
 def _source() -> dict[str, str]:
@@ -35,8 +35,11 @@ def _run(config: Config, root: Path, run_id: str) -> int:
     from cipher_lab.config import Policy
     from cipher_lab.execution import Clocks, Meter
 
-    from .training import SLOTS, run
+    from .training import run
 
+    tasks = config.tasks
+    fits = 2 * len(tasks)
+    slots = tuple(f'{task.cipher}-{mode}-best' for task in tasks for mode in MODES)
     torch.set_num_threads(1)
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.backends.cudnn.allow_tf32 = False
@@ -47,13 +50,13 @@ def _run(config: Config, root: Path, run_id: str) -> int:
             min(1., config.cuda_bytes / total), config.device)
     policy = Policy(schema=2, wall_seconds=config.wall_seconds, cpu_seconds=config.cpu_seconds,
         deadline_utc=(datetime.now(UTC) + timedelta(seconds=config.wall_seconds)).isoformat(),
-        real_blocks=6 * (config.train + config.dev + config.test), null_words=0,
+        real_blocks=fits * (config.train + config.dev + config.test), null_words=0,
         rss_stop_bytes=config.rss_bytes, output_bytes=config.output_bytes,
-        optimizer_updates=6 * config.epochs * (config.train // config.batch),
-        forward_rows=6 * (config.epochs * (config.train + config.dev) + config.test))
+        optimizer_updates=fits * config.epochs * (config.train // config.batch),
+        forward_rows=fits * (config.epochs * (config.train + config.dev) + config.test))
     meter = Meter(policy, Clocks(), production_rss_bytes)
     store = RunStore.claim(root, run_id, output_bytes=config.output_bytes, needs_models=True,
-                           model_slots=SLOTS, source_supplier=_source)
+                           model_slots=slots, source_supplier=_source)
     store.write_snapshot({'policy': policy.to_dict()})
     result = run(config, store, meter, device=config.device,
         oracles={'SPECK': speck64.encrypt_word_rows, 'LEA': lea.encrypt_word_rows,

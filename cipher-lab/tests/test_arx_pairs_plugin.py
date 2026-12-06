@@ -344,7 +344,10 @@ def test_report_old_fixture_parity_and_new_disclosure() -> None:
     assert 'unflushed' in new and 'src' in new
 
 
-def test_static_check_child_blocks_science_processes_and_writes(tmp_path: Path) -> None:
+@pytest.mark.parametrize('config_name', ['configs/arx-pairs.json',
+                                         'configs/arx-pairs-speck-10m.json'])
+def test_static_check_child_blocks_science_processes_and_writes(
+        tmp_path: Path, config_name: str) -> None:
     import os
     import subprocess
     import sys
@@ -372,7 +375,7 @@ from cipher_lab.cli import main
 raise SystemExit(main(['check', '--plugin', 'cipher_lab_plugins.arx_pairs.application',
                       '--config', sys.argv[1]]))
 '''
-    config_path = str(Path('configs/arx-pairs.json').absolute())
+    config_path = str(Path(config_name).absolute())
     result = subprocess.run([sys.executable, '-c', child, config_path],
                             env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'),
                             capture_output=True, text=True, check=False)
@@ -466,10 +469,11 @@ def test_stop_and_cancel_block_test(tmp_path: Path, fake_science: dict[str, Any]
     assert len(e['samples']) == 2 and not result['summary']['test']
 
 
+@pytest.mark.parametrize('ciphers', [None, ['SPECK']])
 @pytest.mark.parametrize('corruption', ['identity', 'fixed'])
 def test_assembly_registered_reload_rejects_before_test(
         tmp_path: Path, fake_science: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
-        corruption: str) -> None:
+        corruption: str, ciphers: list[str] | None) -> None:
     from cipher_lab_plugins.arx_pairs import training as tr
     from cipher_lab_plugins.innovation1.checkpoint import encode
 
@@ -483,7 +487,8 @@ def test_assembly_registered_reload_rejects_before_test(
         changed['fixed'] = state['fixed'] + 1
         return encode(metadata, changed)
     monkeypatch.setattr(tr, 'encode', corrupt)
-    result = tr.run(tiny(), claim(tmp_path, e), meter(), device='cpu',
+    config = tiny() if ciphers is None else tiny(ciphers=ciphers)
+    result = tr.run(config, claim(tmp_path, e), meter(), device='cpu',
                     oracles=e['oracles'], private_bytes=e['private'])
     assert result['status'] == 'FAILED'
     assert len(e['samples']) == 2 and e['loads'] == 0 and not result['summary']['test']
@@ -514,6 +519,245 @@ def test_source_closure_adds_only_three_plugin_modules() -> None:
     assert set(extended) - set(original) == {
         f'cipher_lab_plugins/arx_pairs/{name}.py'
         for name in ('config', 'application', 'training')}
+
+
+def test_selected_config_and_complete_10m_recipe() -> None:
+    from dataclasses import asdict
+
+    from cipher_lab_plugins.arx_pairs.config import TASKS, Config, parse
+    default = Config()
+    old = asdict(default)
+    old.pop('ciphers', None)
+    old.update(tasks=[asdict(t) for t in TASKS], modes=['generic', 'wired'])
+    assert default.to_dict() == old == parse({'ciphers': ['SPECK', 'LEA', 'CHAM']}).to_dict()
+    assert default.tasks == TASKS
+    value = json.loads(Path('configs/arx-pairs.json').read_text())
+    value.update(train=9000000, dev=1000000, batch=5000, ciphers=['SPECK'])
+    assert json.loads(Path('configs/arx-pairs-speck-10m.json').read_text()) == value
+    config = parse(value)
+    assert config.ciphers == ('SPECK',) and config.tasks == (TASKS[0],)
+    assert config.to_dict()['tasks'] == [asdict(TASKS[0])]
+    assert config.to_dict()['ciphers'] == ('SPECK',)
+    # Static compact-bit estimate only: never allocate a 9M-row panel here.
+    assert config.train * 2 * 4 * 32 == 2304000000
+
+
+@pytest.mark.parametrize('ciphers', [[], ['SPECK', 'SPECK'], ['UNKNOWN'], ['speck'],
+    'SPECK', None, [1], [['SPECK']], ['CHAM', 'LEA']])
+def test_invalid_cipher_selection(ciphers: Any) -> None:
+    from cipher_lab_plugins.arx_pairs.config import parse
+    with pytest.raises(ValueError, match='INVALID_CONFIG'):
+        parse({'ciphers': ciphers})
+
+
+@pytest.mark.parametrize('cipher, stable_index', [('SPECK', 0), ('LEA', 1), ('CHAM', 2)])
+def test_selected_two_fits_stable_domains_and_late_test(
+        tmp_path: Path, fake_science: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+        cipher: str, stable_index: int) -> None:
+    import numpy as np
+    from cipher_lab_plugins.arx_pairs import training as tr
+    from cipher_lab_plugins.arx_pairs.config import TASKS
+
+    e = fake_science
+    config = tiny(ciphers=[cipher])
+    store = claim(tmp_path, e)
+    domains: list[list[int]] = []
+    original_seed = np.random.SeedSequence
+
+    def seed(entropy: list[int]) -> Any:
+        domains.append(list(entropy))
+        return original_seed(entropy)
+
+    def forbidden(*args: Any, **kw: Any) -> Any:
+        raise AssertionError('unselected oracle')
+
+    oracles = {name: e['oracles'][name] if name == cipher else forbidden
+               for name in ('SPECK', 'LEA', 'CHAM')}
+    for method in ('write_snapshot', 'write_dataset', 'write_model', 'read_model', 'finalize'):
+        original = getattr(store, method)
+
+        def checked(*a: Any, _original: Any = original, **k: Any) -> Any:
+            assert not e['hot'], 'store I/O in hot path'
+            return _original(*a, **k)
+        monkeypatch.setattr(store, method, checked)
+    original_sample = getattr(tr, 'sample_pairs')
+
+    def sample(rows: int, *args: Any, **kw: Any) -> Any:
+        if len(e['samples']) == 2:
+            assert len(e['models']) == e['loads'] == 2
+            assert all(not m.training and not m.weight.requires_grad for m in e['models'])
+        return original_sample(rows, *args, **kw)
+
+    monkeypatch.setattr(np.random, 'SeedSequence', seed)
+    monkeypatch.setattr(tr, 'sample_pairs', sample)
+    result = tr.run(config, store, meter(), device='cpu', oracles=oracles,
+                    private_bytes=e['private'])
+    assert result['status'] == 'SUCCEEDED'
+    assert len(e['models']) == len(e['optimizers']) == e['loads'] == 2
+    assert len({id(m) for m in e['models']}) == len({id(o) for o in e['optimizers']}) == 2
+    assert len(e['samples']) == len(e['encodes']) == 3
+    assert e['orders'][0] == e['orders'][1]
+    assert e['rates'][0] == e['rates'][1] and len(e['rates'][0]) == 4
+    assert set(result['summary']['test']) == {cipher}
+    assert [m['task']['cipher'] for m in e['metadata']] == [cipher, cipher]
+    assert all(m['task']['difference'] == TASKS[stable_index].difference for m in e['metadata'])
+    assert domains == [[26120421, stable_index, 0], [26120421, stable_index, 1],
+                       [26120431, stable_index, 1], [26120431, stable_index, 2],
+                       [26120431, stable_index, 1], [26120431, stable_index, 2],
+                       [26120421, stable_index, 2]]
+    assert result['counts']['completed_optimizer_updates'] == 8
+    saved = read_saved(tmp_path, 'artificial')
+    assert cast(dict[str, Any], saved['recipe'])['tasks'][0]['cipher'] == cipher
+    assert len([k for k in cast(dict[str, Any], saved['artifacts'])
+                if k.startswith('dataset/')]) == 3
+
+
+def test_selected_failed_fit_never_opens_test(
+        tmp_path: Path, fake_science: dict[str, Any]) -> None:
+    from cipher_lab_plugins.arx_pairs import training as tr
+    e = fake_science
+    e['fail'] = 5  # First update of the second fit, after first best reload/freeze.
+    result = tr.run(tiny(ciphers=['SPECK']), claim(tmp_path, e), meter(), device='cpu',
+                    oracles=e['oracles'], private_bytes=e['private'])
+    assert result['status'] == 'FAILED' and not result['summary']['test']
+    assert e['loads'] == 1 and len(e['samples']) == 2
+    assert result['counts']['completed_optimizer_updates'] == 5
+
+
+@pytest.mark.parametrize('large', [False, True])
+def test_cli_selected_policy_slots_and_fake_assembly(
+        tmp_path: Path, fake_science: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+        large: bool) -> None:
+    import secrets
+
+    from cipher_lab_plugins.arx_pairs import application as app
+    from cipher_lab_plugins.arx_pairs import training as tr
+    from cipher_lab_plugins.innovation1 import resources
+
+    import cipher_lab.execution as execution
+    from cipher_lab.ciphers import cham, lea, speck64
+    from cipher_lab.cli import main
+
+    e = fake_science
+    captured: list[Policy] = []
+    slots: list[tuple[str, ...]] = []
+    original_claim = RunStore.claim
+
+    def capture_claim(*args: Any, **kw: Any) -> RunStore:
+        slots.append(kw['model_slots'])
+        return original_claim(*args, **kw)
+
+    monkeypatch.setattr(RunStore, 'claim', capture_claim)
+
+    def fake_meter(policy: Policy, clocks: Any, rss: Any) -> Meter:
+        captured.append(policy)
+        return meter()
+
+    def forbidden(*args: Any, **kw: Any) -> Any:
+        raise AssertionError('unselected oracle')
+
+    monkeypatch.setattr(execution, 'Meter', fake_meter)
+    monkeypatch.setattr(resources, 'production_rss_bytes', lambda: 1)
+    monkeypatch.setattr(speck64, 'encrypt_word_rows', e['oracles']['SPECK'])
+    monkeypatch.setattr(lea, 'encrypt_word_rows', forbidden)
+    monkeypatch.setattr(cham, 'encrypt_word_rows', forbidden)
+    monkeypatch.setattr(secrets, 'token_bytes', e['private'])
+    monkeypatch.setattr(app, '_source', lambda: {'artificial/source.py': '0'*64})
+    if large:
+        # Exercise actual CLI policy/store assembly, but never allocate the full science panels.
+        def stop(config: Any, store: Any, m: Any, **kw: Any) -> dict[str, Any]:
+            result = dict(status='STOPPED', recipe=config.to_dict(), summary={}, counts={})
+            store.finalize(result)
+            return result
+        monkeypatch.setattr(tr, 'run', stop)
+        value = json.loads(Path('configs/arx-pairs-speck-10m.json').read_text())
+        value['device'] = 'cpu'
+    else:
+        value = dict(train=4, dev=2, test=2, batch=2, eval_batch=2, epochs=2,
+                     device='cpu', ciphers=['SPECK'])
+    config_path = tmp_path / 'config.json'
+    config_path.write_text(json.dumps(value))
+    root, run_id = tmp_path / 'output', 'arx-pairs-src-v1-selected-artificial'
+    assert main(['run', '--plugin', 'cipher_lab_plugins.arx_pairs.application',
+                 '--config', str(config_path), '--root', str(root), '--id', run_id]) == (
+                     3 if large else 0)
+    assert len(captured) == 1
+    policy = captured[0]
+    assert (policy.real_blocks, policy.optimizer_updates, policy.forward_rows) == (
+        (20524288, 36000, 200524288) if large else (16, 8, 28))
+    saved = read_saved(root, run_id)
+    assert cast(dict[str, Any], saved['recipe'])['tasks'][0]['cipher'] == 'SPECK'
+    assert slots == [('SPECK-generic-best', 'SPECK-wired-best')]
+    assert len(e['models']) == (0 if large else 2)
+    assert len(e['samples']) == (0 if large else 3)
+
+
+@pytest.mark.parametrize('status, scores', [('SUCCEEDED', True), ('FAILED', False)])
+def test_saved_selected_report_has_only_selected_identity_and_no_three_task_gate(
+        status: str, scores: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    import builtins
+    from dataclasses import asdict
+
+    from cipher_lab_plugins.arx_pairs.config import TASKS
+    from cipher_lab_plugins.innovation1.report import render_arx
+    pair = dict(generic=dict(accuracy=.51, bce=.69), wired=dict(accuracy=.65, bce=.61),
+                accuracy_gain=.14)
+    saved = dict(run_id='artificial', run_ref='data/artificial/run.json', run_sha256='0'*64,
+                 status=status, summary=dict(test={'SPECK': pair} if scores else {}),
+                 recipe=dict(method='arx-pairs-src-v1', tasks=[asdict(TASKS[0])]),
+                 counts={}, source={}, artifacts={})
+    before = copy.deepcopy(saved)
+
+    def forbidden(*args: Any, **kw: Any) -> Any:
+        raise AssertionError('saved report must not read files or recompute science')
+
+    monkeypatch.setattr(builtins, 'open', forbidden)
+    monkeypatch.setattr(Path, 'open', forbidden)
+    original_import = builtins.__import__
+
+    def guarded_import(name: str, *args: Any, **kw: Any) -> Any:
+        if name.split('.')[0] in ('numpy', 'torch') or 'cipher' in name:
+            return forbidden()
+        return original_import(name, *args, **kw)
+
+    monkeypatch.setattr(builtins, '__import__', guarded_import)
+    rendered = render_arx(saved)
+    assert saved == before
+    md, page = rendered['report.md'].decode(), rendered['index.html'].decode()
+    for text in (md, page):
+        assert 'LEA' not in text and 'CHAM' not in text
+        assert 'six fits' not in text and '6best' not in text and '六项' not in text
+        assert '三wired' not in text and 'promoted' not in text
+        assert 'task ACC/BCE comparison' in text
+    assert 'two fits' in md and '2best' in page
+    if scores:
+        assert '|SPECK|0.510000|0.650000|0.690000|0.610000|' in md
+    else:
+        assert '|SPECK|UNKNOWN|UNKNOWN|UNKNOWN|UNKNOWN|' in md
+        assert 'FAILED/STOPPED/UNKNOWN不是科学阴性' in md
+
+
+def test_src_legacy_report_sha_and_all_three_gate_preserved() -> None:
+    from dataclasses import asdict
+    from hashlib import sha256
+
+    from cipher_lab_plugins.arx_pairs.config import TASKS
+    from cipher_lab_plugins.innovation1.report import render_arx
+    saved: dict[str, Any] = dict(
+                 run_id='artificial', run_ref='data/artificial/run.json', run_sha256='0'*64,
+                 status='FAILED', summary={}, recipe=dict(method='arx-pairs-src-v1'),
+                 counts={}, source={}, artifacts={})
+    assert {k: sha256(v).hexdigest() for k, v in render_arx(saved).items()} == {
+        'report.md': 'e383844af93f74b72d57765fec1ad85d6fdc8b229c387a0cdf0fbb8793989387',
+        'index.html': 'c4d8d61bebb85cc683f5ba90ca48dae05bc6ec4e66b575e48fa8aff17102678b',
+        'source.json': OLD_REPORT_SHA['source.json']}
+    saved['recipe']['tasks'] = [asdict(t) for t in TASKS]
+    saved['status'] = 'SUCCEEDED'
+    saved['summary'] = dict(test={t.cipher: dict(generic=dict(accuracy=.5, bce=.7),
+        wired=dict(accuracy=.6, bce=.6), accuracy_gain=.1) for t in TASKS})
+    md = render_arx(saved)['report.md'].decode()
+    assert 'worth independent followup' in md and '三wired ACC≥.55' in md
+    assert 'six fits' in md and 'CHAM64/128-80' in md
 
 
 OLD_REPORT_SHA = {
