@@ -1,8 +1,8 @@
-"""Own the TRAIN, strict CPU reload, and serial TEST barriers for the fixed matrix."""
+"""Own each fixed slot's TRAIN, strict CPU reload, and committed TEST."""
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, cast
 
 import numpy as np
 
@@ -30,6 +30,8 @@ if TYPE_CHECKING:
 
 
 class Panels(Protocol):
+    """Provide panels and public audit fields, including the verified archive SHA-256."""
+
     @property
     def audit(self) -> Mapping[str, object]: ...
 
@@ -56,12 +58,14 @@ def run(meter: Meter, store: RunStore, summary: dict[str, object], *,
         gate: Callable[[Meter], None], make_panels: Callable[[Meter], Panels],
         make: Callable[[str, dict[str, object]], RoutedEngine],
         measure: Callable[[str, Labels, Floats, Labels], dict[str, object]],
-        aggregate: Callable[[Mapping[str, object]], dict[str, object]]) -> None:
+        aggregate: Callable[[Mapping[str, object]], dict[str, object]],
+        test_forwards: dict[str, int]) -> None:
     arms: dict[str, dict[str, object]] = {}
+    checkpoints: dict[str, Best] = {}
     results: dict[str, object] = {}
     activated: dict[str, bool] = {}
     test_summary: dict[str, object] = {'keys': results, 'activated': activated, 'boundary': None}
-    summary.update(arms=arms, test=test_summary, active_slot=None)
+    summary.update(arms=arms, test=test_summary, active_slot=None, test_admitted=False)
     store._failure_evidence_key = 'test'
     settings = FitSettings(config.EPOCHS, config.BATCH_SIZE, config.CHECKPOINT_BYTES,
                            allow_partial_batch=True)
@@ -81,6 +85,21 @@ def run(meter: Meter, store: RunStore, summary: dict[str, object], *,
         assert_source(store)
         meter.check()
 
+    def mark_test(name: str, counts: Mapping[str, object]) -> None:
+        phase(name)
+        if len(_encode({'test': test_summary})) > _MAX_FAILURE_EVIDENCE:
+            raise ValueError('TEST evidence exceeds the RunStore failure record ceiling')
+        meter.check()
+        store.write_snapshot({'summary': summary, 'counts': counts})
+        meter.check()
+
+    def verify_checkpoints() -> None:
+        check()
+        for ref, digest in checkpoints.values():
+            meter.check()
+            store.read_model(ref, digest, settings.checkpoint_bytes)
+        check()
+
     mark('KAT')
     check()
     _checked_counts(meter, config.counts())
@@ -93,7 +112,10 @@ def run(meter: Meter, store: RunStore, summary: dict[str, object], *,
     panels = make_panels(meter)
     check()
     _checked_counts(meter, baseline)
-    summary['panel'] = dict(panels.audit)
+    audit = dict(panels.audit)
+    summary['panel'] = audit
+    # Compact failures keep the committed TEST field and its archive binding.
+    test_summary['key_archive_sha256'] = audit['key_archive_sha256']
     plaintext_ids: dict[str, str] = {}
 
     def load(slot: str, split: str) -> Panel:
@@ -110,11 +132,9 @@ def run(meter: Meter, store: RunStore, summary: dict[str, object], *,
         arms[slot][f'{split}_label_sha256'] = panel.label_sha256
         return panel
 
-    trains: dict[str, Labels] = {}
-    prepared: dict[str, RoutedEngine] = {}
-    checkpoints: dict[str, Best] = {}
-    for finished, slot in enumerate(config.SLOTS):
+    for index, slot in enumerate(config.SLOTS):
         cipher, rounds, key = config.CELLS[slot]
+        fits = index + 1
         arm: dict[str, object] = {
             'slot': slot, 'cipher': cipher, 'rounds': rounds, 'key': key,
             'init_seed': config.INIT_SEED, 'epochs_completed': 0, 'fit_attempted': False,
@@ -122,14 +142,15 @@ def run(meter: Meter, store: RunStore, summary: dict[str, object], *,
         }
         arms[slot] = arm
         summary['active_slot'] = slot
+        # Accounting from the preceding TEST cannot describe work in a new slot.
+        test_summary.pop('work', None)
         mark('TRAIN_LABELS')
         train = load(slot, 'train')
-        _checked_counts(meter, config.counts(finished, kat=True, train_panels=finished + 1))
+        _checked_counts(meter, config.counts(index, kat=True, train_panels=fits,
+                                            test_panels=index, predictions=index))
         mark('MODEL')
         check()
         engine = make(slot, arm)
-        if any(engine is previous for previous in prepared.values()):
-            raise ValueError('Routed64 requires independent engines')
         check()
         arm['fit_attempted'] = True
         mark('FIT')
@@ -137,74 +158,69 @@ def run(meter: Meter, store: RunStore, summary: dict[str, object], *,
                          phase=phase)
         if best[0] != f'model/{slot}.pt' or arm['epochs_completed'] != settings.epochs:
             raise ValueError('incomplete Routed64 fit')
-        _checked_counts(meter, config.counts(finished + 1, kat=True, train_panels=finished + 1))
+        checkpoints[slot] = best
+        _checked_counts(meter, config.counts(fits, kat=True, train_panels=fits,
+                                            test_panels=index, predictions=index))
         arm['fit_completed'] = True
         mark('FIT_COMPLETE')
         # restore() drops accelerator training state and strictly restores on CPU.
         reload_best(engine, best, arm, summary, settings.checkpoint_bytes, meter, store,
                     phase=phase)
-        prepared[slot], checkpoints[slot] = engine, best
-        trains[slot] = train.labels
-        del engine, train
-
-    summary['active_slot'] = None
-    mark('TEST_BARRIER')
-    if tuple(prepared) != config.SLOTS or not all(
-        arms[slot]['fit_completed'] is True and arms[slot]['best_reloaded'] is True
-        for slot in config.SLOTS
-    ):
-        raise ValueError('all final checkpoints must be strictly restored before TEST')
-    # The earliest slot may have been restored hours ago. Recheck persisted bytes
-    # through the live owner once more before opening any TEST panel.
-    for slot, (ref, digest) in checkpoints.items():
-        summary['active_slot'] = slot
-        meter.check()
-        store.read_model(ref, digest, settings.checkpoint_bytes)
-    check()
-    summary['test_admitted'] = True
-
-    fits = len(config.SLOTS)
-    for index, slot in enumerate(config.SLOTS):
-        summary['active_slot'] = slot
+        summary['test_admitted'] = True  # At least one slot has passed strict reload.
         mark('TEST_ACTIVATE')
         check()
-        engine = prepared.pop(slot)
         engine.activate()
         phase('TEST_LABELS')
         test = load(slot, 'test')
         _checked_counts(meter, config.counts(fits, kat=True, train_panels=fits,
-                                            test_panels=index + 1, predictions=index))
+                                            test_panels=fits, predictions=index))
         phase('TEST_FORWARD')
-        logits = _predict(engine, test, meter, settings.batch_size)
+        before = meter.snapshot()
+        try:
+            logits = _predict(engine, test, meter, settings.batch_size)
+        finally:
+            # Attribute only this owner's TEST delta, including a failed batch.
+            after = meter.snapshot()
+            for stage in ('attempted', 'completed'):
+                counter = f'{stage}_forward_rows'
+                delta = cast(int, after[counter]) - cast(int, before[counter])
+                test_forwards[stage] = test_forwards.get(stage, 0) + delta
         del engine
+        expected = config.counts(fits, kat=True, train_panels=fits,
+                                 test_panels=fits, predictions=fits)
+        counts = _checked_counts(meter, expected)
+        test_summary['work'] = config.work_summary(counts, arms, test_forwards=test_forwards)
+        # Keep completed forwards even if measurement or the score commit fails.
+        mark_test('TEST_FORWARDED', counts)
         phase('TEST_SCORE')
         check()
-        result = measure(config.CELLS[slot][0], trains.pop(slot), logits, test.labels)
-        del logits, test
+        result = measure(cipher, train.labels, logits, test.labels)
+        del train, logits, test
         check()
-        counts = _checked_counts(meter, config.counts(fits, kat=True, train_panels=fits,
-                                                      test_panels=index + 1, predictions=index + 1))
-        arms[slot]['test_activated'] = activated[slot] = True
+        counts = _checked_counts(meter, expected)
+        arm['test_activated'] = activated[slot] = True
         results[slot] = result
-        if len(_encode({'test': test_summary})) > _MAX_FAILURE_EVIDENCE:
-            raise ValueError('TEST evidence exceeds the RunStore failure record ceiling')
-        phase('TEST_SCORED')
-        store.write_snapshot({'summary': summary, 'counts': counts})
+        mark_test('TEST_SCORED', counts)
 
     summary['active_slot'] = None
     phase('FINALIZE')
-    check()
+    if tuple(results) != config.SLOTS or tuple(checkpoints) != config.SLOTS:
+        raise ValueError('incomplete Routed64 TEST matrix')
+    verify_checkpoints()
     boundary = aggregate(results)
-    check()
+    fits = len(config.SLOTS)
     expected = config.counts(fits, kat=True, train_panels=fits, test_panels=fits, predictions=fits)
+    # Recheck after aggregation, before publishing any boundary.
+    verify_checkpoints()
     counts = _checked_counts(meter, expected)
     terminal = {**summary, 'phase': 'COMPLETE', 'test': {**test_summary, 'boundary': boundary},
-                'work': config.work_summary(counts, arms)}
+                'work': config.work_summary(counts, arms, test_forwards=test_forwards)}
     store.finalize({'status': 'SUCCEEDED', 'summary': terminal, 'counts': counts})
     summary.update(terminal)
 
 
-def production(meter: Meter, store: RunStore, summary: dict[str, object]) -> None:
+def production(meter: Meter, store: RunStore, summary: dict[str, object], *,
+               test_forwards: dict[str, int]) -> None:
     assert_source(store)
     import torch
 
@@ -218,4 +234,4 @@ def production(meter: Meter, store: RunStore, summary: dict[str, object]) -> Non
     assert_source(store)
     run(meter, store, summary, gate=data.gate, make_panels=data.production,
         make=runtime.engine_factory(device, build=model.build, wiring_sha=geometry.wiring_sha),
-        measure=score.measure, aggregate=score.aggregate)
+        measure=score.measure, aggregate=score.aggregate, test_forwards=test_forwards)

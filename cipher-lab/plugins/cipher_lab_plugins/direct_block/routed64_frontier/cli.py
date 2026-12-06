@@ -1,6 +1,7 @@
 """Stdlib preflight and native owner binding for the fixed Routed64 recipe."""
 from __future__ import annotations
 
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
 
@@ -22,7 +23,7 @@ def _pin_sources(shared: dict[str, str], plugins: Path, core: Path) -> dict[str,
     result = dict(shared)
     inventory = {
         plugins: tuple(f'direct_block/routed64_frontier/{name}.py' for name in
-                       ('__init__', 'cli', 'config', 'data', 'geometry', 'model',
+                       ('__init__', 'cli', 'config', 'data', 'geometry', 'key_archive', 'model',
                         'runtime', 'training', 'score', 'report')),
         core: ('ciphers/simon.py', 'ciphers/skinny.py', 'ciphers/speck64.py'),
     }
@@ -43,12 +44,13 @@ def source_identity() -> dict[str, str]:
                         Path(artifacts.__file__).absolute().parent)
 
 
-def _execute(meter: Meter, store: RunStore, summary: dict[str, object]) -> None:
+def _execute(meter: Meter, store: RunStore, summary: dict[str, object], *,
+             test_forwards: dict[str, int]) -> None:
     if store.current_source_identity() != store.source_snapshot():
         raise ArtifactError('SOURCE_CHANGED')
     from . import training
 
-    training.production(meter, store, summary)
+    training.production(meter, store, summary, test_forwards=test_forwards)
 
 
 def _report(saved: dict[str, object]) -> dict[str, bytes]:
@@ -62,10 +64,12 @@ def _report(saved: dict[str, object]) -> dict[str, bytes]:
 
 
 def _run(root: Path, run_id: str, recipe: dict[str, object], policy: Policy, clocks: Clocks) -> int:
+    test_forwards: dict[str, int] = {}
     return _run_owned(root, run_id, recipe, policy, clocks, expected_run_id=config.RUN_ID,
                       method=config.METHOD, slots=config.SLOTS, source=source_identity,
-                      rss=working_set_bytes, device=_device, execute=_execute, report=_report,
-                      work_summary=config.work_summary)
+                      rss=working_set_bytes, device=_device, report=_report,
+                      execute=partial(_execute, test_forwards=test_forwards),
+                      work_summary=partial(config.work_summary, test_forwards=test_forwards))
 
 
 def main(argv: list[str]) -> int:

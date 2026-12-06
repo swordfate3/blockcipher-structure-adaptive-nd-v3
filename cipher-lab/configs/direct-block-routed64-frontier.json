@@ -1,53 +1,25 @@
 {
-  "method": "direct-block-routed64-frontier-v1",
-  "run_id": "innovation2-routed64-frontier-20261204",
+  "method": "direct-block-routed64-r4-v1",
+  "run_id": "innovation2-routed64-r4-20261206",
   "slots": [
-    "simon-r2-k01",
-    "simon-r2-k02",
     "simon-r4-k01",
     "simon-r4-k02",
-    "simon-r6-k01",
-    "simon-r6-k02",
-    "skinny-r2-k01",
-    "skinny-r2-k02",
     "skinny-r4-k01",
     "skinny-r4-k02",
-    "skinny-r6-k01",
-    "skinny-r6-k02",
-    "speck-r2-k01",
-    "speck-r2-k02",
     "speck-r4-k01",
-    "speck-r4-k02",
-    "speck-r6-k01",
-    "speck-r6-k02"
+    "speck-r4-k02"
   ],
-  "fits": 18,
+  "fits": 6,
   "ciphers": {
     "simon": "SIMON64/128",
     "skinny": "SKINNY-64/64",
     "speck": "SPECK64/128"
   },
   "rounds": [
-    2,
-    4,
-    6
+    4
   ],
   "bits": 64,
   "arms": {
-    "simon-r2-k01": {
-      "cipher": "simon",
-      "rounds": 2,
-      "key": 1,
-      "init_seed": 73,
-      "parameters": 2618914
-    },
-    "simon-r2-k02": {
-      "cipher": "simon",
-      "rounds": 2,
-      "key": 2,
-      "init_seed": 73,
-      "parameters": 2618914
-    },
     "simon-r4-k01": {
       "cipher": "simon",
       "rounds": 4,
@@ -61,34 +33,6 @@
       "key": 2,
       "init_seed": 73,
       "parameters": 5643814
-    },
-    "simon-r6-k01": {
-      "cipher": "simon",
-      "rounds": 6,
-      "key": 1,
-      "init_seed": 73,
-      "parameters": 8668714
-    },
-    "simon-r6-k02": {
-      "cipher": "simon",
-      "rounds": 6,
-      "key": 2,
-      "init_seed": 73,
-      "parameters": 8668714
-    },
-    "skinny-r2-k01": {
-      "cipher": "skinny",
-      "rounds": 2,
-      "key": 1,
-      "init_seed": 73,
-      "parameters": 3184564
-    },
-    "skinny-r2-k02": {
-      "cipher": "skinny",
-      "rounds": 2,
-      "key": 2,
-      "init_seed": 73,
-      "parameters": 3184564
     },
     "skinny-r4-k01": {
       "cipher": "skinny",
@@ -104,34 +48,6 @@
       "init_seed": 73,
       "parameters": 7335964
     },
-    "skinny-r6-k01": {
-      "cipher": "skinny",
-      "rounds": 6,
-      "key": 1,
-      "init_seed": 73,
-      "parameters": 11487364
-    },
-    "skinny-r6-k02": {
-      "cipher": "skinny",
-      "rounds": 6,
-      "key": 2,
-      "init_seed": 73,
-      "parameters": 11487364
-    },
-    "speck-r2-k01": {
-      "cipher": "speck",
-      "rounds": 2,
-      "key": 1,
-      "init_seed": 73,
-      "parameters": 2754364
-    },
-    "speck-r2-k02": {
-      "cipher": "speck",
-      "rounds": 2,
-      "key": 2,
-      "init_seed": 73,
-      "parameters": 2754364
-    },
     "speck-r4-k01": {
       "cipher": "speck",
       "rounds": 4,
@@ -145,23 +61,9 @@
       "key": 2,
       "init_seed": 73,
       "parameters": 6050164
-    },
-    "speck-r6-k01": {
-      "cipher": "speck",
-      "rounds": 6,
-      "key": 1,
-      "init_seed": 73,
-      "parameters": 9345964
-    },
-    "speck-r6-k02": {
-      "cipher": "speck",
-      "rounds": 6,
-      "key": 2,
-      "init_seed": 73,
-      "parameters": 9345964
     }
   },
-  "key_policy": "two distinct OS-entropy synthetic keys per cipher, reused across rounds",
+  "key_policy": "two distinct OS-entropy synthetic keys per cipher at R4, with private archive readback before TRAIN and archive SHA-256 retained with committed TEST evidence",
   "train_rows": 524288,
   "test_rows": 65536,
   "train_rows_shared": true,
@@ -174,7 +76,7 @@
     "disjoint": true
   },
   "model_input": "MSB0 plaintext bits only",
-  "label": "same-key absolute ciphertext, MSB0",
+  "label": "same-key R4 absolute ciphertext, MSB0",
   "architecture": {
     "lstm_layers": 2,
     "lstm_width": 300,
@@ -208,22 +110,22 @@
   "cublas_workspace_config": ":16:8",
   "selection": "final epoch only, no DEV",
   "dev_selections": 0,
-  "test_admission": "all 18 final checkpoints strictly restored on CPU before TEST",
+  "test_admission": "per-slot strict e100 checkpoint readback and CPU restore",
   "prediction": "logits >= 0; ties predict 1",
   "constant": "TRAIN bitwise majority (ties 0); BCE uses TRAIN Jeffreys frequencies",
   "primary_metric": "per-key bit accuracy with per-plaintext Hoeffding intervals",
   "kat_real_blocks": 3,
   "count_caps": {
-    "real_blocks": 10616835,
+    "real_blocks": 3538947,
     "null_words": 0,
-    "optimizer_updates": 3776400,
-    "forward_rows": 944898048
+    "optimizer_updates": 1258800,
+    "forward_rows": 314966016
   },
   "updates_per_fit": 209800,
   "train_presentations_per_fit": 52428800,
-  "train_presentations_cap": 943718400,
-  "test_forward_rows_cap": 1179648,
-  "wall_seconds": 129600,
+  "train_presentations_cap": 314572800,
+  "test_forward_rows_cap": 393216,
+  "wall_seconds": 54000,
   "cpu_seconds": 518400,
   "rss_bytes": 8589934592,
   "output_bytes": 1073741824,

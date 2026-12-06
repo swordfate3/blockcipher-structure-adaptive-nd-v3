@@ -55,7 +55,7 @@ def test_score_preserves_both_denominators_and_train_only_baseline() -> None:
 
 
 @pytest.mark.parametrize('cipher', ['simon', 'speck'])
-def test_word_diagnostics_and_ci_use_plaintexts_and_all_36_intervals(cipher: str) -> None:
+def test_word_diagnostics_and_ci_use_plaintexts_and_all_12_intervals(cipher: str) -> None:
     from cipher_lab_plugins.direct_block.routed64_frontier.score import measure
 
     train = np.ones((3, 64), dtype=np.uint8)
@@ -66,7 +66,7 @@ def test_word_diagnostics_and_ci_use_plaintexts_and_all_36_intervals(cipher: str
     result = measure(cipher, train, logits, test)
     model = cast(dict[str, object], result['model'])
     constant = cast(dict[str, object], result['constant'])
-    radius = sqrt(log(2 * 36 / .05) / (2 * len(test)))
+    radius = sqrt(log(2 * 12 / .05) / (2 * len(test)))
     assert (model['ci_lo'], model['ci_hi']) == pytest.approx((.5 - radius, .5 + radius))
     assert (constant['ci_lo'], constant['ci_hi']) == pytest.approx((.125 - radius, .125 + radius))
     assert model['bce'] == pytest.approx(500.)
@@ -124,7 +124,7 @@ def test_near_full_failure_evidence_fits_runstore_cap() -> None:
         'keys': {slot: scores[config.CELLS[slot][0]] for slot in committed},
         'activated': dict.fromkeys(committed, True), 'boundary': None,
     }}
-    assert len(committed) == 17
+    assert len(committed) == 5
     assert len(_encode(evidence)) <= _MAX_FAILURE_EVIDENCE == 128 * 1024
 
 
@@ -141,34 +141,45 @@ def _gate_score(lo: float, hi: float, gain: float) -> dict[str, object]:
     }
 
 
-def test_aggregate_requires_both_keys_to_pass_each_gate_without_extrapolating() -> None:
+def test_aggregate_records_only_r4_dispositions() -> None:
     from cipher_lab_plugins.direct_block.routed64_frontier.score import aggregate
 
-    predictable = (.510001, .53, .00001)
-    near = (.49, .51, .005)
-    keys: dict[str, object] = {slot: _gate_score(*predictable) for slot in config.SLOTS}
-    for slot in ('simon-r2-k01', 'simon-r2-k02', 'simon-r4-k01',
-                 'skinny-r4-k01', 'skinny-r4-k02', 'skinny-r6-k01'):
-        keys[slot] = _gate_score(*near)
-    keys['skinny-r2-k02'] = _gate_score(.51, .53, .01)  # Lower bound must be strictly above 51%.
-    keys['skinny-r6-k02'] = _gate_score(.49, .51, .005001)
-    keys['speck-r2-k02'] = _gate_score(.52, .54, 0.)  # Equal BCE fails the positive gate.
-    keys['speck-r4-k01'] = _gate_score(*near)
-    keys['speck-r4-k02'] = _gate_score(.489999, .51, 0.)
+    keys: dict[str, object] = {slot: _gate_score(.510001, .53, .00001) for slot in config.SLOTS}
+    for slot in ('simon-r4-k01', 'simon-r4-k02', 'skinny-r4-k01'):
+        keys[slot] = _gate_score(.49, .51, .005)
 
     actual = aggregate(keys)
     assert actual == {
-        'tested_rounds': [2, 4, 6],
+        'tested_rounds': [4],
         'ciphers': {
-            'simon': {'rounds': {'2': 'NEAR_RANDOM', '4': 'INCONCLUSIVE', '6': 'PREDICTABLE'},
-                      'first_near_random_round': 2},
-            'skinny': {'rounds': {'2': 'INCONCLUSIVE', '4': 'NEAR_RANDOM', '6': 'INCONCLUSIVE'},
-                       'first_near_random_round': 4},
-            'speck': {'rounds': {'2': 'INCONCLUSIVE', '4': 'INCONCLUSIVE', '6': 'PREDICTABLE'},
-                      'first_near_random_round': None},
+            'simon': {'rounds': {'4': 'NEAR_RANDOM'}, 'first_near_random_round': 4},
+            'skinny': {'rounds': {'4': 'INCONCLUSIVE'}, 'first_near_random_round': None},
+            'speck': {'rounds': {'4': 'PREDICTABLE'}, 'first_near_random_round': None},
         },
     }
     assert json.loads(json.dumps(actual)) == actual
+
+
+@pytest.mark.parametrize(('passing', 'failing'), [
+    ((.510001, .53, .01), (.51, .53, .01)),  # Strict accuracy threshold.
+    ((.510001, .53, .01), (.52, .54, 0.)),  # Strict BCE improvement.
+    ((.49, .51, .005), (.49, .51, .005001)),  # Inclusive BCE limit.
+    ((.49, .51, .005), (.489999, .51, 0.)),  # Entire interval must fit.
+    ((.49, .51, .005), (.49, .510001, 0.)),
+])
+def test_r4_requires_both_keys_to_pass_the_same_gate(
+    passing: tuple[float, float, float], failing: tuple[float, float, float],
+) -> None:
+    from cipher_lab_plugins.direct_block.routed64_frontier.score import aggregate
+
+    keys = {slot: _gate_score(*passing) for slot in config.SLOTS}
+    for slot in ('simon-r4-k01', 'skinny-r4-k02'):
+        keys[slot] = _gate_score(*failing)
+    decisions = cast(dict[str, object], aggregate(keys)['ciphers'])
+    for cipher in ('simon', 'skinny'):
+        assert decisions[cipher] == {
+            'rounds': {'4': 'INCONCLUSIVE'}, 'first_near_random_round': None,
+        }
 
 
 @pytest.mark.parametrize('bad', ['missing', 'extra', 'missing_ci', 'bool_gain', 'denominator'])
@@ -182,7 +193,7 @@ def test_aggregate_rejects_missing_foreign_and_invalid_scores(bad: str) -> None:
     if bad == 'missing':
         del scores[slot]
     elif bad == 'extra':
-        scores['speck-r8-k01'] = entry
+        scores['speck-r6-k01'] = entry
     elif bad == 'missing_ci':
         del model['ci_hi']
     elif bad == 'bool_gain':

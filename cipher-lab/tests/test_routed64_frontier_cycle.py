@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Iterable, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from typing import cast
@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 from cipher_lab_plugins.direct_block.fit import Floats, Indices, Labels
 from cipher_lab_plugins.direct_block.present_r45_transfer.data import Panel
-from cipher_lab_plugins.direct_block.routed64_frontier import cli, config, training
+from cipher_lab_plugins.direct_block.routed64_frontier import cli, config, score, training
 
 from cipher_lab.artifacts import _MAX_FAILURE_EVIDENCE, ArtifactError, RunStore, _encode, read_saved
 from cipher_lab.config import Policy
@@ -26,24 +26,44 @@ from cipher_lab.execution import Clocks, Meter
 _ROOT = Path(__file__).resolve().parents[1]
 _PACKAGE = 'cipher_lab_plugins.direct_block.routed64_frontier'
 _CONFIG = 'configs/direct-block-routed64-frontier.json'
+_ARCHIVE_SHA = 'd' * 64
 
 
 def test_fixed_recipe() -> None:
-    assert config.SLOTS == tuple(f'{c}-r{r}-k{k:02d}' for c in ('simon', 'skinny', 'speck')
-                                 for r in (2, 4, 6) for k in (1, 2))
     assert divmod(config.TRAIN_ROWS, config.BATCH_SIZE) == (2097, 38)
-    assert config.CAPS == {'real_blocks': 10_616_835, 'null_words': 0,
-                           'optimizer_updates': 3_776_400, 'forward_rows': 944_898_048}
+    assert config.CAPS == {'real_blocks': 3_538_947, 'null_words': 0,
+                           'optimizer_updates': 1_258_800, 'forward_rows': 314_966_016}
     recipe = config.recipe()
-    assert recipe['train_presentations_cap'] == 943_718_400
-    assert recipe['test_forward_rows_cap'] == 1_179_648
+    assert recipe['train_presentations_cap'] == 314_572_800
+    assert recipe['test_forward_rows_cap'] == 393_216
     assert recipe['kat_real_blocks'] == 3
-    assert recipe['wall_seconds'] == 36 * 3600
+    assert recipe['run_id'] == 'innovation2-routed64-r4-20261206'
+    assert recipe['method'] == 'direct-block-routed64-r4-v1'
+    assert recipe['wall_seconds'] == 15 * 3600
+    assert 'per cipher at R4' in str(recipe['key_policy'])
+    assert 'private archive readback' in str(recipe['key_policy'])
+    assert 'archive SHA-256 retained with committed TEST evidence' in str(recipe['key_policy'])
+    assert recipe['test_admission'] == 'per-slot strict e100 checkpoint readback and CPU restore'
+    assert recipe['label'] == 'same-key R4 absolute ciphertext, MSB0'
+    assert recipe['panel'] == {
+        'encoding': 'SHAKE_LE64', 'seed': 20261204, 'disjoint': True,
+        'train_domain': 'cipher-lab/routed64-frontier/train/v1',
+        'test_domain': 'cipher-lab/routed64-frontier/test/v1',
+    }
     assert recipe['cpu_seconds'] == 144 * 3600
     assert recipe['output_bytes'] == 2**30 and recipe['rss_bytes'] == 8 * 2**30
     assert recipe['checkpoint_bytes'] == 64 * 2**20
-    assert recipe['fits'] == 18 and recipe['retry_count'] == recipe['dev_selections'] == 0
+    assert recipe['fits'] == 6 and recipe['retry_count'] == recipe['dev_selections'] == 0
     assert json.loads((_ROOT / _CONFIG).read_bytes()) == recipe
+
+
+def test_recipe_has_only_four_round_slots() -> None:
+    slots = tuple(f'{c}-r4-k{k:02d}' for c in ('simon', 'skinny', 'speck') for k in (1, 2))
+    assert config.SLOTS == slots
+    assert config.ROUNDS == (4,)
+    assert config.recipe()['rounds'] == [4]
+    assert config.PARAMETERS == {('simon', 4): 5_643_814, ('skinny', 4): 7_335_964,
+                                 ('speck', 4): 6_050_164}
 
 
 def test_model_counts_match_recipe() -> None:
@@ -67,7 +87,7 @@ def test_runtime_restores_cpu_weights_and_rejects_other_slots(
     made: list[nn.Linear] = []
 
     def build(cipher: str, rounds: int, seed: int) -> nn.Module:
-        assert (cipher, rounds, seed) == ('simon', 2, config.INIT_SEED)
+        assert (cipher, rounds, seed) == ('simon', 4, config.INIT_SEED)
         model = nn.Linear(2, 1, device='cpu', dtype=torch.float32)
         made.append(model)
         return model
@@ -77,7 +97,7 @@ def test_runtime_restores_cpu_weights_and_rejects_other_slots(
         return tuple(parameters)
 
     monkeypatch.setattr(torch.optim, 'RMSprop', optimizer)
-    monkeypatch.setitem(config.PARAMETERS, ('simon', 2), 3)
+    monkeypatch.setitem(config.PARAMETERS, ('simon', 4), 3)
     make = runtime.engine_factory(torch.device('cpu'), build=build, wiring_sha=lambda _: 'a' * 64)
     arm: dict[str, object] = {}
     engine = make(first, arm)
@@ -120,15 +140,20 @@ def _fixture_score() -> dict[str, object]:
 
 
 def test_full_matrix_fits_compact_test_evidence() -> None:
-    score = pytest.importorskip(f'{_PACKAGE}.score')
     # Use wide numeric values to exercise the real schema at production denominators.
     bits = np.arange(64, dtype=np.intp)
     train = (np.arange(config.TRAIN_ROWS)[:, None] % 5003 < 2711 + bits).astype(np.uint8)
     test = (np.arange(config.TEST_ROWS)[:, None] % 719 < 331 + bits).astype(np.uint8)
     logits = np.broadcast_to(np.linspace(-3., 4., 64, dtype=np.float32), test.shape)
     by_cipher = {cipher: score.measure(cipher, train, logits, test) for cipher in config.CIPHERS}
+    counts = {f'{stage}_{unit}': value for unit, value in config.CAPS.items()
+              for stage in ('attempted', 'completed')}
+    arms = dict.fromkeys(config.SLOTS, {'fit_attempted': True, 'fit_completed': True})
+    test_forwards = dict.fromkeys(('attempted', 'completed'), len(config.SLOTS) * config.TEST_ROWS)
+    work = config.work_summary(counts, arms, test_forwards=test_forwards)
     test_summary = {'keys': {slot: by_cipher[config.CELLS[slot][0]] for slot in config.SLOTS},
-                    'activated': dict.fromkeys(config.SLOTS, True), 'boundary': None}
+                    'activated': dict.fromkeys(config.SLOTS, True), 'boundary': None,
+                    'key_archive_sha256': _ARCHIVE_SHA, 'work': work}
     assert len(_encode({'test': test_summary})) <= _MAX_FAILURE_EVIDENCE
 
 
@@ -175,8 +200,8 @@ raise SystemExit(main())
 def test_source_closure_with_independent_roots(tmp_path: Path) -> None:
     plugin_root = tmp_path / 'standalone/plugins/cipher_lab_plugins'
     core_root = tmp_path / 'elsewhere/src/cipher_lab'
-    plugin_modules = ('__init__', 'cli', 'config', 'data', 'geometry', 'model', 'runtime',
-                      'training', 'score', 'report')
+    plugin_modules = ('__init__', 'cli', 'config', 'data', 'geometry', 'key_archive',
+                      'model', 'runtime', 'training', 'score', 'report')
     expected: dict[str, str] = {}
     plugin_files = tuple(f'direct_block/routed64_frontier/{mod}.py' for mod in plugin_modules)
     cipher_files = ('ciphers/simon.py', 'ciphers/skinny.py', 'ciphers/speck64.py')
@@ -189,13 +214,36 @@ def test_source_closure_with_independent_roots(tmp_path: Path) -> None:
             expected[f'{root.name}/{name}'] = sha256(raw).hexdigest()
     shared = {'cipher_lab_plugins/direct_block/fit.py': '1' * 64}
     assert cli._pin_sources(shared, plugin_root, core_root) == {**shared, **expected}
-    (core_root / 'ciphers/speck64.py').unlink()
+    (plugin_root / 'direct_block/routed64_frontier/key_archive.py').unlink()
     with pytest.raises(ArtifactError, match='SOURCE_UNAVAILABLE'):
         cli._pin_sources(shared, plugin_root, core_root)
 
 
-@pytest.mark.parametrize('fault', [None, 'strict-last', 'corrupt-last', 'corrupt-prior',
-                                   'source-last', 'source-score', 'score-second', 'write-second'])
+def _expected_test(slots: tuple[str, ...], *, complete: bool = False,
+                   forwarded: int | None = None) -> dict[str, object]:
+    test: dict[str, object] = {'keys': {slot: _fixture_score() for slot in slots},
+                              'activated': dict.fromkeys(slots, True), 'boundary': None,
+                              'key_archive_sha256': _ARCHIVE_SHA}
+    if complete:
+        test['boundary'] = {
+            'tested_rounds': [4],
+            'ciphers': {name: {'rounds': {'4': 'INCONCLUSIVE'}, 'first_near_random_round': None}
+                        for name in ('simon', 'skinny', 'speck')},
+        }
+    if forwarded is not None:
+        work = {'dev_selections': 0}
+        for stage in ('attempted', 'completed'):
+            work[f'{stage}_fits'] = forwarded
+            work[f'{stage}_train_presentations'] = 10 * forwarded
+            work[f'{stage}_test_forward_rows'] = 3 * forwarded
+        test['work'] = work
+    return test
+
+
+@pytest.mark.parametrize('fault', [None, 'strict-last', 'corrupt-last', 'source-last',
+                                   'source-score', 'score-second', 'write-second', 'predict-second',
+                                   'train-second', 'deadline-second', 'corrupt-prior',
+                                   'corrupt-aggregate', 'write-finalize'])
 def test_owned_cycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None) -> None:
     monkeypatch.setattr(config, 'TRAIN_ROWS', 5)
     monkeypatch.setattr(config, 'TEST_ROWS', 3)
@@ -212,12 +260,15 @@ def test_owned_cycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
                          predictions=len(slots))
     policy = Policy(2, 30, 30, '2026-12-04T03:45:00+00:00', rss_stop_bytes=1_000_000,
                     output_bytes=2**20, **caps)
-    clocks = Clocks(utc=lambda: datetime(2026, 12, 4, tzinfo=UTC))
+    now = datetime(2026, 12, 4, tzinfo=UTC)
+    clocks = Clocks(utc=lambda: now)
     restored: list[str] = []
-    last_read_phases: list[object] = []
+    reads: list[str] = []
+    final_reads: list[tuple[str, str]] = []
+    forwarded_snapshots: list[dict[str, object]] = []
     activated: list[str] = []
     requested: list[tuple[str, str]] = []
-    fake_rendered: list[dict[str, object]] = []
+    rendered: list[dict[str, object]] = []
     updates: list[tuple[str, int]] = []
     train_batches: list[tuple[str, int]] = []
     test_batches: list[tuple[str, int]] = []
@@ -226,9 +277,23 @@ def test_owned_cycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
     digest = 'a' * 64
     gate_calls = 0
     model_dir = tmp_path / 'models' / config.RUN_ID
+    report_path = tmp_path / 'result' / config.RUN_ID / 'report.md'
+
+    raw_path = tmp_path / 'data' / config.RUN_ID / 'run.json'
 
     def saved() -> dict[str, object]:
         return read_saved(tmp_path, config.RUN_ID)
+
+    def raw_record() -> dict[str, object]:
+        return cast(dict[str, object], json.loads(raw_path.read_bytes()))
+
+    def raw_summary() -> dict[str, object]:
+        return cast(dict[str, object], raw_record()['summary'])
+
+    def corrupt(slot: str) -> None:
+        path = model_dir / f'{slot}.pt'
+        raw = path.read_bytes()
+        path.write_bytes(b'!' + raw[1:])  # Keep the size, require a digest mismatch.
 
     def source() -> dict[str, str]:
         return {'cipher_lab_plugins/fake.py': digest}
@@ -241,23 +306,21 @@ def test_owned_cycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
             meter.complete('real_blocks', 1)
 
     class Panels:
-        audit = {'shared_splits': True}
+        audit = {'shared_splits': True, 'key_archive_sha256': _ARCHIVE_SHA}
 
         def __init__(self, meter: Meter) -> None:
             self.meter = meter
 
         def panel(self, slot: str, split: str) -> Panel:
+            index = slots.index(slot)
+            committed = raw_summary()
             if split == 'test':
-                assert restored == list(slots) and activated[-1] == slot
-                assert all(item.state == ('active' if key == slot else 'cpu')
-                           for key, item in alive.items())
-                previous = slots[:slots.index(slot)]
-                if previous:
-                    committed = cast(dict[str, object], saved()['summary'])
-                    test = cast(dict[str, dict[str, object]], committed['test'])
-                    assert set(test['keys']) == set(test['activated']) == set(previous)
+                assert restored == list(slots[:index + 1]) and activated[-1] == slot
+                assert len(alive) == 1 and alive[slot].state == 'active'
+                assert committed['phase'] == 'TEST_ACTIVATE'
             else:
-                assert not any(item.state != 'cpu' for item in alive.values())
+                assert not alive and committed['phase'] == 'TRAIN_LABELS'
+            assert committed['test'] == _expected_test(slots[:index])
             request = slot, split
             assert request not in requested
             requested.append(request)
@@ -277,6 +340,8 @@ def test_owned_cycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
         def train_forward(self, x: Floats) -> Callable[[Labels], float]:
             assert self.state == 'fit'
             train_batches.append((self.slot, len(x)))
+            if fault == 'train-second' and self.slot == slots[1] and self.steps == 2:
+                raise ValueError('fixture TRAIN tail failure')
             return lambda y: float(len(y))
 
         def update(self) -> None:
@@ -296,25 +361,28 @@ def test_owned_cycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
                     raise ValueError('strict fixture mismatch')
                 if fault == 'source-last':
                     digest = 'b' * 64
-                if fault == 'corrupt-prior':
-                    (model_dir / f'{slots[0]}.pt').write_bytes(b'tampered')
             self.state = 'cpu'
             restored.append(self.slot)
 
         def activate(self) -> None:
-            assert self.state == 'cpu' and restored == list(slots)
-            assert all(item.state == 'cpu' for item in alive.values())
+            assert self.state == 'cpu' and restored[-1] == self.slot
+            assert len(alive) == 1
             self.state = 'active'
             activated.append(self.slot)
 
         def predict(self, x: Floats) -> Floats:
+            nonlocal now
             assert self.state == 'active'
             test_batches.append((self.slot, len(x)))
+            if self.slot == slots[1]:
+                if fault == 'predict-second' and len(x) == 1:
+                    raise ValueError('fixture TEST tail failure')
+                if fault == 'deadline-second' and len(x) == 2:
+                    now += timedelta(days=1)
             return np.zeros_like(x)
 
     def make(slot: str, arm: dict[str, object]) -> Fake:
-        assert all(item.state == 'cpu' for item in alive.values())
-        assert slot not in alive
+        assert not alive
         engine = Fake(slot)
         alive[slot] = engine
         arm.update(parameters=17, wiring_sha='f' * 64,
@@ -328,7 +396,10 @@ def test_owned_cycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
         assert config.CELLS[slot][0] == cipher
         assert len(train) == 5 and len(logits) == len(test) == 3
         assert not logits.flags.writeable and np.array_equal(train[0], test[0])
+        forwarded_snapshots.append(raw_summary())
         if slot == slots[1]:
+            if fault == 'corrupt-prior':
+                corrupt(slots[0])
             if fault == 'score-second':
                 raise ValueError('synthetic scoring failure')
             if fault == 'source-score':
@@ -336,102 +407,192 @@ def test_owned_cycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
         scored.append(slot)
         return _fixture_score()
 
+    aggregations: list[tuple[str, ...]] = []
+
     def aggregate(keys: Mapping[str, object]) -> dict[str, object]:
         assert tuple(keys) == slots
-        return {'fixture_complete': True}
+        committed = raw_summary()
+        assert committed['phase'] == 'TEST_SCORED'
+        aggregations.append(tuple(keys))
+        if fault == 'corrupt-aggregate':
+            corrupt(slots[0])
+        return score.aggregate(keys)
 
-    def execute(meter: Meter, store: RunStore, summary: dict[str, object]) -> None:
+    def execute(meter: Meter, store: RunStore, summary: dict[str, object], *,
+                test_forwards: dict[str, int]) -> None:
         training.run(meter, store, summary, gate=gate, make_panels=Panels, make=make,
-                     measure=measure, aggregate=aggregate)
+                     measure=measure, aggregate=aggregate, test_forwards=test_forwards)
 
-    def fake_report(record: dict[str, object]) -> dict[str, bytes]:
+    report = cli._report
+
+    def capture_report(record: dict[str, object]) -> dict[str, bytes]:
         assert record == saved()
-        fake_rendered.append(record)
-        source_file = {key: record[key] for key in ('run_id', 'run_ref', 'run_sha256')}
-        return {'report.md': b'# Fixture\n', 'index.html': b'<p>Fixture</p>',
-                'source.json': json.dumps({'schema': 1, **source_file}).encode()}
+        files = report(record)
+        rendered.append(record)
+        return files
 
-    if fault in ('strict-last', 'corrupt-last'):
-        original_reload = RunStore.read_model
+    original_reload = RunStore.read_model
 
-        def read_last(store: RunStore, ref: str, expected: str, limit: int) -> bytes:
-            if ref == f'model/{slots[-1]}.pt':
-                committed = cast(dict[str, object], saved()['summary'])
-                last_read_phases.append(committed['phase'])
-                if fault == 'corrupt-last':
-                    (model_dir / f'{slots[-1]}.pt').write_bytes(b'tampered')
-            return original_reload(store, ref, expected, limit)
+    def read_final(store: RunStore, ref: str, expected: str, limit: int) -> bytes:
+        committed = raw_summary()
+        if committed['phase'] == 'TEST_SCORED':
+            slot = slots[len(final_reads) % len(slots)]
+            assert committed['active_slot'] == slots[-1]
+            final_reads.append(('finalize' if aggregations else 'aggregate', slot))
+        else:
+            slot = slots[len(reads)]
+            assert (committed['phase'], committed['active_slot']) == ('FIT_COMPLETE', slot)
+            reads.append(slot)
+        assert ref == f'model/{slot}.pt'
+        arms = cast(dict[str, dict[str, object]], committed['arms'])
+        arm = arms[slot]
+        assert arm['fit_completed'] is True
+        assert arm['best_reloaded'] is (committed['phase'] == 'TEST_SCORED')
+        assert arm['selected'] == {'epoch': 2, 'step': 6, 'train_bce': 1.8,
+                                   'ref': ref, 'sha256': expected}
+        if fault == 'corrupt-last' and slot == slots[-1]:
+            corrupt(slot)
+        return original_reload(store, ref, expected, limit)
 
-        monkeypatch.setattr(RunStore, 'read_model', read_last)
+    monkeypatch.setattr(RunStore, 'read_model', read_final)
 
-    if fault == 'write-second':
-        original_atomic = RunStore._atomic
+    original_atomic = RunStore._atomic
 
-        def fail_commit(store: RunStore, target: Path, data: bytes) -> None:
-            if target.name == 'run.json' and len(scored) == 2 and b'"phase":"TEST_SCORED"' in data:
-                raise OSError('fixture commit failure')
-            original_atomic(store, target, data)
+    last_scored_test: object = None
 
-        monkeypatch.setattr(RunStore, '_atomic', fail_commit)
+    def check_commit_order(store: RunStore, target: Path, data: bytes) -> None:
+        nonlocal last_scored_test
+        if target.name == 'run.json':
+            if requested and b'"phase":"TRAIN_LABELS"' in data:
+                assert raw_summary()['phase'] == 'TEST_SCORED'
+            if fault == 'write-second' and len(scored) == 2 and b'"phase":"TEST_SCORED"' in data:
+                raise OSError('fixture score commit failure')
+            if fault == 'write-finalize' and b'"status":"SUCCEEDED"' in data:
+                raise OSError('fixture terminal commit failure')
+        original_atomic(store, target, data)
+        if target.name == 'run.json' and b'"phase":"TEST_SCORED"' in data:
+            last_scored_test = raw_summary()['test']
 
-    code = cli._run_owned(tmp_path, config.RUN_ID, config.recipe(), policy, clocks,
-                          expected_run_id=config.RUN_ID, method=config.METHOD, slots=slots,
-                          source=source, rss=lambda: 10, device=lambda: {'fixture': True},
-                          execute=execute, report=fake_report, work_summary=config.work_summary)
-    assert code == (0 if fault is None else 4)
+    monkeypatch.setattr(RunStore, '_atomic', check_commit_order)
+
+    monkeypatch.setattr(cli, 'source_identity', source)
+    monkeypatch.setattr(cli, 'working_set_bytes', lambda: 10)
+    monkeypatch.setattr(cli, '_device', lambda: {'fixture': True})
+    monkeypatch.setattr(cli, '_execute', execute)
+    monkeypatch.setattr(cli, '_report', capture_report)
+    code = cli._run(tmp_path, config.RUN_ID, config.recipe(), policy, clocks)
+    assert code == (0 if fault is None else 3 if fault == 'deadline-second' else 4)
     assert gate_calls == 1
-    assert [s for s, split in requested if split == 'train'] == list(slots)
-    assert train_batches == [(s, n) for s in slots for n in (2, 2, 1, 2, 2, 1)]
-    assert len(updates) == 18 * 6
-    assert len(list(model_dir.glob('*.pt'))) == 18
-    if fault in ('corrupt-last', 'corrupt-prior'):
-        with pytest.raises(ArtifactError, match='(HASH_MISMATCH|SIZE_MISMATCH)'):
+    late_reload = fault in ('strict-last', 'corrupt-last', 'source-last')
+    full_matrix = fault in (None, 'corrupt-prior', 'corrupt-aggregate', 'write-finalize')
+    compact = fault in ('write-second', 'corrupt-last', 'corrupt-prior', 'corrupt-aggregate',
+                        'write-finalize')
+    corrupt_model = fault in ('corrupt-last', 'corrupt-prior', 'corrupt-aggregate')
+    if corrupt_model:
+        with pytest.raises(ArtifactError, match='^HASH_MISMATCH$'):
             saved()
-        record = json.loads((tmp_path / 'data' / config.RUN_ID / 'run.json').read_bytes())
-        assert record['status'] == 'FAILED' and not fake_rendered
+        record = raw_record()
+        assert record['status'] == 'FAILED'
+        if full_matrix:
+            assert raw_summary()['test'] == last_scored_test
     else:
         record = saved()
-        # This assertion covers the injected renderer only, including source-score.
-        assert fake_rendered == [record] and isinstance(record['run_sha256'], str)
-    summary = record['summary']
-    if fault in ('strict-last', 'corrupt-last', 'corrupt-prior', 'source-last'):
-        assert not activated and not test_batches and not scored
-        assert not [req for req in requested if req[1] == 'test']
-        if fault == 'strict-last':
-            assert record['status'] == 'FAILED' and summary['reason'] == 'BEST_RELOAD_FAILED'
-            assert summary['phase'] == 'BEST_RELOAD' and summary['active_slot'] == slots[-1]
-            assert summary['work']['completed_fits'] == 18
-            assert restored == list(slots[:-1])
-            assert summary['test_admitted'] is False
-            assert summary['test'] == {'keys': {}, 'activated': {}, 'boundary': None}
-            for slot in slots:
-                arm = summary['arms'][slot]
-                assert arm['fit_completed'] is True and arm['test_activated'] is False
-                assert arm['best_reloaded'] is (slot != slots[-1])
-            for stage in ('attempted', 'completed'):
-                assert summary['work'][f'{stage}_fits'] == 18
-                assert summary['work'][f'{stage}_train_presentations'] == 180
-                assert summary['work'][f'{stage}_test_forward_rows'] == 0
-                assert record['counts'][f'{stage}_real_blocks'] == 93
-                assert record['counts'][f'{stage}_optimizer_updates'] == 108
-                assert record['counts'][f'{stage}_forward_rows'] == 180
-        if fault in ('strict-last', 'corrupt-last'):
-            assert last_read_phases == ['FIT_COMPLETE']
-    elif fault is None:
-        assert record['status'] == 'SUCCEEDED' and summary['phase'] == 'COMPLETE'
-        assert summary['test']['boundary'] == {'fixture_complete': True}
-        assert summary['work']['completed_train_presentations'] == 180
-        assert summary['work']['completed_test_forward_rows'] == 54
-        assert set(summary['test']['keys']) == set(slots)
-        assert test_batches == [(s, n) for s in slots for n in (2, 1)]
-        assert summary['arms'][slots[0]]['train'] == [
-            {'epoch': i, 'step': i*3, 'train_bce': 1.8} for i in (1, 2)]
+        assert isinstance(record['run_sha256'], str)
+    if fault == 'write-second':
+        assert raw_summary()['test'] == _expected_test(slots[:1], forwarded=2)
+    committed_slots = slots if full_matrix else slots[:-1] if late_reload else slots[:1]
+    fit_slots = slots if full_matrix or late_reload else slots[:2]
+    final_slots = fit_slots[:-1] if fault == 'train-second' else fit_slots
+    restored_slots = final_slots[:-1] if fault in ('strict-last', 'corrupt-last') else final_slots
+    tested_slots = committed_slots if late_reload or fault == 'train-second' else fit_slots
+    assert requested == [(s, split) for s in fit_slots
+                         for split in (('train', 'test') if s in tested_slots else ('train',))]
+    assert restored == list(restored_slots) and reads == list(final_slots)
+    assert activated == list(tested_slots)
+    train_tail = (2, 2, 1)
+    train_sizes = [(s, n) for s in final_slots for n in train_tail * 2]
+    if fault == 'train-second':
+        train_sizes.extend((slots[1], n) for n in train_tail)
+    assert train_batches == train_sizes
+    assert len(list(model_dir.glob('*.pt'))) == len(final_slots)
+    assert test_batches == [(s, n) for s in tested_slots for n in (
+        (2,) if fault == 'deadline-second' and s == slots[1] else (2, 1))]
+    did_aggregate = full_matrix and fault != 'corrupt-prior'
+    assert aggregations == ([slots] if did_aggregate else [])
+    expected_reads: list[tuple[str, str]] = []
+    if full_matrix:
+        expected_reads.extend(('aggregate', s) for s in (slots[:1] if not did_aggregate else slots))
+    if did_aggregate:
+        expected_reads.extend(('finalize', s) for s in (slots[:1] if corrupt_model else slots))
+    assert final_reads == expected_reads
+    scored_slots = tested_slots if fault in ('write-second', 'source-score') else committed_slots
+    assert scored == list(scored_slots)
+    for index, snapshot in enumerate(forwarded_snapshots):
+        assert snapshot['phase'] == 'TEST_FORWARDED' and snapshot['active_slot'] == slots[index]
+        assert snapshot['test'] == _expected_test(slots[:index], forwarded=index + 1)
+
+    if corrupt_model or fault in ('source-last', 'source-score'):
+        assert not rendered and not report_path.exists()
     else:
-        assert record['status'] == 'FAILED' and activated == list(slots[:2])
-        assert summary['test'] == {'keys': {slots[0]: _fixture_score()},
-                                   'activated': {slots[0]: True}, 'boundary': None}
-        if fault == 'source-score':
-            assert summary['reason'] == 'SOURCE_CHANGED'
+        assert rendered == [record]
+        markdown = report_path.read_text(encoding='utf-8')
+        for slot in slots:
+            assert (f'| {slot} | 模型 | 96/192 |' in markdown) is (slot in committed_slots)
+            assert (f'| {slot} | 0 | 3/3 | 3/3 | 0/5 |' in markdown) is (slot in committed_slots)
+        assert ('| 算法 | R4 判定 |' in markdown) is (fault is None)
         if fault == 'write-second':
-            assert set(summary) == {'reason', 'test'}
-            assert summary['reason'] == 'WRITE_FAILED'
+            assert '| TEST 前向行 | 6 | 6 |' in markdown
+            assert '| TRAIN 呈现 | 20 | 20 |' in markdown
+    assert record['status'] == {0: 'SUCCEEDED', 3: 'STOPPED', 4: 'FAILED'}[code]
+    summary = cast(dict[str, object], record['summary'])
+    counts = cast(dict[str, object], record['counts'])
+    forwarded = len(slots) if full_matrix else (
+        2 if fault in ('score-second', 'source-score', 'write-second') else None)
+    assert summary['test'] == _expected_test(committed_slots, complete=fault is None,
+                                             forwarded=forwarded)
+    if compact:
+        # The retained store exposes committed TEST evidence even on a compact terminal.
+        assert set(summary) == {'reason', 'test'}
+        assert summary['reason'] == ('HASH_MISMATCH' if corrupt_model else 'WRITE_FAILED')
+        if fault == 'write-finalize':
+            assert summary['test'] == last_scored_test
+    else:
+        phase, reason = {
+            None: ('COMPLETE', None), 'strict-last': ('BEST_RELOAD', 'BEST_RELOAD_FAILED'),
+            'source-last': ('BEST_RELOAD', 'SOURCE_CHANGED'),
+            'source-score': ('TEST_SCORE', 'SOURCE_CHANGED'),
+            'score-second': ('TEST_SCORE', 'TEST_SCORE_FAILED'),
+            'predict-second': ('TEST_FORWARD', 'TEST_FORWARD_FAILED'),
+            'train-second': ('TRAIN', 'TRAIN_FAILED'),
+            'deadline-second': ('TEST_FORWARD', 'DEADLINE'),
+        }[fault]
+        assert (summary['phase'], summary.get('reason')) == (phase, reason)
+        assert summary['active_slot'] == (None if fault is None else fit_slots[-1])
+        assert summary['test_admitted'] is True
+        arms = cast(dict[str, dict[str, object]], summary['arms'])
+        assert tuple(arms) == fit_slots
+        for slot in fit_slots:
+            arm = arms[slot]
+            assert arm['fit_completed'] is (slot in final_slots)
+            assert arm['best_reloaded'] is (slot in tested_slots)
+            assert arm['test_activated'] is (slot in committed_slots)
+        assert arms[slots[0]]['train'] == [
+            {'epoch': i, 'step': i * 3, 'train_bce': 1.8} for i in (1, 2)]
+
+    for stage in ('attempted', 'completed'):
+        attempted = stage == 'attempted'
+        train_rows = 10 * len(final_slots)
+        if fault == 'train-second':
+            train_rows += 5 if attempted else 4
+        test_rows = sum(n for _, n in test_batches)
+        if fault == 'predict-second' and not attempted:
+            test_rows -= 1
+        if not compact:
+            work = cast(dict[str, object], summary['work'])
+            assert work[f'{stage}_fits'] == len(fit_slots if attempted else final_slots)
+            assert work[f'{stage}_train_presentations'] == train_rows
+            assert work[f'{stage}_test_forward_rows'] == test_rows
+        real_blocks = 3 + 5 * len(fit_slots) + 3 * len(tested_slots)
+        assert counts[f'{stage}_real_blocks'] == real_blocks
+        assert counts[f'{stage}_optimizer_updates'] == len(updates)
+        assert counts[f'{stage}_forward_rows'] == train_rows + test_rows

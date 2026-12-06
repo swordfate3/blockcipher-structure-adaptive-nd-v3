@@ -11,7 +11,7 @@ from ..routed_lstm.cross_key_report import _CSS, _STATUSES, Row, _count, _source
 from . import config
 from .score import CI_FAMILY_SIZE, DECISIONS, Metrics, finite_number, group_limits, saved_test_score
 
-_TITLE = 'Routed64 三算法轮扫'
+_TITLE = 'Routed64 三算法 R4 密文预测'
 _MISSING = '—'
 _TOKEN = re.compile(r'[A-Z][A-Z0-9_]{0,63}')
 _SERIES = ('模型', 'TRAIN 常数')
@@ -19,10 +19,11 @@ _COLORS = ('#175e93', '#9a3412')
 _WORK = (('fits', '拟合'), ('real_blocks', '标签与公开 KAT 块'),
          ('optimizer_updates', '优化器更新'), ('train_presentations', 'TRAIN 呈现'),
          ('test_forward_rows', 'TEST 前向行'), ('forward_rows', '总前向行'))
-_FLOW = ('固定互斥的 TRAIN、TEST 明文面板。按算法与钥生成对应 TRAIN 标签。',
-         '每个算法、轮数、钥槽独立训练。保存末轮检查点并严格回读。',
-         '全体回读通过后依序开放 TEST，每槽用模型和同钥 TRAIN 常数评分并提交。',
-         '完整成功时汇报逐轮双钥判定与首个已测近随机轮。')
+_FLOW = ('首个 TRAIN 前重开私有合成钥档并验证 SHA-256。',
+         'TRAIN、TEST 明文分域采样且互不重叠，按算法与钥生成 TRAIN 标签。',
+         '每槽独立拟合，保存并严格回读 e100 检查点后激活该槽。',
+         '本槽同钥 TEST 评分与激活证据原子提交后，才开始下一槽。',
+         '6 槽全部成功才汇总 R4 的双钥判定。')
 
 type Record = dict[str, object]
 type TestRow = tuple[str, Metrics, Metrics, int | float]
@@ -69,7 +70,7 @@ def _boundary_rows(value: object) -> list[Row]:
                              default=None)
         if (first is not None and type(first) is not int) or first != expected_first:
             return []
-        result.append((cipher.upper(), *decisions, _count(first)))
+        result.append((cipher.upper(), *decisions))
     return result
 
 
@@ -138,7 +139,7 @@ def _method_svg() -> str:
                          'stroke="#64748b" fill="none"/>')
         marks.extend((f'<rect x="60" y="{y}" width="780" height="32" rx="6" fill="#eff6ff"/>',
                       f'<text x="450" y="{y + 22}" text-anchor="middle">{escape(step)}</text>'))
-    return _svg('method-flow', '训练与评分流程', ' '.join(_FLOW), 190, marks)
+    return _svg('method-flow', '训练与评分流程', ' '.join(_FLOW), 48 * len(_FLOW) - 2, marks)
 
 
 def _accuracy_svg(rows: Sequence[TestRow]) -> str:
@@ -239,6 +240,7 @@ def report_files(saved: dict[str, object]) -> dict[str, bytes]:
 
     paragraph(' / '.join(state))
     paragraph(f'配方 {config.METHOD} · 运行标识 {config.RUN_ID}')
+    paragraph('仅评估 R4（四轮），每种算法使用两把合成钥。')
     heading('训练与评分流程')
     md.extend((*(f'{i}. {step}' for i, step in enumerate(_FLOW, 1)), ''))
     figure('method-flow', '流程图', _method_svg())
@@ -251,22 +253,20 @@ def report_files(saved: dict[str, object]) -> dict[str, bytes]:
               '两钥模型区间下界各自 > 51% 且 BCE 增益各自 > 0 时判可预测。'
               '其余情形判不确定。BCE 增益 = 常数 BCE − 模型 BCE。')
 
-    heading('所测轮数与双钥边界')
+    heading('R4 双钥判定')
     results = _test_rows(keys, activated)
     boundary: list[Row] = []
     if (status == 'SUCCEEDED' and phase == 'COMPLETE' and len(results) == len(config.SLOTS)
             and set(keys) == set(activated) == set(config.SLOTS)):
         boundary = _boundary_rows(test.get('boundary'))
-    grid = '、'.join(str(r) for r in config.ROUNDS)
-    paragraph(f'计划比较第 {grid} 轮。首个达标轮仅限已测轮数，缺测轮数保留未知。'
-              '各轮结果独立判定，不假定随轮数单调。')
     if boundary:
-        table(('算法', *(f'R{r}' for r in config.ROUNDS), '首个已测近随机轮'), boundary)
-        paragraph('— 表示在已测轮数内未达到近随机判据。')
+        table(('算法', 'R4 判定'), boundary)
     else:
-        paragraph('未记录完整成功矩阵的边界。')
+        paragraph('未记录完整成功矩阵的 R4 判定。')
 
     heading('已提交 TEST 诊断')
+    if status in ('STOPPED', 'FAILED'):
+        paragraph('中止或失败时，仅展示已提交的逐槽 TEST 评分。')
     if results:
         table(('槽', '预测', '正确位/总位', '逐位准确率', '全对块/明文', '整块全对率', 'BCE',
                '95% 同时区间'),
@@ -298,7 +298,8 @@ def report_files(saved: dict[str, object]) -> dict[str, bytes]:
         paragraph('未记录在线 TRAIN BCE。')
 
     heading('保存的执行计数')
-    work = {**_record(saved.get('counts')), **_record(summary.get('work'))}
+    work = {**_record(test.get('work')), **_record(saved.get('counts')),
+            **_record(summary.get('work'))}
     if work:
         table(('单位', '尝试', '完成'), [
             (label, _count(work.get(f'attempted_{field}')), _count(work.get(f'completed_{field}')))

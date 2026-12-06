@@ -9,15 +9,15 @@ from ..cube_compare import config as gpu
 from ..present_r3_matched import config as matched
 
 CIPHERS = ("simon", "skinny", "speck")
-ROUNDS = (2, 4, 6)
+ROUNDS = (4,)
 KEYS = (1, 2)
 CELLS: dict[str, tuple[str, int, int]] = {
     f"{cipher}-r{rounds}-k{key:02d}": (cipher, rounds, key)
     for cipher in CIPHERS for rounds in ROUNDS for key in KEYS
 }
 SLOTS = tuple(CELLS)
-METHOD = "direct-block-routed64-frontier-v1"
-RUN_ID = "innovation2-routed64-frontier-20261204"
+METHOD = "direct-block-routed64-r4-v1"
+RUN_ID = "innovation2-routed64-r4-20261206"
 TRAIN_ROWS = 524_288
 TEST_ROWS = 65_536
 KAT_BLOCKS = 3
@@ -29,7 +29,7 @@ ORDER_SEED = 20261201
 SPLIT_SEED = 20261204
 TRAIN_DOMAIN = 'cipher-lab/routed64-frontier/train/v1'
 TEST_DOMAIN = 'cipher-lab/routed64-frontier/test/v1'
-WALL_SECONDS = 36 * 3600
+WALL_SECONDS = 15 * 3600
 CPU_SECONDS = 144 * 3600
 RSS_BYTES = 8 * 2**30
 OUTPUT_BYTES = 2**30
@@ -66,16 +66,17 @@ CAPS = counts(len(SLOTS), kat=True, train_panels=len(SLOTS), test_panels=len(SLO
               predictions=len(SLOTS))
 
 
-def work_summary(actual: Mapping[str, object], arms: Mapping[str, object]) -> dict[str, object]:
+def work_summary(actual: Mapping[str, object], arms: Mapping[str, object], *,
+                 test_forwards: Mapping[str, int]) -> dict[str, object]:
     work: dict[str, object] = {'dev_selections': 0}
-    train_cap = len(SLOTS) * EPOCHS * TRAIN_ROWS
     for stage in ('attempted', 'completed'):
         forwards = cast(int, actual[f'{stage}_forward_rows'])
+        test_rows = test_forwards.get(stage, 0)
         work[f'{stage}_fits'] = sum(
             isinstance(arm, dict) and arm.get(f'fit_{stage}') is True for arm in arms.values()
         )
-        work[f'{stage}_train_presentations'] = min(forwards, train_cap)
-        work[f'{stage}_test_forward_rows'] = max(0, forwards - train_cap)
+        work[f'{stage}_train_presentations'] = forwards - test_rows
+        work[f'{stage}_test_forward_rows'] = test_rows
     return work
 
 
@@ -87,12 +88,15 @@ def recipe() -> dict[str, object]:
         'arms': {slot: {'cipher': cipher, 'rounds': rounds, 'key': key, 'init_seed': INIT_SEED,
                         'parameters': PARAMETERS[cipher, rounds]}
                  for slot, (cipher, rounds, key) in CELLS.items()},
-        'key_policy': 'two distinct OS-entropy synthetic keys per cipher, reused across rounds',
+        'key_policy': ('two distinct OS-entropy synthetic keys per cipher at R4, '
+                       'with private archive readback before TRAIN and archive SHA-256 retained '
+                       'with committed TEST evidence'),
         'train_rows': TRAIN_ROWS, 'test_rows': TEST_ROWS,
         'train_rows_shared': True, 'test_rows_shared': True,
         'panel': {'encoding': 'SHAKE_LE64', 'seed': SPLIT_SEED, 'train_domain': TRAIN_DOMAIN,
                   'test_domain': TEST_DOMAIN, 'disjoint': True},
-        'model_input': 'MSB0 plaintext bits only', 'label': 'same-key absolute ciphertext, MSB0',
+        'model_input': 'MSB0 plaintext bits only',
+        'label': 'same-key R4 absolute ciphertext, MSB0',
         'architecture': {'lstm_layers': 2, 'lstm_width': 300, 'blocks': 'one per cipher round',
                          'bridges': 'cipher-specific public wiring between blocks',
                          'readout': 'last hidden state plus last block input token, then linear'},
@@ -105,7 +109,7 @@ def recipe() -> dict[str, object]:
         'optimizer': {'name': 'RMSprop', **optimizer_options()},
         'deterministic': True, 'cublas_workspace_config': CUBLAS_WORKSPACE_CONFIG,
         'selection': 'final epoch only, no DEV', 'dev_selections': 0,
-        'test_admission': 'all 18 final checkpoints strictly restored on CPU before TEST',
+        'test_admission': 'per-slot strict e100 checkpoint readback and CPU restore',
         'prediction': 'logits >= 0; ties predict 1',
         'constant': 'TRAIN bitwise majority (ties 0); BCE uses TRAIN Jeffreys frequencies',
         'primary_metric': 'per-key bit accuracy with per-plaintext Hoeffding intervals',

@@ -1,4 +1,4 @@
-"""Score saved-panel inputs and decide the fixed two-key round grid."""
+"""Score saved-panel inputs and decide the two-key R4 dispositions."""
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 
 SERIES = ('model', 'constant')
 DECISIONS = ('NEAR_RANDOM', 'PREDICTABLE', 'INCONCLUSIVE')
-CI_FAMILY_SIZE = 36  # 18 prespecified slots × model and TRAIN constant
+CI_FAMILY_SIZE = len(config.SLOTS) * len(SERIES)
 _COUNTS = ('rows', 'correct_bits', 'total_bits', 'correct_blocks')
 _RATES = ('accuracy', 'block_accuracy', 'bce')
 _WIDTH = 64
@@ -106,7 +106,7 @@ def saved_test_score(value: object) -> tuple[Metrics, Metrics, int | float] | No
 
 
 def aggregate(keys: Mapping[str, object]) -> dict[str, object]:
-    """Apply the gates to both keys separately and report only the tested rounds."""
+    """Apply both-key gates to the configured R4 slots."""
     if set(keys) != set(config.SLOTS):
         raise ValueError('expected scores for exactly the configured slots')
     by_cell: dict[tuple[str, int], dict[int, tuple[Metrics, int | float]]] = {}
@@ -133,6 +133,7 @@ def aggregate(keys: Mapping[str, object]) -> dict[str, object]:
             else:
                 decision = 'INCONCLUSIVE'
             round_results[str(rounds)] = decision
+        # Retain the saved schema. This field only describes the tested set.
         first = min((r for r in config.ROUNDS if round_results[str(r)] == 'NEAR_RANDOM'),
                     default=None)
         ciphers[cipher] = {'rounds': round_results, 'first_near_random_round': first}

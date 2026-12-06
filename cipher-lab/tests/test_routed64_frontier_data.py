@@ -1,13 +1,13 @@
-"""Routed64 data tests with artificial entropy, XOF streams and cipher providers."""
+"""Routed64 data tests with artificial archives, XOF streams and cipher providers."""
 from __future__ import annotations
 
 import importlib
 import json
 import secrets
-import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from datetime import UTC, datetime
 from hashlib import sha256
+from pathlib import Path
 from struct import pack
 from types import ModuleType, SimpleNamespace
 from typing import TYPE_CHECKING, cast
@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, cast
 import numpy as np
 import pytest
 from cipher_lab_plugins.direct_block.present_r45_transfer import data as r45
+from cipher_lab_plugins.direct_block.routed64_frontier import config
 
 from cipher_lab.config import Policy
 from cipher_lab.execution import Clocks, Meter, Stopped
@@ -24,9 +25,7 @@ if TYPE_CHECKING:
 
 _NAMESPACE = 'cipher_lab_plugins.direct_block.routed64_frontier'
 _CIPHERS = ('simon', 'skinny', 'speck')
-_CELLS = {f'{cipher}-r{rounds}-k{index:02d}': (cipher, rounds, index)
-          for cipher in _CIPHERS for rounds in (2, 4, 6) for index in (1, 2)}
-_SLOT, _OTHER = 'simon-r2-k01', 'simon-r4-k01'
+_SLOT, _OTHER = 'simon-r4-k01', 'simon-r4-k02'
 _TRAIN = (0x0123456789ABCDEF, 1 << 63, 7, 19, 0)
 _TEST = (0xFEDCBA9876543210, 91, 2**64 - 1)
 _KEYS = (bytes(range(16)), bytes(range(16, 32)), bytes(range(32, 40)), bytes(range(40, 48)),
@@ -48,7 +47,7 @@ _Oracle = Callable[[tuple[int, ...], tuple[int, ...], int], object]
 _Call = tuple[str, tuple[int, ...], tuple[int, ...], int]
 
 
-def _meter(cap: int = 144, wall: Callable[[], float] = lambda: 0.) -> Meter:
+def _meter(cap: int = 56, wall: Callable[[], float] = lambda: 0.) -> Meter:
     clocks = Clocks(wall=wall, cpu=lambda: 0., utc=lambda: datetime(2030, 1, 1, tzinfo=UTC))
     policy = Policy(2, 1., 1., '2030-01-01T01:00:00Z', real_blocks=cap, null_words=0,
                     rss_stop_bytes=1, output_bytes=0, optimizer_updates=0, forward_rows=0)
@@ -73,14 +72,20 @@ def _bits(words: tuple[int, ...]) -> list[list[int]]:
 
 @pytest.fixture
 def subject(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
-    # Inject the local contract even when the parallel config owner is absent.
-    parent = importlib.import_module(_NAMESPACE)
-    config = ModuleType(f'{_NAMESPACE}.config')
-    config.__dict__.update(CELLS=dict(_CELLS), TRAIN_ROWS=len(_TRAIN),
-                           TEST_ROWS=len(_TEST), KAT_BLOCKS=3)
-    monkeypatch.setitem(sys.modules, config.__name__, config)
-    monkeypatch.setattr(parent, 'config', config, raising=False)
+    monkeypatch.setattr(config, 'TRAIN_ROWS', len(_TRAIN))
+    monkeypatch.setattr(config, 'TEST_ROWS', len(_TEST))
     return importlib.import_module(f'{_NAMESPACE}.data')
+
+
+@pytest.fixture
+def archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    tmp_path.chmod(0o700)
+    path = tmp_path / 'keys.bin'
+    path.write_bytes(b''.join(_KEYS))
+    path.chmod(0o600)
+    monkeypatch.setenv('ROUTED64_KEY_ARCHIVE', str(path))
+    monkeypatch.setenv('ROUTED64_KEY_ARCHIVE_SHA256', sha256(b''.join(_KEYS)).hexdigest())
+    return path
 
 
 class _Fakes:
@@ -89,7 +94,6 @@ class _Fakes:
         self.draws: list[int] = []
         self.frames: list[bytes] = []
         self.calls: list[_Call] = []
-        self.keys: Iterator[object] = iter(_KEYS)
         self.streams: dict[str, tuple[int, ...]] = {
             'train': (_TRAIN[0], _TRAIN[0], *_TRAIN[1:]),
             'test': (_TRAIN[-1], _TEST[0], _TRAIN[0], _TEST[0], *_TEST[1:]),
@@ -97,9 +101,9 @@ class _Fakes:
         monkeypatch.setattr(secrets, 'token_bytes', self.draw)
         monkeypatch.setattr(r45, 'shake_256', self.xof)
 
-    def draw(self, size: int) -> object:
+    def draw(self, size: int) -> bytes:
         self.draws.append(size)
-        return next(self.keys)
+        raise AssertionError('data must not draw keys')
 
     def xof(self, frame: bytes) -> SimpleNamespace:
         self.frames.append(frame)
@@ -122,7 +126,7 @@ class _Fakes:
 
 
 @pytest.fixture
-def fakes(subject: ModuleType, monkeypatch: pytest.MonkeyPatch) -> _Fakes:
+def fakes(subject: ModuleType, monkeypatch: pytest.MonkeyPatch, archive: Path) -> _Fakes:
     monkeypatch.setattr(subject, '_LABEL_CHUNK_ROWS', 2)
     return _Fakes(monkeypatch)
 
@@ -131,9 +135,15 @@ def _production(subject: ModuleType, meter: Meter) -> data.Panels:
     return cast('data.Panels', subject.production(meter))
 
 
+@pytest.mark.parametrize('extra_round', [False, True], ids=['r4', 'synthetic-cross-round'])
 def test_shared_splits_fixed_keys_and_immutable_msb0_panels(
-    subject: ModuleType, fakes: _Fakes, capsys: pytest.CaptureFixture[str],
+    subject: ModuleType, fakes: _Fakes, archive: Path, capsys: pytest.CaptureFixture[str],
+    extra_round: bool,
 ) -> None:
+    cells = config.CELLS
+    if extra_round:
+        cells = {**cells, 'simon-r2-k01': ('simon', 2, 1)}
+        fakes.monkeypatch.setattr(config, 'CELLS', cells)
     meter = _meter()
 
     def labels(points: tuple[int, ...], key: tuple[int, ...], rounds: int) -> tuple[int, ...]:
@@ -146,9 +156,10 @@ def test_shared_splits_fixed_keys_and_immutable_msb0_panels(
     for cipher in _CIPHERS:
         fakes.bind(cipher, labels)
     panels = _production(subject, meter)
+    archive.unlink()  # All slots use the verified keys already bound to this owner.
     assert fakes.frames == [f'cipher-lab/routed64-frontier/{split}/v1'.encode('ascii')
                             + b'\x00' + pack('<Q', 20261204) for split in ('train', 'test')]
-    assert fakes.draws == [16, 16, 8, 8, 16, 16]
+    assert fakes.draws == []
     assert fakes.calls == []
     _counts(meter, 0, 0)
     with pytest.raises(ValueError, match='requires completed TRAIN'):
@@ -156,7 +167,7 @@ def test_shared_splits_fixed_keys_and_immutable_msb0_panels(
 
     expected_calls: list[_Call] = []
     for split, points in (('train', _TRAIN), ('test', _TEST)):
-        for slot, (cipher, rounds, index) in _CELLS.items():
+        for slot, (cipher, rounds, index) in cells.items():
             key = _KEY_WORDS[2 * _CIPHERS.index(cipher) + index - 1]
             expected_calls.extend((cipher, points[i:i + 2], key, rounds)
                                   for i in range(0, len(points), 2))
@@ -179,12 +190,14 @@ def test_shared_splits_fixed_keys_and_immutable_msb0_panels(
             assert panel.plaintext_sha256 == sha256(_packed(points)).hexdigest()
             with pytest.raises(ValueError, match='already requested'):
                 panels.panel(slot, split)
-    assert fakes.draws == [16, 16, 8, 8, 16, 16]
-    _counts(meter, 144, 144)
+    assert fakes.draws == []
+    labeled = len(cells) * (len(_TRAIN) + len(_TEST))
+    _counts(meter, labeled, labeled)
     assert json.loads(json.dumps(panels.audit)) == {
         'train_rows': len(_TRAIN), 'test_rows': len(_TEST),
         'train_plaintext_sha256': sha256(_packed(_TRAIN)).hexdigest(),
         'test_plaintext_sha256': sha256(_packed(_TEST)).hexdigest(),
+        'key_archive_sha256': sha256(b''.join(_KEYS)).hexdigest(),
         'key_sha256': {cipher: {f'k{index:02d}': sha256(_KEYS[2 * i + index - 1]).hexdigest()
                                 for index in (1, 2)} for i, cipher in enumerate(_CIPHERS)},
     }
@@ -215,10 +228,10 @@ def test_train_is_required_for_the_requested_slot_and_panel_calls_are_serial(
 
 
 def test_label_calls_respect_the_provider_chunk_cap(
-    subject: ModuleType, monkeypatch: pytest.MonkeyPatch,
+    subject: ModuleType, monkeypatch: pytest.MonkeyPatch, archive: Path,
 ) -> None:
     fakes = _Fakes(monkeypatch)
-    monkeypatch.setattr(sys.modules[f'{_NAMESPACE}.config'], 'TRAIN_ROWS', 65_537)
+    monkeypatch.setattr(config, 'TRAIN_ROWS', 65_537)
     fakes.streams['train'] = tuple(range(1, 65_538))
     meter = _meter(cap=65_537)
     fakes.bind('simon', lambda points, key, rounds: points)
@@ -243,7 +256,7 @@ def test_reserve_denial_after_first_chunk_consumes_train(
     with pytest.raises(ValueError, match='requires completed TRAIN'):
         panels.panel(_SLOT, 'test')
     assert len(fakes.calls) == 1
-    assert fakes.draws == [16, 16, 8, 8, 16, 16]
+    assert fakes.draws == []
     _counts(meter, 2, 2)
 
 
@@ -277,7 +290,7 @@ def test_oracle_error_is_sanitized_and_fails_train(subject: ModuleType, fakes: _
     with pytest.raises(ValueError, match='^label oracle failed$') as error:
         panels.panel(_SLOT, 'train')
     assert error.value.__context__ is None and error.value.__cause__ is None
-    expected_calls = [(_TRAIN[:2], _KEY_WORDS[0], 2)]
+    expected_calls = [(_TRAIN[:2], _KEY_WORDS[0], 4)]
     assert leak_calls == expected_calls
     with pytest.raises(ValueError, match='already requested'):
         panels.panel(_SLOT, 'train')
@@ -310,33 +323,34 @@ def test_check_failure_after_last_chunk_keeps_train_ineligible(
     _counts(meter, 5, 5)
 
 
-@pytest.mark.parametrize('second_key', [_KEYS[0], b'bad', bytearray(16)])
-def test_key_admission_fails_without_retry_or_labels(
-    subject: ModuleType, fakes: _Fakes, second_key: object,
+@pytest.mark.parametrize('fault', ['path_env', 'sha_env', 'missing', 'sha', 'short', 'duplicate'])
+def test_archive_admission_precedes_sampling_or_oracles(
+    subject: ModuleType, fakes: _Fakes, archive: Path, fault: str,
 ) -> None:
-    fakes.keys = iter((_KEYS[0], second_key, *_KEYS[2:]))
+    if fault == 'path_env':
+        fakes.monkeypatch.delenv('ROUTED64_KEY_ARCHIVE')
+    elif fault == 'sha_env':
+        fakes.monkeypatch.delenv('ROUTED64_KEY_ARCHIVE_SHA256')
+    elif fault == 'missing':
+        archive.unlink()
+    elif fault == 'sha':
+        fakes.monkeypatch.setenv('ROUTED64_KEY_ARCHIVE_SHA256', '0' * 64)
+    else:
+        raw = b'bad' if fault == 'short' else b''.join((_KEYS[0], _KEYS[0], *_KEYS[2:]))
+        archive.write_bytes(raw)
+        fakes.monkeypatch.setenv('ROUTED64_KEY_ARCHIVE_SHA256', sha256(raw).hexdigest())
+
+    oracle_lookups: list[bool] = []
+    fakes.monkeypatch.setattr(subject, '_oracles', lambda: oracle_lookups.append(True))
     meter = _meter()
-    with pytest.raises(ValueError, match='synthetic key (collision|draw)'):
-        subject.production(meter)
-    assert fakes.draws == [16, 16] and fakes.calls == []
-    _counts(meter, 0, 0)
-
-
-def test_entropy_error_is_sanitized_without_retry(subject: ModuleType, fakes: _Fakes) -> None:
-    def draw(size: int) -> bytes:
-        fakes.draws.append(size)
-        raise RuntimeError('private entropy provider details')
-
-    fakes.monkeypatch.setattr(secrets, 'token_bytes', draw)
-    meter = _meter()
-    with pytest.raises(Stopped, match='^RANDOM_UNAVAILABLE$') as error:
+    with pytest.raises(ValueError, match='^invalid key archive$') as error:
         subject.production(meter)
     assert error.value.__context__ is None and error.value.__cause__ is None
-    assert fakes.draws == [16] and fakes.calls == []
+    assert not fakes.frames and not fakes.draws and not oracle_lookups
     _counts(meter, 0, 0)
 
 
-def test_xof_rejection_exhaustion_precedes_key_draws(subject: ModuleType, fakes: _Fakes) -> None:
+def test_xof_rejection_exhaustion_precedes_labels(subject: ModuleType, fakes: _Fakes) -> None:
     fakes.streams['test'] = (_TRAIN[-1],) * 1040
     meter = _meter()
     with pytest.raises(ValueError, match='plaintext draw ceiling'):

@@ -1,24 +1,25 @@
 """Bind the shared Routed64 plaintext splits to one-use label panels."""
 from __future__ import annotations
 
-import secrets
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from hashlib import sha256
+from os import environ
+from pathlib import Path
 from struct import unpack
 from threading import Lock
 
 import numpy as np
 
-from cipher_lab.execution import Meter, Stopped
+from cipher_lab.execution import Meter
 
 from ..present64_frontier.data import Words, _binary
 from ..present_r45_transfer import data as r45
+from . import key_archive
 
 _LABEL_CHUNK_ROWS = 65_536
 _SPLIT_SEED = 20261204
 _SPLIT_DOMAIN = 'cipher-lab/routed64-frontier'
-_KEY_BYTES = {'simon': 16, 'skinny': 8, 'speck': 16}
 
 _Key = tuple[int, ...]
 _Oracle = Callable[[tuple[int, ...], _Key, int], tuple[int, ...]]
@@ -55,31 +56,19 @@ def _key_words(raw: bytes) -> _Key:
     return unpack(f'>{len(raw) // 4}I', raw)[::-1]
 
 
-def _draw_key(size: int) -> bytes:
-    try:
-        raw = secrets.token_bytes(size)
-    except Exception:
-        pass
-    else:
-        if type(raw) is not bytes or len(raw) != size:
-            raise ValueError('invalid synthetic key draw')
-        return raw
-    raise Stopped('RANDOM_UNAVAILABLE')
-
-
-def _keys(meter: Meter) -> tuple[dict[tuple[str, int], _Key], dict[str, dict[str, str]]]:
+def _keys(meter: Meter, raw: bytes) -> tuple[dict[tuple[str, int], _Key],
+                                           dict[str, dict[str, str]]]:
     keys: dict[tuple[str, int], _Key] = {}
     hashes: dict[str, dict[str, str]] = {}
-    for cipher, size in _KEY_BYTES.items():
+    offset = 0
+    for cipher, size in key_archive.KEY_LAYOUT:
         hashes[cipher] = {}
         for index in (1, 2):
             meter.check()
-            raw = _draw_key(size)
-            key = _key_words(raw)
-            if index == 2 and key == keys[cipher, 1]:
-                raise ValueError('synthetic key collision')
-            keys[cipher, index] = key
-            hashes[cipher][f'k{index:02d}'] = sha256(raw).hexdigest()
+            key_bytes = raw[offset:offset + size]
+            offset += size
+            keys[cipher, index] = _key_words(key_bytes)
+            hashes[cipher][f'k{index:02d}'] = sha256(key_bytes).hexdigest()
     return keys, hashes
 
 
@@ -114,9 +103,14 @@ def _label(meter: Meter, oracle: _Oracle, points: Words, key: _Key, rounds: int)
 
 
 def production(meter: Meter) -> Panels:
-    """Prepare both public splits and six keys, deferring every oracle call."""
+    """Bind a verified archive to both public splits, deferring every oracle call."""
     from . import config
 
+    meter.check()
+    archive_sha = environ.get('ROUTED64_KEY_ARCHIVE_SHA256', '')
+    keys, key_hashes = _keys(meter, key_archive.read(
+        Path(environ.get('ROUTED64_KEY_ARCHIVE', '')), archive_sha,
+    ))
     train_rows, test_rows = config.TRAIN_ROWS, config.TEST_ROWS
     if train_rows <= 0 or test_rows <= 0:
         raise ValueError('invalid plaintext split sizes')
@@ -128,12 +122,12 @@ def production(meter: Meter) -> Panels:
     parts = {'train': np.frombuffer(train.tobytes(), dtype=np.uint64),
              'test': np.frombuffer(test.tobytes(), dtype=np.uint64)}
     oracles = _oracles()
-    keys, key_hashes = _keys(meter)
     audit: dict[str, object] = {
         'train_rows': train_rows,
         'test_rows': test_rows,
         'train_plaintext_sha256': sha256(train.astype('<u8', copy=False)).hexdigest(),
         'test_plaintext_sha256': sha256(test.astype('<u8', copy=False)).hexdigest(),
+        'key_archive_sha256': archive_sha,
         'key_sha256': key_hashes,
     }
     meter.check()
