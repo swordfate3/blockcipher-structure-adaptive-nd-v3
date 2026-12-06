@@ -11,7 +11,7 @@ from ..routed_lstm.cross_key_report import _CSS, _STATUSES, Row, _count, _source
 from . import config
 from .score import CI_FAMILY_SIZE, DECISIONS, Metrics, finite_number, group_limits, saved_test_score
 
-_TITLE = 'Routed64 三算法 R4 密文预测'
+_TITLE = 'Routed64 三算法 R3 密文预测'
 _MISSING = '—'
 _TOKEN = re.compile(r'[A-Z][A-Z0-9_]{0,63}')
 _SERIES = ('模型', 'TRAIN 常数')
@@ -19,11 +19,11 @@ _COLORS = ('#175e93', '#9a3412')
 _WORK = (('fits', '拟合'), ('real_blocks', '标签与公开 KAT 块'),
          ('optimizer_updates', '优化器更新'), ('train_presentations', 'TRAIN 呈现'),
          ('test_forward_rows', 'TEST 前向行'), ('forward_rows', '总前向行'))
-_FLOW = ('首个 TRAIN 前重开私有合成钥档并验证 SHA-256。',
-         'TRAIN、TEST 明文分域采样且互不重叠，按算法与钥生成 TRAIN 标签。',
+_FLOW = ('只读重开上一批 R4 的私有合成钥档并验证固定 SHA-256。',
+         '核对分域且互不重叠的 TRAIN、TEST 明文 SHA-256 后，才开放标签。',
          '每槽独立拟合，保存并严格回读 e100 检查点后激活该槽。',
          '本槽同钥 TEST 评分与激活证据原子提交后，才开始下一槽。',
-         '6 槽全部成功才汇总 R4 的双钥判定。')
+         '6 槽全部成功才汇总 R3 的双钥判定。')
 
 type Record = dict[str, object]
 type TestRow = tuple[str, Metrics, Metrics, int | float]
@@ -240,7 +240,9 @@ def report_files(saved: dict[str, object]) -> dict[str, bytes]:
 
     paragraph(' / '.join(state))
     paragraph(f'配方 {config.METHOD} · 运行标识 {config.RUN_ID}')
-    paragraph('仅评估 R4（四轮），每种算法使用两把合成钥。')
+    paragraph('本次仅评估 R3（三轮），每种算法使用两把合成钥并从头拟合。')
+    paragraph(f'本次补测根据上一批 R4（{config.R4_RUN_ID}）的结果安排，'
+              '是同钥、同明文面板的探索性对照。判定范围限于本次 R3。')
     heading('训练与评分流程')
     md.extend((*(f'{i}. {step}' for i, step in enumerate(_FLOW, 1)), ''))
     figure('method-flow', '流程图', _method_svg())
@@ -253,16 +255,16 @@ def report_files(saved: dict[str, object]) -> dict[str, bytes]:
               '两钥模型区间下界各自 > 51% 且 BCE 增益各自 > 0 时判可预测。'
               '其余情形判不确定。BCE 增益 = 常数 BCE − 模型 BCE。')
 
-    heading('R4 双钥判定')
+    heading('R3 双钥判定')
     results = _test_rows(keys, activated)
     boundary: list[Row] = []
     if (status == 'SUCCEEDED' and phase == 'COMPLETE' and len(results) == len(config.SLOTS)
             and set(keys) == set(activated) == set(config.SLOTS)):
         boundary = _boundary_rows(test.get('boundary'))
     if boundary:
-        table(('算法', 'R4 判定'), boundary)
+        table(('算法', 'R3 判定'), boundary)
     else:
-        paragraph('未记录完整成功矩阵的 R4 判定。')
+        paragraph('未记录完整成功矩阵的 R3 判定。')
 
     heading('已提交 TEST 诊断')
     if status in ('STOPPED', 'FAILED'):

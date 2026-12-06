@@ -103,11 +103,13 @@ def _label(meter: Meter, oracle: _Oracle, points: Words, key: _Key, rounds: int)
 
 
 def production(meter: Meter) -> Panels:
-    """Bind a verified archive to both public splits, deferring every oracle call."""
+    """Admit the pinned R4 inputs before opening any R3 label panels."""
     from . import config
 
     meter.check()
-    archive_sha = environ.get('ROUTED64_KEY_ARCHIVE_SHA256', '')
+    archive_sha = config.KEY_ARCHIVE_SHA256
+    if environ.get('ROUTED64_KEY_ARCHIVE_SHA256') != archive_sha:
+        raise ValueError('invalid key archive')
     keys, key_hashes = _keys(meter, key_archive.read(
         Path(environ.get('ROUTED64_KEY_ARCHIVE', '')), archive_sha,
     ))
@@ -117,16 +119,22 @@ def production(meter: Meter) -> Panels:
     cells = dict(config.CELLS)
     train = r45._sample_test(meter, exclude=(), domain=f'{_SPLIT_DOMAIN}/train/v1',
                              seed=_SPLIT_SEED, rows=train_rows)
+    train_sha = sha256(train.astype('<u8', copy=False)).hexdigest()
+    if train_sha != config.TRAIN_PLAINTEXT_SHA256:
+        raise ValueError('TRAIN plaintext SHA-256 mismatch')
     test = r45._sample_test(meter, exclude=(train,), domain=f'{_SPLIT_DOMAIN}/test/v1',
                             seed=_SPLIT_SEED, rows=test_rows)
+    test_sha = sha256(test.astype('<u8', copy=False)).hexdigest()
+    if test_sha != config.TEST_PLAINTEXT_SHA256:
+        raise ValueError('TEST plaintext SHA-256 mismatch')
     parts = {'train': np.frombuffer(train.tobytes(), dtype=np.uint64),
              'test': np.frombuffer(test.tobytes(), dtype=np.uint64)}
     oracles = _oracles()
     audit: dict[str, object] = {
         'train_rows': train_rows,
         'test_rows': test_rows,
-        'train_plaintext_sha256': sha256(train.astype('<u8', copy=False)).hexdigest(),
-        'test_plaintext_sha256': sha256(test.astype('<u8', copy=False)).hexdigest(),
+        'train_plaintext_sha256': train_sha,
+        'test_plaintext_sha256': test_sha,
         'key_archive_sha256': archive_sha,
         'key_sha256': key_hashes,
     }

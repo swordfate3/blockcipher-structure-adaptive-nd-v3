@@ -141,20 +141,20 @@ def _gate_score(lo: float, hi: float, gain: float) -> dict[str, object]:
     }
 
 
-def test_aggregate_records_only_r4_dispositions() -> None:
+def test_aggregate_records_only_r3_dispositions() -> None:
     from cipher_lab_plugins.direct_block.routed64_frontier.score import aggregate
 
     keys: dict[str, object] = {slot: _gate_score(.510001, .53, .00001) for slot in config.SLOTS}
-    for slot in ('simon-r4-k01', 'simon-r4-k02', 'skinny-r4-k01'):
+    for slot in ('simon-r3-k01', 'simon-r3-k02', 'skinny-r3-k01'):
         keys[slot] = _gate_score(.49, .51, .005)
 
     actual = aggregate(keys)
     assert actual == {
-        'tested_rounds': [4],
+        'tested_rounds': [3],
         'ciphers': {
-            'simon': {'rounds': {'4': 'NEAR_RANDOM'}, 'first_near_random_round': 4},
-            'skinny': {'rounds': {'4': 'INCONCLUSIVE'}, 'first_near_random_round': None},
-            'speck': {'rounds': {'4': 'PREDICTABLE'}, 'first_near_random_round': None},
+            'simon': {'rounds': {'3': 'NEAR_RANDOM'}, 'first_near_random_round': 3},
+            'skinny': {'rounds': {'3': 'INCONCLUSIVE'}, 'first_near_random_round': None},
+            'speck': {'rounds': {'3': 'PREDICTABLE'}, 'first_near_random_round': None},
         },
     }
     assert json.loads(json.dumps(actual)) == actual
@@ -167,18 +167,18 @@ def test_aggregate_records_only_r4_dispositions() -> None:
     ((.49, .51, .005), (.489999, .51, 0.)),  # Entire interval must fit.
     ((.49, .51, .005), (.49, .510001, 0.)),
 ])
-def test_r4_requires_both_keys_to_pass_the_same_gate(
+def test_r3_requires_both_keys_to_pass_the_same_gate(
     passing: tuple[float, float, float], failing: tuple[float, float, float],
 ) -> None:
     from cipher_lab_plugins.direct_block.routed64_frontier.score import aggregate
 
     keys = {slot: _gate_score(*passing) for slot in config.SLOTS}
-    for slot in ('simon-r4-k01', 'skinny-r4-k02'):
+    for slot in ('simon-r3-k01', 'skinny-r3-k02'):
         keys[slot] = _gate_score(*failing)
     decisions = cast(dict[str, object], aggregate(keys)['ciphers'])
     for cipher in ('simon', 'skinny'):
         assert decisions[cipher] == {
-            'rounds': {'4': 'INCONCLUSIVE'}, 'first_near_random_round': None,
+            'rounds': {'3': 'INCONCLUSIVE'}, 'first_near_random_round': None,
         }
 
 

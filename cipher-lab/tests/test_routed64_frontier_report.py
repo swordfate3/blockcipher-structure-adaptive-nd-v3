@@ -39,11 +39,11 @@ def _score(cipher: str) -> Record:
 
 def _boundary() -> Record:
     return {
-        'tested_rounds': [4],
+        'tested_rounds': [3],
         'ciphers': {
-            'simon': {'rounds': {'4': 'NEAR_RANDOM'}, 'first_near_random_round': 4},
-            'skinny': {'rounds': {'4': 'INCONCLUSIVE'}, 'first_near_random_round': None},
-            'speck': {'rounds': {'4': 'PREDICTABLE'}, 'first_near_random_round': None},
+            'simon': {'rounds': {'3': 'NEAR_RANDOM'}, 'first_near_random_round': 3},
+            'skinny': {'rounds': {'3': 'INCONCLUSIVE'}, 'first_near_random_round': None},
+            'speck': {'rounds': {'3': 'PREDICTABLE'}, 'first_near_random_round': None},
         },
     }
 
@@ -125,25 +125,29 @@ def test_complete_report_uses_saved_decisions_metrics_diagnostics_and_curves(
     assert source == {'schema': 1, 'run_id': config.RUN_ID, 'run_ref': saved['run_ref'],
                       'run_sha256': 'a' * 64}
     assert config.METHOD in md
-    assert '| 算法 | R4 判定 |' in md and '<th scope="col">R4 判定</th>' in page
+    assert '| 算法 | R3 判定 |' in md and '<th scope="col">R3 判定</th>' in page
     assert '| SIMON | NEAR_RANDOM |' in md
     assert '| SKINNY | INCONCLUSIVE |' in md
     assert '| SPECK | PREDICTABLE |' in md
-    assert '# Routed64 三算法 R4 密文预测' in md
+    assert '# Routed64 三算法 R3 密文预测' in md
     for text in (md, page):
-        assert '仅评估 R4（四轮）' in text
+        assert '本次仅评估 R3（三轮）' in text
+        assert f'上一批 R4（{config.R4_RUN_ID}）' in text
+        assert '同钥、同明文面板的探索性对照' in text
         assert '共 12 个' in text
-        assert all(old not in text for old in ('-r2-', '-r6-', '首个达标轮', '首个已测近随机轮'))
-    assert '| simon-r4-k01 | 模型 | 64/128 | 50.0000% | 0/2 | 0.0000% | 0.72123456 |' in md
-    assert '| simon-r4-k01 | TRAIN 常数 | 128/128 | 100.0000% | 2/2 | 100.0000% |' in md
+        assert all(old not in text for old in ('-r2-', '-r4-k', '-r6-', '首个达标轮',
+                                               '首个已测近随机轮', 'R4 判定',
+                                               'first_near_random_round'))
+    assert '| simon-r3-k01 | 模型 | 64/128 | 50.0000% | 0/2 | 0.0000% | 0.72123456 |' in md
+    assert '| simon-r3-k01 | TRAIN 常数 | 128/128 | 100.0000% | 2/2 | 100.0000% |' in md
     assert '[0.0000%, 100.0000%]' in md and '-0.59777778' in md
     assert 'row0' in md and 'row3' in md and 'high' in md and 'low' in md
-    assert '| simon-r4-k01 | 63 | 1/2 | 2/2 | 3/3 | 1 | 0.875' in md
+    assert '| simon-r3-k01 | 63 | 1/2 | 2/2 | 3/3 | 1 | 0.875' in md
     assert '12,345' in md and '12,300' in md
     assert 'do-not-render' not in md and 'do-not-render' not in page
     assert 'id="method-flow"' in page and 'id="test-accuracy"' in page
     assert 'id="train-curves"' in page and '.72345678' in page and '.45678912' in page
-    assert '| simon-r4-k01 | 3 | 21 | 0.45678912 |' in md
+    assert '| simon-r3-k01 | 3 | 21 | 0.45678912 |' in md
 
 
 @pytest.mark.parametrize('status, phase', [
@@ -162,7 +166,7 @@ def test_partial_status_preserves_committed_diagnostics_only(status: str, phase:
     assert f'| {slot} | 模型 |' in md
     assert f'| {other} | 模型 |' not in md
     assert 'id="test-accuracy"' in page
-    assert '| 算法 | R4 判定 |' not in md
+    assert '| 算法 | R3 判定 |' not in md
 
 
 @pytest.mark.parametrize('status, phase, reason', [
@@ -177,10 +181,11 @@ def test_later_slot_fault_keeps_earlier_commit(status: str, phase: str, reason: 
                  'boundary': None},
     }, status))
     flow = (
-        '首个 TRAIN 前重开私有合成钥档并验证 SHA-256。',
+        '只读重开上一批 R4 的私有合成钥档并验证固定 SHA-256。',
+        '核对分域且互不重叠的 TRAIN、TEST 明文 SHA-256 后，才开放标签。',
         '每槽独立拟合，保存并严格回读 e100 检查点后激活该槽。',
         '本槽同钥 TEST 评分与激活证据原子提交后，才开始下一槽。',
-        '6 槽全部成功才汇总 R4 的双钥判定。',
+        '6 槽全部成功才汇总 R3 的双钥判定。',
     )
     for text in (md, page):
         positions = [text.index(step) for step in flow]
@@ -188,13 +193,13 @@ def test_later_slot_fault_keeps_earlier_commit(status: str, phase: str, reason: 
         assert '全体回读通过后' not in text
         assert f'{status} / {phase} / {reason}' in text
         assert '中止或失败时，仅展示已提交的逐槽 TEST 评分。' in text
-        assert '未记录完整成功矩阵的 R4 判定。' in text
+        assert '未记录完整成功矩阵的 R3 判定。' in text
     assert f'| {scored} | 模型 |' in md
     assert f'| {interrupted} | 模型 |' not in md
     assert f'<th scope="row">{scored}</th><td>模型</td>' in page
     assert f'<th scope="row">{interrupted}</th><td>模型</td>' not in page
     assert f'| {interrupted} | 1 | 7 | 0.62500000 |' in md
-    assert '| 算法 | R4 判定 |' not in md
+    assert '| 算法 | R3 判定 |' not in md
 
 
 @pytest.mark.parametrize('incomplete', ['scores', 'activated', 'boundary', 'unmeasured', 'extra'])
@@ -217,26 +222,26 @@ def test_success_requires_complete_configured_matrix(incomplete: str) -> None:
     md, _, _ = _render(_saved({'phase': 'COMPLETE', 'test': {
         'keys': keys, 'activated': activated, 'boundary': boundary,
     }}, 'SUCCEEDED'))
-    assert '| 算法 | R4 判定 |' not in md
-    assert '| simon-r4-k01 | 模型 |' in md
+    assert '| 算法 | R3 判定 |' not in md
+    assert '| simon-r3-k01 | 模型 |' in md
     assert 'simon-r2-k01' not in md
 
 
 @pytest.mark.parametrize('decision, first', [
-    ('NEAR_RANDOM', None), ('NEAR_RANDOM', 2), ('NEAR_RANDOM', 6), ('INCONCLUSIVE', 4),
+    ('NEAR_RANDOM', None), ('NEAR_RANDOM', 2), ('NEAR_RANDOM', 6), ('INCONCLUSIVE', 3),
 ])
 def test_inconsistent_first_near_random_preserves_complete_scores(
     decision: str, first: int | None,
 ) -> None:
     boundary = _boundary()
     simon = cast(dict[str, Record], boundary['ciphers'])['simon']
-    simon['rounds'] = {'4': decision}
+    simon['rounds'] = {'3': decision}
     simon['first_near_random_round'] = first
     md, page, _ = _render(_saved({'phase': 'COMPLETE', 'test': {
         'keys': {s: _score(config.CELLS[s][0]) for s in config.SLOTS},
         'activated': dict.fromkeys(config.SLOTS, True), 'boundary': boundary,
     }}, 'SUCCEEDED'))
-    assert all('未记录完整成功矩阵的 R4 判定。' in text for text in (md, page))
+    assert all('未记录完整成功矩阵的 R3 判定。' in text for text in (md, page))
     for slot in config.SLOTS:
         for label in ('模型', 'TRAIN 常数'):
             assert f'| {slot} | {label} |' in md
@@ -254,7 +259,7 @@ def test_minimal_write_failure_accepts_only_literal_same_slot_activation() -> No
     assert f'| {first} | 模型 |' in md
     for slot in (integer, truthy, absent, activated_only):
         assert f'| {slot} | 模型 |' not in md
-    assert '| 算法 | R4 判定 |' not in md
+    assert '| 算法 | R3 判定 |' not in md
     assert 'id="train-curves"' not in page
 
 

@@ -37,14 +37,13 @@ def test_fixed_recipe() -> None:
     assert recipe['train_presentations_cap'] == 314_572_800
     assert recipe['test_forward_rows_cap'] == 393_216
     assert recipe['kat_real_blocks'] == 3
-    assert recipe['run_id'] == 'innovation2-routed64-r4-20261206'
-    assert recipe['method'] == 'direct-block-routed64-r4-v1'
-    assert recipe['wall_seconds'] == 15 * 3600
-    assert 'per cipher at R4' in str(recipe['key_policy'])
-    assert 'private archive readback' in str(recipe['key_policy'])
-    assert 'archive SHA-256 retained with committed TEST evidence' in str(recipe['key_policy'])
+    assert recipe['run_id'] == 'innovation2-routed64-r3-20261206'
+    assert recipe['method'] == 'direct-block-routed64-r3-v1'
+    assert recipe['wall_seconds'] == 12 * 3600
+    assert 'reuse the two synthetic keys per cipher from R4' in str(recipe['key_policy'])
+    assert 'verify the archive and both plaintext panels before TRAIN' in str(recipe['key_policy'])
     assert recipe['test_admission'] == 'per-slot strict e100 checkpoint readback and CPU restore'
-    assert recipe['label'] == 'same-key R4 absolute ciphertext, MSB0'
+    assert recipe['label'] == 'same-key R3 absolute ciphertext, MSB0'
     assert recipe['panel'] == {
         'encoding': 'SHAKE_LE64', 'seed': 20261204, 'disjoint': True,
         'train_domain': 'cipher-lab/routed64-frontier/train/v1',
@@ -54,16 +53,35 @@ def test_fixed_recipe() -> None:
     assert recipe['output_bytes'] == 2**30 and recipe['rss_bytes'] == 8 * 2**30
     assert recipe['checkpoint_bytes'] == 64 * 2**20
     assert recipe['fits'] == 6 and recipe['retry_count'] == recipe['dev_selections'] == 0
+    assert (recipe['train_rows'], recipe['test_rows'], recipe['epochs']) == (524_288, 65_536, 100)
+    assert config.INIT_SEED == 73 and recipe['order_seed'] == 20261201
+    assert recipe['optimizer'] == {
+        'name': 'RMSprop', 'lr': .001, 'alpha': .9, 'eps': 1e-7, 'momentum': 0.,
+        'centered': False, 'weight_decay': 0., 'foreach': False,
+    }
     assert json.loads((_ROOT / _CONFIG).read_bytes()) == recipe
 
 
-def test_recipe_has_only_four_round_slots() -> None:
-    slots = tuple(f'{c}-r4-k{k:02d}' for c in ('simon', 'skinny', 'speck') for k in (1, 2))
+def test_recipe_pins_r4_match_metadata() -> None:
+    archive = '9457dbe37887472862a236a8000c8b8dc1d7136e7ad39b4cdcf7523e2a1ad6e6'
+    train = 'e2fc03fa9bd4dfb5cbf0572977c039f52e9ae5ce376236491e9d23afd03255d8'
+    test = 'f7f7390e1d8ae7716575f855ec8459f42f428d26f81d373da6266a022979dc1e'
+    assert config.KEY_ARCHIVE_SHA256 == archive
+    assert config.TRAIN_PLAINTEXT_SHA256 == train
+    assert config.TEST_PLAINTEXT_SHA256 == test
+    assert config.recipe()['matched_r4'] == {
+        'run_id': 'innovation2-routed64-r4-20261206', 'key_archive_sha256': archive,
+        'train_plaintext_sha256': train, 'test_plaintext_sha256': test,
+    }
+
+
+def test_recipe_has_only_three_round_slots() -> None:
+    slots = tuple(f'{c}-r3-k{k:02d}' for c in ('simon', 'skinny', 'speck') for k in (1, 2))
     assert config.SLOTS == slots
-    assert config.ROUNDS == (4,)
-    assert config.recipe()['rounds'] == [4]
-    assert config.PARAMETERS == {('simon', 4): 5_643_814, ('skinny', 4): 7_335_964,
-                                 ('speck', 4): 6_050_164}
+    assert config.ROUNDS == (3,)
+    assert config.recipe()['rounds'] == [3]
+    assert config.PARAMETERS == {('simon', 3): 4_131_364, ('skinny', 3): 5_260_264,
+                                 ('speck', 3): 4_402_264}
 
 
 def test_model_counts_match_recipe() -> None:
@@ -87,7 +105,7 @@ def test_runtime_restores_cpu_weights_and_rejects_other_slots(
     made: list[nn.Linear] = []
 
     def build(cipher: str, rounds: int, seed: int) -> nn.Module:
-        assert (cipher, rounds, seed) == ('simon', 4, config.INIT_SEED)
+        assert (cipher, rounds, seed) == ('simon', 3, config.INIT_SEED)
         model = nn.Linear(2, 1, device='cpu', dtype=torch.float32)
         made.append(model)
         return model
@@ -97,7 +115,7 @@ def test_runtime_restores_cpu_weights_and_rejects_other_slots(
         return tuple(parameters)
 
     monkeypatch.setattr(torch.optim, 'RMSprop', optimizer)
-    monkeypatch.setitem(config.PARAMETERS, ('simon', 4), 3)
+    monkeypatch.setitem(config.PARAMETERS, ('simon', 3), 3)
     make = runtime.engine_factory(torch.device('cpu'), build=build, wiring_sha=lambda _: 'a' * 64)
     arm: dict[str, object] = {}
     engine = make(first, arm)
@@ -226,8 +244,8 @@ def _expected_test(slots: tuple[str, ...], *, complete: bool = False,
                               'key_archive_sha256': _ARCHIVE_SHA}
     if complete:
         test['boundary'] = {
-            'tested_rounds': [4],
-            'ciphers': {name: {'rounds': {'4': 'INCONCLUSIVE'}, 'first_near_random_round': None}
+            'tested_rounds': [3],
+            'ciphers': {name: {'rounds': {'3': 'INCONCLUSIVE'}, 'first_near_random_round': None}
                         for name in ('simon', 'skinny', 'speck')},
         }
     if forwarded is not None:
@@ -539,7 +557,7 @@ def test_owned_cycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
         for slot in slots:
             assert (f'| {slot} | 模型 | 96/192 |' in markdown) is (slot in committed_slots)
             assert (f'| {slot} | 0 | 3/3 | 3/3 | 0/5 |' in markdown) is (slot in committed_slots)
-        assert ('| 算法 | R4 判定 |' in markdown) is (fault is None)
+        assert ('| 算法 | R3 判定 |' in markdown) is (fault is None)
         if fault == 'write-second':
             assert '| TEST 前向行 | 6 | 6 |' in markdown
             assert '| TRAIN 呈现 | 20 | 20 |' in markdown

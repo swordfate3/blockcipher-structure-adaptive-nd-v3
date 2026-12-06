@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
 _NAMESPACE = 'cipher_lab_plugins.direct_block.routed64_frontier'
 _CIPHERS = ('simon', 'skinny', 'speck')
-_SLOT, _OTHER = 'simon-r4-k01', 'simon-r4-k02'
+_SLOT, _OTHER = 'simon-r3-k01', 'simon-r3-k02'
 _TRAIN = (0x0123456789ABCDEF, 1 << 63, 7, 19, 0)
 _TEST = (0xFEDCBA9876543210, 91, 2**64 - 1)
 _KEYS = (bytes(range(16)), bytes(range(16, 32)), bytes(range(32, 40)), bytes(range(40, 48)),
@@ -74,6 +74,8 @@ def _bits(words: tuple[int, ...]) -> list[list[int]]:
 def subject(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     monkeypatch.setattr(config, 'TRAIN_ROWS', len(_TRAIN))
     monkeypatch.setattr(config, 'TEST_ROWS', len(_TEST))
+    monkeypatch.setattr(config, 'TRAIN_PLAINTEXT_SHA256', sha256(_packed(_TRAIN)).hexdigest())
+    monkeypatch.setattr(config, 'TEST_PLAINTEXT_SHA256', sha256(_packed(_TEST)).hexdigest())
     return importlib.import_module(f'{_NAMESPACE}.data')
 
 
@@ -84,7 +86,9 @@ def archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     path.write_bytes(b''.join(_KEYS))
     path.chmod(0o600)
     monkeypatch.setenv('ROUTED64_KEY_ARCHIVE', str(path))
-    monkeypatch.setenv('ROUTED64_KEY_ARCHIVE_SHA256', sha256(b''.join(_KEYS)).hexdigest())
+    digest = sha256(b''.join(_KEYS)).hexdigest()
+    monkeypatch.setattr(config, 'KEY_ARCHIVE_SHA256', digest)
+    monkeypatch.setenv('ROUTED64_KEY_ARCHIVE_SHA256', digest)
     return path
 
 
@@ -135,7 +139,7 @@ def _production(subject: ModuleType, meter: Meter) -> data.Panels:
     return cast('data.Panels', subject.production(meter))
 
 
-@pytest.mark.parametrize('extra_round', [False, True], ids=['r4', 'synthetic-cross-round'])
+@pytest.mark.parametrize('extra_round', [False, True], ids=['r3', 'synthetic-cross-round'])
 def test_shared_splits_fixed_keys_and_immutable_msb0_panels(
     subject: ModuleType, fakes: _Fakes, archive: Path, capsys: pytest.CaptureFixture[str],
     extra_round: bool,
@@ -232,14 +236,17 @@ def test_label_calls_respect_the_provider_chunk_cap(
 ) -> None:
     fakes = _Fakes(monkeypatch)
     monkeypatch.setattr(config, 'TRAIN_ROWS', 65_537)
-    fakes.streams['train'] = tuple(range(1, 65_538))
+    # Keep both cross-split rejections in the default fake TEST stream.
+    fakes.streams['train'] = (*range(100, 100 + 65_535), _TRAIN[0], _TRAIN[-1])
+    monkeypatch.setattr(config, 'TRAIN_PLAINTEXT_SHA256',
+                        sha256(_packed(fakes.streams['train'])).hexdigest())
     meter = _meter(cap=65_537)
     fakes.bind('simon', lambda points, key, rounds: points)
     panel = _production(subject, meter).panel(_SLOT, 'train')
     assert len(panel) == 65_537
     assert [len(points) for _, points, _, _ in fakes.calls] == [65_536, 1]
     assert fakes.calls[0][1] == fakes.streams['train'][:-1]
-    assert fakes.calls[1][1] == (65_537,)
+    assert fakes.calls[1][1] == fakes.streams['train'][-1:]
     _counts(meter, 65_537, 65_537)
 
 
@@ -290,7 +297,7 @@ def test_oracle_error_is_sanitized_and_fails_train(subject: ModuleType, fakes: _
     with pytest.raises(ValueError, match='^label oracle failed$') as error:
         panels.panel(_SLOT, 'train')
     assert error.value.__context__ is None and error.value.__cause__ is None
-    expected_calls = [(_TRAIN[:2], _KEY_WORDS[0], 4)]
+    expected_calls = [(_TRAIN[:2], _KEY_WORDS[0], 3)]
     assert leak_calls == expected_calls
     with pytest.raises(ValueError, match='already requested'):
         panels.panel(_SLOT, 'train')
@@ -323,7 +330,9 @@ def test_check_failure_after_last_chunk_keeps_train_ineligible(
     _counts(meter, 5, 5)
 
 
-@pytest.mark.parametrize('fault', ['path_env', 'sha_env', 'missing', 'sha', 'short', 'duplicate'])
+@pytest.mark.parametrize('fault', [
+    'path_env', 'sha_env', 'missing', 'sha', 'repinned', 'short', 'duplicate',
+])
 def test_archive_admission_precedes_sampling_or_oracles(
     subject: ModuleType, fakes: _Fakes, archive: Path, fault: str,
 ) -> None:
@@ -333,20 +342,49 @@ def test_archive_admission_precedes_sampling_or_oracles(
         fakes.monkeypatch.delenv('ROUTED64_KEY_ARCHIVE_SHA256')
     elif fault == 'missing':
         archive.unlink()
-    elif fault == 'sha':
-        fakes.monkeypatch.setenv('ROUTED64_KEY_ARCHIVE_SHA256', '0' * 64)
+    elif fault in ('sha', 'repinned'):
+        raw = b''.join(reversed(_KEYS[:2])) + b''.join(_KEYS[2:])
+        archive.write_bytes(raw)
+        if fault == 'repinned':
+            fakes.monkeypatch.setenv('ROUTED64_KEY_ARCHIVE_SHA256', sha256(raw).hexdigest())
     else:
         raw = b'bad' if fault == 'short' else b''.join((_KEYS[0], _KEYS[0], *_KEYS[2:]))
         archive.write_bytes(raw)
-        fakes.monkeypatch.setenv('ROUTED64_KEY_ARCHIVE_SHA256', sha256(raw).hexdigest())
+        digest = sha256(raw).hexdigest()
+        fakes.monkeypatch.setattr(config, 'KEY_ARCHIVE_SHA256', digest)
+        fakes.monkeypatch.setenv('ROUTED64_KEY_ARCHIVE_SHA256', digest)
 
-    oracle_lookups: list[bool] = []
-    fakes.monkeypatch.setattr(subject, '_oracles', lambda: oracle_lookups.append(True))
+    def forbidden(*args: object) -> None:
+        pytest.fail('archive admission must precede sampling and oracle loading')
+
+    if fault in ('sha_env', 'repinned'):
+        fakes.monkeypatch.setattr(subject.key_archive, 'read', forbidden)
+    fakes.monkeypatch.setattr(subject, '_oracles', forbidden)
     meter = _meter()
     with pytest.raises(ValueError, match='^invalid key archive$') as error:
         subject.production(meter)
     assert error.value.__context__ is None and error.value.__cause__ is None
-    assert not fakes.frames and not fakes.draws and not oracle_lookups
+    assert not fakes.frames and not fakes.draws and not fakes.calls
+    _counts(meter, 0, 0)
+
+
+@pytest.mark.parametrize('split', ['train', 'test'])
+def test_plaintext_mismatch_precedes_oracle_loading_and_labels(
+    subject: ModuleType, fakes: _Fakes, split: str, capsys: pytest.CaptureFixture[str],
+) -> None:
+    fakes.streams[split] = tuple(reversed(fakes.streams[split]))
+
+    def forbidden(*args: object) -> None:
+        pytest.fail('panel admission must precede oracle loading and labels')
+
+    fakes.monkeypatch.setattr(subject, '_oracles', forbidden)
+    fakes.monkeypatch.setattr(subject, '_label', forbidden)
+    meter = _meter()
+    with pytest.raises(ValueError, match=f'^{split.upper()} plaintext SHA-256 mismatch$'):
+        subject.production(meter)
+    assert len(fakes.frames) == (1 if split == 'train' else 2)
+    assert not fakes.draws and not fakes.calls
+    assert capsys.readouterr() == ('', '')
     _counts(meter, 0, 0)
 
 

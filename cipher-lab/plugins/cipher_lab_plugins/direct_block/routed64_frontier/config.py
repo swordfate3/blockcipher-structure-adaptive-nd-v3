@@ -9,15 +9,19 @@ from ..cube_compare import config as gpu
 from ..present_r3_matched import config as matched
 
 CIPHERS = ("simon", "skinny", "speck")
-ROUNDS = (4,)
+ROUNDS = (3,)
 KEYS = (1, 2)
 CELLS: dict[str, tuple[str, int, int]] = {
     f"{cipher}-r{rounds}-k{key:02d}": (cipher, rounds, key)
     for cipher in CIPHERS for rounds in ROUNDS for key in KEYS
 }
 SLOTS = tuple(CELLS)
-METHOD = "direct-block-routed64-r4-v1"
-RUN_ID = "innovation2-routed64-r4-20261206"
+METHOD = "direct-block-routed64-r3-v1"
+RUN_ID = "innovation2-routed64-r3-20261206"
+R4_RUN_ID = "innovation2-routed64-r4-20261206"
+KEY_ARCHIVE_SHA256 = '9457dbe37887472862a236a8000c8b8dc1d7136e7ad39b4cdcf7523e2a1ad6e6'
+TRAIN_PLAINTEXT_SHA256 = 'e2fc03fa9bd4dfb5cbf0572977c039f52e9ae5ce376236491e9d23afd03255d8'
+TEST_PLAINTEXT_SHA256 = 'f7f7390e1d8ae7716575f855ec8459f42f428d26f81d373da6266a022979dc1e'
 TRAIN_ROWS = 524_288
 TEST_ROWS = 65_536
 KAT_BLOCKS = 3
@@ -29,7 +33,7 @@ ORDER_SEED = 20261201
 SPLIT_SEED = 20261204
 TRAIN_DOMAIN = 'cipher-lab/routed64-frontier/train/v1'
 TEST_DOMAIN = 'cipher-lab/routed64-frontier/test/v1'
-WALL_SECONDS = 15 * 3600
+WALL_SECONDS = 12 * 3600
 CPU_SECONDS = 144 * 3600
 RSS_BYTES = 8 * 2**30
 OUTPUT_BYTES = 2**30
@@ -88,15 +92,18 @@ def recipe() -> dict[str, object]:
         'arms': {slot: {'cipher': cipher, 'rounds': rounds, 'key': key, 'init_seed': INIT_SEED,
                         'parameters': PARAMETERS[cipher, rounds]}
                  for slot, (cipher, rounds, key) in CELLS.items()},
-        'key_policy': ('two distinct OS-entropy synthetic keys per cipher at R4, '
-                       'with private archive readback before TRAIN and archive SHA-256 retained '
-                       'with committed TEST evidence'),
+        'key_policy': ('reuse the two synthetic keys per cipher from R4, '
+                       'verify the archive and both plaintext panels before TRAIN, '
+                       'and retain the archive SHA-256 with committed TEST evidence'),
+        'matched_r4': {'run_id': R4_RUN_ID, 'key_archive_sha256': KEY_ARCHIVE_SHA256,
+                       'train_plaintext_sha256': TRAIN_PLAINTEXT_SHA256,
+                       'test_plaintext_sha256': TEST_PLAINTEXT_SHA256},
         'train_rows': TRAIN_ROWS, 'test_rows': TEST_ROWS,
         'train_rows_shared': True, 'test_rows_shared': True,
         'panel': {'encoding': 'SHAKE_LE64', 'seed': SPLIT_SEED, 'train_domain': TRAIN_DOMAIN,
                   'test_domain': TEST_DOMAIN, 'disjoint': True},
         'model_input': 'MSB0 plaintext bits only',
-        'label': 'same-key R4 absolute ciphertext, MSB0',
+        'label': 'same-key R3 absolute ciphertext, MSB0',
         'architecture': {'lstm_layers': 2, 'lstm_width': 300, 'blocks': 'one per cipher round',
                          'bridges': 'cipher-specific public wiring between blocks',
                          'readout': 'last hidden state plus last block input token, then linear'},

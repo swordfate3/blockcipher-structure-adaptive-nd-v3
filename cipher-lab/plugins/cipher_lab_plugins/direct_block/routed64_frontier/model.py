@@ -142,8 +142,8 @@ def build(cipher: str, rounds: int, seed: int) -> nn.Module:
     """Construct a fresh CPU FP32 model while preserving the caller's RNG state."""
     if cipher not in _ROUTES:
         raise ValueError(f'unknown routed64 cipher: {cipher!r}')
-    if not isinstance(rounds, int) or rounds not in (2, 4, 6):
-        raise ValueError(f'routed64 rounds must be 2, 4 or 6, got {rounds!r}')
+    if not isinstance(rounds, int) or rounds not in (2, 3, 4, 6):
+        raise ValueError(f'routed64 rounds must be 2, 3, 4 or 6, got {rounds!r}')
     with torch.random.fork_rng(devices=[]), torch.device('cpu'):
         torch.default_generator.manual_seed(seed)
         return _RoutedLSTM(cipher, rounds)

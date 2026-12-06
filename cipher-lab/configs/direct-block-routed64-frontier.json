@@ -1,13 +1,13 @@
 {
-  "method": "direct-block-routed64-r4-v1",
-  "run_id": "innovation2-routed64-r4-20261206",
+  "method": "direct-block-routed64-r3-v1",
+  "run_id": "innovation2-routed64-r3-20261206",
   "slots": [
-    "simon-r4-k01",
-    "simon-r4-k02",
-    "skinny-r4-k01",
-    "skinny-r4-k02",
-    "speck-r4-k01",
-    "speck-r4-k02"
+    "simon-r3-k01",
+    "simon-r3-k02",
+    "skinny-r3-k01",
+    "skinny-r3-k02",
+    "speck-r3-k01",
+    "speck-r3-k02"
   ],
   "fits": 6,
   "ciphers": {
@@ -16,54 +16,60 @@
     "speck": "SPECK64/128"
   },
   "rounds": [
-    4
+    3
   ],
   "bits": 64,
   "arms": {
-    "simon-r4-k01": {
+    "simon-r3-k01": {
       "cipher": "simon",
-      "rounds": 4,
+      "rounds": 3,
       "key": 1,
       "init_seed": 73,
-      "parameters": 5643814
+      "parameters": 4131364
     },
-    "simon-r4-k02": {
+    "simon-r3-k02": {
       "cipher": "simon",
-      "rounds": 4,
+      "rounds": 3,
       "key": 2,
       "init_seed": 73,
-      "parameters": 5643814
+      "parameters": 4131364
     },
-    "skinny-r4-k01": {
+    "skinny-r3-k01": {
       "cipher": "skinny",
-      "rounds": 4,
+      "rounds": 3,
       "key": 1,
       "init_seed": 73,
-      "parameters": 7335964
+      "parameters": 5260264
     },
-    "skinny-r4-k02": {
+    "skinny-r3-k02": {
       "cipher": "skinny",
-      "rounds": 4,
+      "rounds": 3,
       "key": 2,
       "init_seed": 73,
-      "parameters": 7335964
+      "parameters": 5260264
     },
-    "speck-r4-k01": {
+    "speck-r3-k01": {
       "cipher": "speck",
-      "rounds": 4,
+      "rounds": 3,
       "key": 1,
       "init_seed": 73,
-      "parameters": 6050164
+      "parameters": 4402264
     },
-    "speck-r4-k02": {
+    "speck-r3-k02": {
       "cipher": "speck",
-      "rounds": 4,
+      "rounds": 3,
       "key": 2,
       "init_seed": 73,
-      "parameters": 6050164
+      "parameters": 4402264
     }
   },
-  "key_policy": "two distinct OS-entropy synthetic keys per cipher at R4, with private archive readback before TRAIN and archive SHA-256 retained with committed TEST evidence",
+  "key_policy": "reuse the two synthetic keys per cipher from R4, verify the archive and both plaintext panels before TRAIN, and retain the archive SHA-256 with committed TEST evidence",
+  "matched_r4": {
+    "run_id": "innovation2-routed64-r4-20261206",
+    "key_archive_sha256": "9457dbe37887472862a236a8000c8b8dc1d7136e7ad39b4cdcf7523e2a1ad6e6",
+    "train_plaintext_sha256": "e2fc03fa9bd4dfb5cbf0572977c039f52e9ae5ce376236491e9d23afd03255d8",
+    "test_plaintext_sha256": "f7f7390e1d8ae7716575f855ec8459f42f428d26f81d373da6266a022979dc1e"
+  },
   "train_rows": 524288,
   "test_rows": 65536,
   "train_rows_shared": true,
@@ -76,7 +82,7 @@
     "disjoint": true
   },
   "model_input": "MSB0 plaintext bits only",
-  "label": "same-key R4 absolute ciphertext, MSB0",
+  "label": "same-key R3 absolute ciphertext, MSB0",
   "architecture": {
     "lstm_layers": 2,
     "lstm_width": 300,
@@ -125,7 +131,7 @@
   "train_presentations_per_fit": 52428800,
   "train_presentations_cap": 314572800,
   "test_forward_rows_cap": 393216,
-  "wall_seconds": 54000,
+  "wall_seconds": 43200,
   "cpu_seconds": 518400,
   "rss_bytes": 8589934592,
   "output_bytes": 1073741824,

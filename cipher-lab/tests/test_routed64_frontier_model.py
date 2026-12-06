@@ -11,7 +11,7 @@ from torch import Tensor, nn
 from torch.autograd import forward_ad
 
 _CIPHERS = ('simon', 'skinny', 'speck')
-_ROUNDS = (2, 4, 6)
+_ROUNDS = (2, 3, 4, 6)
 _SHIFTED_ROWS = ((0, 1, 2, 3), (7, 4, 5, 6), (10, 11, 8, 9), (13, 14, 15, 12))
 _SKINNY_READS = ((0, 2, 3), (0,), (1, 2), (0, 2))
 
@@ -47,7 +47,7 @@ def test_wiring_identity() -> None:
         geometry.wiring_sha('present')
 
 
-@pytest.mark.parametrize(('cipher', 'rounds'), [('present', 2), ('simon', 3), ('speck', 8)])
+@pytest.mark.parametrize(('cipher', 'rounds'), [('present', 2), ('simon', 5), ('speck', 8)])
 def test_invalid_choice(cipher: str, rounds: int) -> None:
     with pytest.raises(ValueError, match='cipher|rounds'):
         model.build(cipher, rounds, seed=73)
