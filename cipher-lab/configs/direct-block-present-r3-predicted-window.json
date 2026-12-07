@@ -1,0 +1,129 @@
+{
+  "method": "direct-block-present80-r3-predicted-window-v1",
+  "run_id": "innovation2-present-r3-predicted-window-20261207",
+  "slots": [
+    "true",
+    "predicted"
+  ],
+  "fits": 2,
+  "cipher": "PRESENT-80",
+  "rounds": 3,
+  "key_id": "K01",
+  "key_batch_id": "innovation2-present80-r3-cross-key-20261201",
+  "key_batch_sha256": "a37bf7ad88a0d34bbf27609724a65bcf846ea61eac24ab920c8034f6f4fc49bc",
+  "scope": "exploratory model fidelity on one retained synthetic key and paired panel",
+  "label": "balanced same-round pair classes; true windows include final whitening",
+  "split_rows": {
+    "train": 32768,
+    "dev": 8192,
+    "test": 65536
+  },
+  "split_seed": 20261207,
+  "difference": 13631488,
+  "sampling": "public SHAKE domains; independent negative endpoints subject to rejection; distinct endpoints across all splits, excluding historical TRAIN/TEST",
+  "window_bits": 16,
+  "window_positions_msb0": [
+    0,
+    15
+  ],
+  "classifier_input": "left window followed by right window, hard bits only",
+  "predictor_input": "one plaintext per example, 64 MSB0 bits, FP32",
+  "predictor_source": {
+    "run_id": "innovation2-present80-r3-residual-stability-20261202",
+    "ref": "work/models/innovation2-present80-r3-residual-stability-20261202/k01-s73-residual.pt",
+    "sha256": "6816cf8ec7edd3572e3b49d50cf5632a41164a86b3d5e9f7aa578ab45e239168",
+    "checkpoint_identity": "direct-block-present80-r3-residual-stability-v1/k01-s73-residual",
+    "rounds": 3,
+    "slot": "k01-s73-residual",
+    "path_env": "PRESENT_R45_R3_CHECKPOINT",
+    "epoch": 100,
+    "weights": "complete network",
+    "updates": 0
+  },
+  "arms": {
+    "A": {
+      "slot": "true",
+      "train": "true",
+      "test": "true"
+    },
+    "B": {
+      "slot": "predicted",
+      "train": "predicted",
+      "test": "predicted"
+    },
+    "C": {
+      "slot": "true",
+      "train": null,
+      "test": "predicted"
+    }
+  },
+  "architecture": [
+    32,
+    128,
+    128,
+    1
+  ],
+  "hidden_activation": "ReLU",
+  "parameters": 20865,
+  "init_seed": 73,
+  "order_seed": 20261201,
+  "order": "shared SeedSequence([order_seed, zero_based_epoch])",
+  "epochs": 20,
+  "batch_size": 256,
+  "loss": "mean BCE with logits",
+  "optimizer": {
+    "name": "RMSprop",
+    "lr": 0.001,
+    "alpha": 0.9,
+    "eps": 1e-07,
+    "momentum": 0.0,
+    "centered": false,
+    "weight_decay": 0.0,
+    "foreach": false
+  },
+  "grad_clip": null,
+  "dtype": "FP32",
+  "amp": false,
+  "tf32": false,
+  "deterministic": true,
+  "cublas_workspace_config": ":16:8",
+  "prediction": "logits >= 0; ties predict 1",
+  "selection": "e20 only; one diagnostic DEV per fit",
+  "dev_selections": 0,
+  "test_admission": "both e20 checkpoints strictly restored and both DEV diagnostics saved",
+  "intervals": {
+    "method": "Hoeffding–Bonferroni",
+    "alpha": 0.05,
+    "family": 6,
+    "unit": "pair",
+    "equivalence_margin": 0.02,
+    "conditional_on": "one synthetic key, sampling and fitted models"
+  },
+  "kat_real_blocks": 16,
+  "count_caps": {
+    "real_blocks": 213008,
+    "null_words": 0,
+    "optimizer_updates": 5120,
+    "forward_rows": 1736704
+  },
+  "work_caps": {
+    "fits": 2,
+    "train_presentations": 1310720,
+    "dev_forward_pairs": 16384,
+    "test_forward_pairs": 196608,
+    "frozen_predictor_endpoints": 212992,
+    "label_blocks": 213008
+  },
+  "updates_per_fit": 2560,
+  "retry_count": 0,
+  "source_pin_env": "PRESENT_R3_PREDICTED_WINDOW_SOURCE_SHA256",
+  "wall_seconds": 3600,
+  "cpu_seconds": 14400,
+  "rss_bytes": 8589934592,
+  "output_bytes": 536870912,
+  "checkpoint_bytes": 33554432,
+  "gpu_device": "cuda:0",
+  "gpu_uuid": "GPU-f80e8056-5b1a-a0c7-9b34-fb86b20206d5",
+  "gpu_free_bytes_min": 17179869184,
+  "physical_gpu_index": 1
+}

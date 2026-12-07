@@ -60,7 +60,8 @@ def _run_owned(root: Path, run_id: str, recipe: dict[str, object], policy: Polic
                report: Callable[[dict[str, object]], dict[str, bytes]],
                work_summary: Callable[[Mapping[str, object], Mapping[str, object]],
                                       dict[str, object]],
-               enforce_failure_report_deadline: bool = False) -> int:
+               enforce_failure_report_deadline: bool = False,
+               recover_unreadable_run: bool = False) -> int:
     if run_id != expected_run_id:
         return _emit('FAILED', 'INVALID_RUN_ID', 2)
     try:
@@ -106,7 +107,16 @@ def _run_owned(root: Path, run_id: str, recipe: dict[str, object], policy: Polic
 
     if code:
         try:
-            previous = read_saved(root, run_id)
+            try:
+                previous = read_saved(root, run_id)
+            except ArtifactError as error:
+                if recover_unreadable_run and not store._sealed:
+                    # The reader verifies artifacts before returning the record.
+                    # Seal from the owner's last committed snapshot and skip reporting.
+                    reason = _artifact_reason(error, 'ARTIFACT_FAILED')
+                    store._failed(reason)
+                    return _emit('FAILED', reason, 4, meter)
+                raise
             if previous['status'] == 'RUNNING':
                 committed = _mapping(previous['summary'])
                 arms = _mapping(committed.get('arms', {}))
