@@ -9,6 +9,7 @@ import numpy as np
 from cipher_lab.artifacts import _MAX_FAILURE_EVIDENCE, RunStore, _encode
 from cipher_lab.execution import Meter
 
+from ...innovation1.prefix_bridge.config import Counts
 from ..fit import (
     Best,
     Engine,
@@ -42,12 +43,32 @@ class RoutedEngine(Engine, Protocol):
     def activate(self) -> None: ...
 
 
-def _predict(engine: RoutedEngine, test: Panel, meter: Meter, batch_size: int) -> Floats:
-    logits = np.empty((len(test), config.WIDTH), dtype=np.float32)
+class RunRecipe(Protocol):
+    SLOTS: tuple[str, ...]
+    CELLS: dict[str, tuple[str, int, int]]
+    EPOCHS: int
+    BATCH_SIZE: int
+    CHECKPOINT_BYTES: int
+    TRAIN_ROWS: int
+    TEST_ROWS: int
+    WIDTH: int
+    ORDER_SEED: int
+    INIT_SEED: int
+
+    def counts(self, fits: int = 0, *, kat: bool = False, train_panels: int = 0,
+               test_panels: int = 0, predictions: int = 0) -> Counts: ...
+
+    def work_summary(self, actual: Mapping[str, object], arms: Mapping[str, object], *,
+                     test_forwards: Mapping[str, int]) -> dict[str, object]: ...
+
+
+def _predict(engine: RoutedEngine, test: Panel, meter: Meter, batch_size: int,
+             width: int) -> Floats:
+    logits = np.empty((len(test), width), dtype=np.float32)
     for at in batch_indices(len(test), batch_size):
         meter.check()
         inputs, labels = test.batch(at)
-        if inputs.shape != (len(at), config.WIDTH) or labels.shape != inputs.shape:
+        if inputs.shape != (len(at), width) or labels.shape != inputs.shape:
             raise ValueError('invalid TEST batch shape')
         logits[at] = predict_batch(engine, inputs, labels, meter)
     logits.setflags(write=False)
@@ -57,9 +78,13 @@ def _predict(engine: RoutedEngine, test: Panel, meter: Meter, batch_size: int) -
 def run(meter: Meter, store: RunStore, summary: dict[str, object], *,
         gate: Callable[[Meter], None], make_panels: Callable[[Meter], Panels],
         make: Callable[[str, dict[str, object]], RoutedEngine],
-        measure: Callable[[str, Labels, Floats, Labels], dict[str, object]],
+        measure: Callable[[str, Labels, Floats, Labels], dict[str, object]] | None = None,
         aggregate: Callable[[Mapping[str, object]], dict[str, object]],
-        test_forwards: dict[str, int]) -> None:
+        test_forwards: dict[str, int], recipe: RunRecipe = config,
+        measure_slot: Callable[[str, str, Labels, Floats, Labels],
+                               dict[str, object]] | None = None) -> None:
+    if (measure is None) == (measure_slot is None):
+        raise ValueError('provide exactly one TEST scorer')
     arms: dict[str, dict[str, object]] = {}
     checkpoints: dict[str, Best] = {}
     results: dict[str, object] = {}
@@ -67,9 +92,9 @@ def run(meter: Meter, store: RunStore, summary: dict[str, object], *,
     test_summary: dict[str, object] = {'keys': results, 'activated': activated, 'boundary': None}
     summary.update(arms=arms, test=test_summary, active_slot=None, test_admitted=False)
     store._failure_evidence_key = 'test'
-    settings = FitSettings(config.EPOCHS, config.BATCH_SIZE, config.CHECKPOINT_BYTES,
+    settings = FitSettings(recipe.EPOCHS, recipe.BATCH_SIZE, recipe.CHECKPOINT_BYTES,
                            allow_partial_batch=True)
-    order = seeded_order(config.TRAIN_ROWS, config.ORDER_SEED)
+    order = seeded_order(recipe.TRAIN_ROWS, recipe.ORDER_SEED)
 
     def phase(name: str) -> None:
         summary['phase'] = name
@@ -102,10 +127,10 @@ def run(meter: Meter, store: RunStore, summary: dict[str, object], *,
 
     mark('KAT')
     check()
-    _checked_counts(meter, config.counts())
+    _checked_counts(meter, recipe.counts())
     gate(meter)
     check()
-    baseline = config.counts(kat=True)
+    baseline = recipe.counts(kat=True)
     _checked_counts(meter, baseline)
     summary['public_kat'] = 'PASSED'
     mark('PANELS')
@@ -122,8 +147,8 @@ def run(meter: Meter, store: RunStore, summary: dict[str, object], *,
         check()
         panel = panels.panel(slot, split)
         check()
-        rows = config.TRAIN_ROWS if split == 'train' else config.TEST_ROWS
-        if len(panel) != rows or panel.labels.shape != (rows, config.WIDTH):
+        rows = recipe.TRAIN_ROWS if split == 'train' else recipe.TEST_ROWS
+        if len(panel) != rows or panel.labels.shape != (rows, recipe.WIDTH):
             raise ValueError('invalid Routed64 panel shape')
         plaintext = panel.plaintext_sha256
         if plaintext_ids.setdefault(split, plaintext) != plaintext:
@@ -132,12 +157,12 @@ def run(meter: Meter, store: RunStore, summary: dict[str, object], *,
         arms[slot][f'{split}_label_sha256'] = panel.label_sha256
         return panel
 
-    for index, slot in enumerate(config.SLOTS):
-        cipher, rounds, key = config.CELLS[slot]
+    for index, slot in enumerate(recipe.SLOTS):
+        cipher, rounds, key = recipe.CELLS[slot]
         fits = index + 1
         arm: dict[str, object] = {
             'slot': slot, 'cipher': cipher, 'rounds': rounds, 'key': key,
-            'init_seed': config.INIT_SEED, 'epochs_completed': 0, 'fit_attempted': False,
+            'init_seed': recipe.INIT_SEED, 'epochs_completed': 0, 'fit_attempted': False,
             'fit_completed': False, 'best_reloaded': False, 'test_activated': False,
         }
         arms[slot] = arm
@@ -146,7 +171,7 @@ def run(meter: Meter, store: RunStore, summary: dict[str, object], *,
         test_summary.pop('work', None)
         mark('TRAIN_LABELS')
         train = load(slot, 'train')
-        _checked_counts(meter, config.counts(index, kat=True, train_panels=fits,
+        _checked_counts(meter, recipe.counts(index, kat=True, train_panels=fits,
                                             test_panels=index, predictions=index))
         mark('MODEL')
         check()
@@ -159,7 +184,7 @@ def run(meter: Meter, store: RunStore, summary: dict[str, object], *,
         if best[0] != f'model/{slot}.pt' or arm['epochs_completed'] != settings.epochs:
             raise ValueError('incomplete Routed64 fit')
         checkpoints[slot] = best
-        _checked_counts(meter, config.counts(fits, kat=True, train_panels=fits,
+        _checked_counts(meter, recipe.counts(fits, kat=True, train_panels=fits,
                                             test_panels=index, predictions=index))
         arm['fit_completed'] = True
         mark('FIT_COMPLETE')
@@ -172,12 +197,12 @@ def run(meter: Meter, store: RunStore, summary: dict[str, object], *,
         engine.activate()
         phase('TEST_LABELS')
         test = load(slot, 'test')
-        _checked_counts(meter, config.counts(fits, kat=True, train_panels=fits,
+        _checked_counts(meter, recipe.counts(fits, kat=True, train_panels=fits,
                                             test_panels=fits, predictions=index))
         phase('TEST_FORWARD')
         before = meter.snapshot()
         try:
-            logits = _predict(engine, test, meter, settings.batch_size)
+            logits = _predict(engine, test, meter, settings.batch_size, recipe.WIDTH)
         finally:
             # Attribute only this owner's TEST delta, including a failed batch.
             after = meter.snapshot()
@@ -186,15 +211,19 @@ def run(meter: Meter, store: RunStore, summary: dict[str, object], *,
                 delta = cast(int, after[counter]) - cast(int, before[counter])
                 test_forwards[stage] = test_forwards.get(stage, 0) + delta
         del engine
-        expected = config.counts(fits, kat=True, train_panels=fits,
+        expected = recipe.counts(fits, kat=True, train_panels=fits,
                                  test_panels=fits, predictions=fits)
         counts = _checked_counts(meter, expected)
-        test_summary['work'] = config.work_summary(counts, arms, test_forwards=test_forwards)
+        test_summary['work'] = recipe.work_summary(counts, arms, test_forwards=test_forwards)
         # Keep completed forwards even if measurement or the score commit fails.
         mark_test('TEST_FORWARDED', counts)
         phase('TEST_SCORE')
         check()
-        result = measure(cipher, train.labels, logits, test.labels)
+        if measure_slot is not None:
+            result = measure_slot(slot, cipher, train.labels, logits, test.labels)
+        else:
+            assert measure is not None
+            result = measure(cipher, train.labels, logits, test.labels)
         del train, logits, test
         check()
         counts = _checked_counts(meter, expected)
@@ -204,17 +233,17 @@ def run(meter: Meter, store: RunStore, summary: dict[str, object], *,
 
     summary['active_slot'] = None
     phase('FINALIZE')
-    if tuple(results) != config.SLOTS or tuple(checkpoints) != config.SLOTS:
+    if tuple(results) != recipe.SLOTS or tuple(checkpoints) != recipe.SLOTS:
         raise ValueError('incomplete Routed64 TEST matrix')
     verify_checkpoints()
     boundary = aggregate(results)
-    fits = len(config.SLOTS)
-    expected = config.counts(fits, kat=True, train_panels=fits, test_panels=fits, predictions=fits)
+    fits = len(recipe.SLOTS)
+    expected = recipe.counts(fits, kat=True, train_panels=fits, test_panels=fits, predictions=fits)
     # Recheck after aggregation, before publishing any boundary.
     verify_checkpoints()
     counts = _checked_counts(meter, expected)
     terminal = {**summary, 'phase': 'COMPLETE', 'test': {**test_summary, 'boundary': boundary},
-                'work': config.work_summary(counts, arms, test_forwards=test_forwards)}
+                'work': recipe.work_summary(counts, arms, test_forwards=test_forwards)}
     store.finalize({'status': 'SUCCEEDED', 'summary': terminal, 'counts': counts})
     summary.update(terminal)
 

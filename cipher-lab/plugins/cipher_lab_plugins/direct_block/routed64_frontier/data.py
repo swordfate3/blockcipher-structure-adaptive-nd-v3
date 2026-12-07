@@ -1,7 +1,7 @@
 """Bind the shared Routed64 plaintext splits to one-use label panels."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from hashlib import sha256
 from os import environ
@@ -56,19 +56,22 @@ def _key_words(raw: bytes) -> _Key:
     return unpack(f'>{len(raw) // 4}I', raw)[::-1]
 
 
-def _keys(meter: Meter, raw: bytes) -> tuple[dict[tuple[str, int], _Key],
-                                           dict[str, dict[str, str]]]:
-    keys: dict[tuple[str, int], _Key] = {}
+def _keys(
+    meter: Meter, raw: bytes, *, selected: set[tuple[str, int]] | None = None,
+) -> tuple[dict[tuple[str, int], bytes], dict[str, dict[str, str]]]:
+    keys: dict[tuple[str, int], bytes] = {}
     hashes: dict[str, dict[str, str]] = {}
     offset = 0
     for cipher, size in key_archive.KEY_LAYOUT:
-        hashes[cipher] = {}
         for index in (1, 2):
-            meter.check()
-            key_bytes = raw[offset:offset + size]
+            start = offset
             offset += size
-            keys[cipher, index] = _key_words(key_bytes)
-            hashes[cipher][f'k{index:02d}'] = sha256(key_bytes).hexdigest()
+            if selected is not None and (cipher, index) not in selected:
+                continue
+            meter.check()
+            key_bytes = raw[start:offset]
+            keys[cipher, index] = key_bytes
+            hashes.setdefault(cipher, {})[f'k{index:02d}'] = sha256(key_bytes).hexdigest()
     return keys, hashes
 
 
@@ -102,21 +105,35 @@ def _label(meter: Meter, oracle: _Oracle, points: Words, key: _Key, rounds: int)
     return r45.Panel(points, labels)
 
 
-def production(meter: Meter) -> Panels:
-    """Admit the pinned R4 inputs before opening any R3 label panels."""
+def production(meter: Meter, *, cells: Mapping[str, tuple[str, int, int]] | None = None,
+               key_sha256: Mapping[str, str] | None = None,
+               label_sha256: Mapping[tuple[str, str], str] | None = None) -> Panels:
+    """Admit the pinned archive and plaintext, with optional per-slot identity checks."""
     from . import config
 
     meter.check()
     archive_sha = config.KEY_ARCHIVE_SHA256
     if environ.get('ROUTED64_KEY_ARCHIVE_SHA256') != archive_sha:
         raise ValueError('invalid key archive')
+    active_cells = dict(config.CELLS if cells is None else cells)
     keys, key_hashes = _keys(meter, key_archive.read(
         Path(environ.get('ROUTED64_KEY_ARCHIVE', '')), archive_sha,
-    ))
+    ), selected=None if cells is None else {
+        (cipher, index) for cipher, _, index in active_cells.values()
+    })
+    if key_sha256 is not None and (key_sha256.keys() != active_cells.keys() or any(
+        key_hashes.get(cipher, {}).get(f'k{index:02d}') != key_sha256[slot]
+        for slot, (cipher, _, index) in active_cells.items()
+    )):
+        raise ValueError('key SHA-256 mismatch')
+    pinned_labels = None if label_sha256 is None else dict(label_sha256)
+    if pinned_labels is not None and pinned_labels.keys() != {
+        (slot, split) for slot in active_cells for split in ('train', 'test')
+    }:
+        raise ValueError('incomplete label SHA-256 pins')
     train_rows, test_rows = config.TRAIN_ROWS, config.TEST_ROWS
     if train_rows <= 0 or test_rows <= 0:
         raise ValueError('invalid plaintext split sizes')
-    cells = dict(config.CELLS)
     train = r45._sample_test(meter, exclude=(), domain=f'{_SPLIT_DOMAIN}/train/v1',
                              seed=_SPLIT_SEED, rows=train_rows)
     train_sha = sha256(train.astype('<u8', copy=False)).hexdigest()
@@ -147,7 +164,7 @@ def production(meter: Meter) -> Panels:
         if not active.acquire(blocking=False):
             raise ValueError('label panel request is not reentrant')
         try:
-            if (type(slot) is not str or slot not in cells
+            if (type(slot) is not str or slot not in active_cells
                     or type(split) is not str or split not in parts):
                 raise ValueError('invalid label panel')
             identity = slot, split
@@ -159,8 +176,11 @@ def production(meter: Meter) -> Panels:
             # final resource check fails. Only returned TRAIN panels open TEST.
             attempted.add(identity)
             meter.check()
-            cipher, rounds, index = cells[slot]
-            result = _label(meter, oracles[cipher], parts[split], keys[cipher, index], rounds)
+            cipher, rounds, index = active_cells[slot]
+            key = _key_words(keys[cipher, index])
+            result = _label(meter, oracles[cipher], parts[split], key, rounds)
+            if pinned_labels is not None and result.label_sha256 != pinned_labels[identity]:
+                raise ValueError(f'{split.upper()} label SHA-256 mismatch')
             meter.check()
             if split == 'train':
                 trained.add(slot)
@@ -171,13 +191,16 @@ def production(meter: Meter) -> Panels:
     return Panels(audit, panel)
 
 
-def gate(meter: Meter) -> None:
-    """Check the three public full-round vectors and fail on the first bad block."""
+def gate(meter: Meter, *, cells: Mapping[str, tuple[str, int, int]] | None = None) -> None:
+    """Check the public full-round vectors for the requested ciphers."""
     from . import config
 
-    if config.KAT_BLOCKS != len(_KATS):
+    ciphers = set(_KATS) if cells is None else {cipher for cipher, _, _ in cells.values()}
+    if (not ciphers or not ciphers.issubset(_KATS)
+            or (cells is None and config.KAT_BLOCKS != len(_KATS))):
         raise ValueError('invalid public KAT budget')
     oracles = _oracles()
     for cipher, (point, raw, rounds, expected) in _KATS.items():
-        _encrypt(meter, oracles[cipher], (point,), _key_words(raw), rounds, expected=expected)
+        if cipher in ciphers:
+            _encrypt(meter, oracles[cipher], (point,), _key_words(raw), rounds, expected=expected)
     meter.check()

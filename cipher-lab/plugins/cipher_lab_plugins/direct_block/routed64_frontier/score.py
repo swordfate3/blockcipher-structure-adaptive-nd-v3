@@ -29,16 +29,20 @@ def group_limits(cipher: str) -> dict[str, tuple[int, int]]:
     raise ValueError('unsupported cipher')
 
 
-def measure(cipher: str, train: Labels, logits: Floats, test: Labels) -> dict[str, object]:
+def measure(cipher: str, train: Labels, logits: Floats, test: Labels, *,
+            ci_family_size: int | None = None) -> dict[str, object]:
     """Compute each key's score with its own TRAIN baseline and TEST denominators."""
     from ..present_kimura.score import measure as kimura_measure
 
+    family = CI_FAMILY_SIZE if ci_family_size is None else ci_family_size
+    if type(family) is not int or family <= 0:
+        raise ValueError('invalid interval family size')
     limits = group_limits(cipher)
     # Reuse Kimura's validated counts and stable BCE, but use this recipe's CI family.
     overall = kimura_measure(train, logits, test)
     rows = len(test)
     # The average over each plaintext's 64 bits is one [0, 1] observation.
-    radius = sqrt(log(2 * CI_FAMILY_SIZE / .05) / (2 * rows))
+    radius = sqrt(log(2 * family / .05) / (2 * rows))
     scores: dict[str, object] = {}
     bce: dict[str, float] = {}
     per_bit: dict[str, object] = {'rows': rows, 'train_rows': len(train)}

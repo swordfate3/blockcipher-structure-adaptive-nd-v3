@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from functools import partial
+from typing import Protocol
 
 import torch
 from torch import nn
@@ -43,24 +44,37 @@ class RoutedEngine(_MatchedEngine):
         return super().predict(inputs)
 
 
+class EngineRecipe(Protocol):
+    CELLS: dict[str, tuple[str, int, int]]
+    PARAMETERS: dict[tuple[str, int], int]
+    INIT_SEED: int
+    METHOD: str
+    WIDTH: int
+    CHECKPOINT_BYTES: int
+
+
 def engine_factory(device: torch.device, *, build: Callable[[str, int, int], nn.Module],
-                   wiring_sha: Callable[[str], str],
+                   wiring_sha: Callable[[str], str], recipe: EngineRecipe = config,
+                   observe: Callable[[nn.Module, dict[str, object]], None] | None = None,
                    ) -> Callable[[str, dict[str, object]], RoutedEngine]:
+    # The fixed-XOR experiment inherits Routed64's RMSprop options verbatim.
     optimizer = partial(torch.optim.RMSprop, **config.optimizer_options())
 
     def make(slot: str, arm: dict[str, object]) -> RoutedEngine:
-        cipher, rounds, _ = config.CELLS[slot]
-        network = build(cipher, rounds, config.INIT_SEED)
+        cipher, rounds, _ = recipe.CELLS[slot]
+        network = build(cipher, rounds, recipe.INIT_SEED)
         parameters = sum(p.numel() for p in network.parameters() if p.requires_grad)
-        if parameters != config.PARAMETERS[cipher, rounds]:
+        if parameters != recipe.PARAMETERS[cipher, rounds]:
             raise ValueError('unexpected Routed64 parameter count')
         wiring = wiring_sha(cipher)
         if len(wiring) != 64 or any(c not in '0123456789abcdef' for c in wiring):
             raise ValueError('invalid Routed64 wiring SHA-256')
-        identity = f'{config.METHOD}/{slot}'
+        identity = f'{recipe.METHOD}/{slot}'
         arm.update(parameters=parameters, checkpoint_identity=identity, wiring_sha=wiring)
-        return RoutedEngine(network, device, identity=identity, width=config.WIDTH,
+        if observe is not None:
+            observe(network, arm)
+        return RoutedEngine(network, device, identity=identity, width=recipe.WIDTH,
                             optimizer_factory=optimizer, clip=None,
-                            checkpoint_bytes=config.CHECKPOINT_BYTES)
+                            checkpoint_bytes=recipe.CHECKPOINT_BYTES)
 
     return make

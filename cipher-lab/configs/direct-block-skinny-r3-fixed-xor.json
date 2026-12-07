@@ -1,0 +1,116 @@
+{
+  "method": "direct-block-skinny-r3-fixed-xor-v1",
+  "run_id": "innovation2-skinny-r3-fixed-xor-20261207",
+  "slots": [
+    "skinny-r3-k01",
+    "skinny-r3-k02"
+  ],
+  "fits": 2,
+  "ciphers": {
+    "skinny": "SKINNY-64/64"
+  },
+  "rounds": [
+    3
+  ],
+  "bits": 64,
+  "arms": {
+    "skinny-r3-k01": {
+      "cipher": "skinny",
+      "rounds": 3,
+      "key": 1,
+      "init_seed": 73,
+      "parameters": 4003872
+    },
+    "skinny-r3-k02": {
+      "cipher": "skinny",
+      "rounds": 3,
+      "key": 2,
+      "init_seed": 73,
+      "parameters": 4003872
+    }
+  },
+  "key_policy": "reuse the two R3 synthetic SKINNY keys from the R4 archive, verify both plaintext splits and slot key digests before TRAIN, and verify each label digest before returning its panel",
+  "matched_r4": {
+    "run_id": "innovation2-routed64-r4-20261206",
+    "key_archive_sha256": "9457dbe37887472862a236a8000c8b8dc1d7136e7ad39b4cdcf7523e2a1ad6e6",
+    "train_plaintext_sha256": "e2fc03fa9bd4dfb5cbf0572977c039f52e9ae5ce376236491e9d23afd03255d8",
+    "test_plaintext_sha256": "f7f7390e1d8ae7716575f855ec8459f42f428d26f81d373da6266a022979dc1e"
+  },
+  "train_rows": 524288,
+  "test_rows": 65536,
+  "train_rows_shared": true,
+  "test_rows_shared": true,
+  "panel": {
+    "encoding": "SHAKE_LE64",
+    "seed": 20261204,
+    "train_domain": "cipher-lab/routed64-frontier/train/v1",
+    "test_domain": "cipher-lab/routed64-frontier/test/v1",
+    "disjoint": true
+  },
+  "model_input": "MSB0 plaintext bits only",
+  "label": "same-key R3 absolute ciphertext, MSB0",
+  "architecture": {
+    "lstm_layers": 2,
+    "lstm_width": 300,
+    "blocks": "one per cipher round",
+    "bridges": "300→4→tanh→ShiftRows→fixed per-bit soft XOR→4→300",
+    "readout": "last hidden state plus last block input token, then linear"
+  },
+  "initialization": "independent cold start per slot with matched LSTM and readout values",
+  "order_seed": 20261201,
+  "order": "SeedSequence([order_seed, zero_based_epoch])",
+  "epochs": 100,
+  "batch_size": 250,
+  "keep_tail_batch": true,
+  "tail_batch_rows": 38,
+  "loss": "mean BCE with logits over all 64 ciphertext bits",
+  "dtype": "FP32",
+  "amp": false,
+  "tf32": false,
+  "grad_clip": null,
+  "optimizer": {
+    "name": "RMSprop",
+    "lr": 0.001,
+    "alpha": 0.9,
+    "eps": 1e-07,
+    "momentum": 0.0,
+    "centered": false,
+    "weight_decay": 0.0,
+    "foreach": false
+  },
+  "deterministic": true,
+  "cublas_workspace_config": ":16:8",
+  "selection": "final epoch only, no DEV",
+  "dev_selections": 0,
+  "test_admission": "per-slot strict e100 checkpoint readback and CPU restore",
+  "prediction": "logits >= 0; ties predict 1",
+  "constant": "TRAIN bitwise majority (ties 0); BCE uses TRAIN Jeffreys frequencies",
+  "primary_metric": "per-key bit accuracy and paired accuracy difference with 95% per-plaintext Hoeffding–Bonferroni simultaneous intervals",
+  "kat_real_blocks": 1,
+  "count_caps": {
+    "real_blocks": 1179649,
+    "null_words": 0,
+    "optimizer_updates": 419600,
+    "forward_rows": 104988672
+  },
+  "updates_per_fit": 209800,
+  "train_presentations_per_fit": 52428800,
+  "train_presentations_cap": 104857600,
+  "test_forward_rows_cap": 131072,
+  "wall_seconds": 14400,
+  "cpu_seconds": 172800,
+  "rss_bytes": 8589934592,
+  "output_bytes": 1073741824,
+  "checkpoint_bytes": 67108864,
+  "retry_count": 0,
+  "gpu_device": "cuda:0",
+  "gpu_uuid": "GPU-f80e8056-5b1a-a0c7-9b34-fb86b20206d5",
+  "physical_gpu_index": 1,
+  "gpu_free_bytes_min": 17179869184,
+  "comparison": {
+    "run_id": "innovation2-routed64-r3-20261206",
+    "run_sha256": "59330c45caa6a1b18f03cab126d2beed75db7c663484a94240adf3812ad3de46",
+    "exploratory": true,
+    "ci_family_size": 6
+  }
+}

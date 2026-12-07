@@ -59,7 +59,8 @@ def _run_owned(root: Path, run_id: str, recipe: dict[str, object], policy: Polic
                execute: Callable[[Meter, RunStore, dict[str, object]], None],
                report: Callable[[dict[str, object]], dict[str, bytes]],
                work_summary: Callable[[Mapping[str, object], Mapping[str, object]],
-                                      dict[str, object]]) -> int:
+                                      dict[str, object]],
+               enforce_failure_report_deadline: bool = False) -> int:
     if run_id != expected_run_id:
         return _emit('FAILED', 'INVALID_RUN_ID', 2)
     try:
@@ -118,17 +119,22 @@ def _run_owned(root: Path, run_id: str, recipe: dict[str, object], policy: Polic
         except (OSError, ArtifactError, KeyboardInterrupt):
             pass
 
+    # The terminal record is already sealed. Optional report checks cannot
+    # replace an existing FAILED or STOPPED outcome.
+    check_report = not code or enforce_failure_report_deadline
     try:
-        if not code:
+        if check_report:
             meter.check()
         saved = read_saved(root, run_id)
         if saved['status'] not in ('SUCCEEDED', 'FAILED', 'STOPPED'):
             raise ArtifactError('NOT_FINALIZED')
+        if code and enforce_failure_report_deadline:
+            meter.check()
         files = report(saved)
-        if not code:
+        if check_report:
             meter.check()
         store.write_report_files(files)
-        if not code:
+        if check_report:
             meter.check()
     except Stopped as error:
         if not code:
