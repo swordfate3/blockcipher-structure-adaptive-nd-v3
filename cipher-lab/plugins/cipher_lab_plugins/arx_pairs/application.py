@@ -6,17 +6,22 @@ import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from typing import NoReturn
+from typing import TYPE_CHECKING, NoReturn
 
-from .config import CARD_METHOD, RESNET_METHOD, Config, parse
+from .config import CARD_METHOD, RESNET_METHOD, SPN_RESNET_METHOD, Config, parse
+
+if TYPE_CHECKING:
+    from .saved import SavedPanels
+    from .saved_spn import SpnSavedPanels
 
 
-def _source(*, saved_panels: bool = False) -> dict[str, str]:
+def _source(*, saved_panels: bool = False, spn_panels: bool = False) -> dict[str, str]:
     from hashlib import sha256
 
     from cipher_lab_plugins.innovation1.source import no_reparse, source_identity
     result = source_identity()
-    names = ('config', 'application', 'training') + (('saved',) if saved_panels else ())
+    names = ('config', 'application', 'training') + (
+        ('saved_spn',) if spn_panels else ('saved',) if saved_panels else ())
     for name in names:
         path = no_reparse(Path(__file__).absolute().parent / f'{name}.py')
         result[f'cipher_lab_plugins/arx_pairs/{name}.py'] = sha256(path.read_bytes()).hexdigest()
@@ -31,6 +36,7 @@ def _run(config: Config, root: Path, run_id: str) -> int:
         render_arx,
         render_card_m_pairs,
         render_lea_resnet_pairs,
+        render_spn_resnet_pairs,
     )
     from cipher_lab_plugins.innovation1.resources import production_rss_bytes
 
@@ -40,9 +46,13 @@ def _run(config: Config, root: Path, run_id: str) -> int:
 
     from .training import run
 
-    resnet = config.method == RESNET_METHOD
-    panels = None
-    if resnet:
+    spn = config.method == SPN_RESNET_METHOD
+    resnet = config.method in (RESNET_METHOD, SPN_RESNET_METHOD)
+    panels: SavedPanels | SpnSavedPanels | None = None
+    if spn:
+        from .saved_spn import SpnSavedPanels
+        panels = SpnSavedPanels.bind(config, root, run_id)
+    elif resnet:
         from .saved import SavedPanels
         panels = SavedPanels.bind(config, root, run_id)  # Validate before claiming destination.
     tasks = config.tasks
@@ -66,12 +76,13 @@ def _run(config: Config, root: Path, run_id: str) -> int:
     meter = Meter(policy, Clocks(), production_rss_bytes)
     store = RunStore.claim(root, run_id, output_bytes=config.output_bytes, needs_models=True,
                            model_slots=slots,
-                           source_supplier=(lambda: _source(saved_panels=True)) if resnet
+                           source_supplier=(lambda: _source(spn_panels=True)) if spn
+                           else (lambda: _source(saved_panels=True)) if resnet
                            else _source)
     store.write_snapshot({'policy': policy.to_dict()})
     if resnet:
         result = run(config, store, meter, device=config.device, saved_panels=panels)
-        render = render_lea_resnet_pairs
+        render = render_spn_resnet_pairs if spn else render_lea_resnet_pairs
     else:
         import secrets
 

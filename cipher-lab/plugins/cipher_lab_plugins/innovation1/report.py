@@ -321,6 +321,79 @@ def render_lea_resnet_pairs(saved: dict[str, Any]) -> dict[str, bytes]:
             'source.json': json.dumps(source, sort_keys=True).encode()}
 
 
+def render_spn_resnet_pairs(saved: dict[str, Any]) -> dict[str, bytes]:
+    """Pure selected SPN report: historical M scores, never old model evaluation."""
+    summary = saved.get('summary') or {}
+    reuse = summary.get('reuse') or {}
+    baseline = reuse.get('baseline') or {}
+    cipher = ((saved.get('recipe') or {}).get('ciphers') or ['UNKNOWN'])[0]
+    identity = (summary.get('models') or {}).get(cipher+'-resnet-best') or {}
+    rows, bars, points = [], [], []
+    for i, (label, score) in enumerate((('M-best source', baseline.get('test')),
+            ('ResNet', (summary.get('test') or {}).get(cipher)))):
+        if score is None:
+            rows.append(f'|{label}|UNKNOWN|UNKNOWN|')
+        else:
+            rows.append(f'|{label}|{100*score["accuracy"]:.10f}%|{score["bce"]:.12f}|')
+            bars.append(f'<text x="0" y="{30+i*30}">{label}</text>'
+                f'<rect x="150" y="{18+i*30}" width="{300*score["accuracy"]:.3f}" '
+                'height="12" fill="#2463eb"/>')
+    for fit in summary.get('fits') or []:
+        for curve in fit.get('curves') or []:
+            values = [('DEV BCE', curve['dev']['bce'])] if curve.get('dev') else []
+            online = curve.get('train') or {}
+            if online.get('completed', 0) and online.get('unknown_losses') == 0:
+                values.append(('TRAIN online BCE', online['loss_sum']/online['completed']))
+            for label, value in values:
+                points.append(f'<circle cx="{30+curve["epoch"]*35}" '
+                    f'cy="{30+min(value, 2.)*50}" r="3"><title>'
+                    f'epoch={curve["epoch"]} {label}={value}</title></circle>')
+    method = ('spn-resnet-pairs-src-v1: PRESENT64/80 r7 Δ0xD00000 or SKINNY64/64 r8 '
+        'Δ0x2000, exactly one standalone fit. Raw C0/C1 full-width MSB0 [N,1,2,64] → '
+        '4×32 word channels → Conv1(4→32)/BN/ReLU → depth3 residual Conv3/BN/ReLU ×2 → '
+        'position-major flatten1024 → Dense64/BN/ReLU → logit. '
+        'author-resnet-connected-spn-v1, expected 85025 parameters; BN eps=.001 momentum=.01, '
+        'all 24 BN buffers mutable. No XOR, PRESENT P permutation or SKINNY backstep. '
+        'Strict earliest DEV best → original-instance persisted strict reload/freeze → late TEST. '
+        'Actual saved identity: '+json.dumps(identity, ensure_ascii=False, sort_keys=True))
+    limits = ('Matched-input, non-matched-budget exploratory, not blind: TEST previously observed. '
+        'Historical M jointly trained four ciphers, completed 18 epochs, selected epoch 10, '
+        '30-epoch cosine and macro-joint selection/early stopping; historical SKINNY used '
+        'public backstep. New candidates are independently selected 10-epoch fits, '
+        'not M retraining. M scores copied only from pinned JSON; original A TEST inputs reused, '
+        'not the different M rescored NPZ bytes. Old weights/logits never opened or recomputed; '
+        'no paired significance. Missing values and hard-crash unflushed progress UNKNOWN, '
+        'never zero. Single initialization, public reduced-round synthetic data, no full-round '
+        'break, per-key guarantee or exact paper reproduction. Zero new cipher blocks/private '
+        'entropy. No automatic promotion/retry. Fake engineering does not validate '
+        'GPU/RSS/numerics; FAILED/STOPPED is not negative science.')
+    evidence = json.dumps(dict(status=saved.get('status'), recipe=saved.get('recipe'),
+        summary=summary, counts=saved.get('counts'), source=saved.get('source'),
+        artifacts=saved.get('artifacts')), ensure_ascii=False, indent=2, allow_nan=False)
+    markdown = ('# SPN matched-input ResNet saved report\n\nRun: '+str(saved.get('run_id'))+
+        '\nStatus: '+str(saved.get('status', 'UNKNOWN'))+'\n\n## Method\n\n'+method+
+        '\n\nSource run / SHA: '+str(reuse.get('source_run_id', 'UNKNOWN'))+' / '+
+        str(reuse.get('source_run_sha256', 'UNKNOWN'))+
+        '\n\n|model|saved TEST ACC|saved TEST BCE|\n|---|---:|---:|\n'+'\n'.join(rows)+
+        '\n\n## Limits\n\n'+limits+'\n\n## Saved evidence\n\n```json\n'+evidence+'\n```\n')
+    flow = ('<svg viewBox="0 0 1200 90" role="img" aria-label="raw ResNet 4×32 flowchart">'
+        '<text x="0" y="25">raw C0/C1 MSB0 → 4×32 → Conv1/BN/ReLU → '
+        '3 residual Conv3 blocks → flatten1024 → Dense64/BN/ReLU → logit</text>'
+        '<text x="0" y="55">TRAIN/DEV → strict best/reload/freeze → late TEST; '
+        '85025 expected parameters</text></svg>')
+    charts = ('<svg viewBox="0 0 500 120" aria-label="saved TEST baseline comparison">'+
+              ''.join(bars)+'</svg>' if bars else '<p>TEST UNKNOWN</p>')
+    charts += ('<svg viewBox="0 0 500 300" aria-label="saved DEV and TRAIN online BCE">'+
+               ''.join(points)+'</svg>' if points else '<p>DEV / TRAIN curves UNKNOWN</p>')
+    page = ('<!doctype html><html lang="en"><meta charset="utf-8">'
+            '<title>SPN ResNet saved report</title>'+flow+charts+
+            '<pre>'+html.escape(markdown)+'</pre></html>')
+    source = dict(schema=1, run_id=saved['run_id'], run_ref=saved['run_ref'],
+                  run_sha256=saved['run_sha256'])
+    return {'report.md': markdown.encode(), 'index.html': page.encode(),
+            'source.json': json.dumps(source, sort_keys=True).encode()}
+
+
 def render(saved: dict[str, Any]) -> dict[str, bytes]:
     summary = saved['summary']
     rows = []

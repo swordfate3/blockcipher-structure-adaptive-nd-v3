@@ -56,6 +56,24 @@ Card-M 静态检查：`python -m cipher_lab check --plugin cipher_lab_plugins.ar
 独立待审节点 `tests/test_card_m_lea_gate.py::test_card_m_lea_numeric_gate` 显式标记 science，默认排除；仅 parent review 后单次 CPU FP32/1线程/CUDA隐藏调用，不加载 `plugin_isolation`（其全局 poison 不放行此 gate），不使用旧 ARX 授权 fixture。该节点实际原 SharedM/SPEC、raw pair1、LEA128 全宽、public13/三张128×9固定表；r10/r11各batch2人工确定 bit/label、各1更新，每项 step/post-update/post-reload 共3次forward，总2更新/12rows。只做内存codec严格原实例加载/固定表独立clone/逐值及输出exact验证、有限非零梯度与参数变化；技术import bootstrap仅fake字节，CPU accelerator路由不探测CUDA，无密码/私有熵/RSS/科学随机数据。协作wall/CPU各300s，不是OS硬限；失败停，不重跑。准备此节点不等于调用许可已花费。
 报告只读已存单模式 TEST 与 DEV/在线 TRAIN 曲线，缺失 UNKNOWN；缩减轮/local adaptation 与每 pair 独立 key 的限制不省略，无 ARX 晋级门槛。
 
+### PRESENT7 / SKINNY8 原始输入 ResNet（Task1 工程接线）
+
+显式入口 `cipher_lab_plugins.arx_pairs.application`，新 method/namespace
+`spn-resnet-pairs-src-v1`，配置 `configs/resnet-present-r7-matched.json` /
+`configs/resnet-skinny-r8-matched.json`。每份只选一个 cipher：PRESENT64/80 r7 Δ0xD00000
+或 SKINNY64/64 r8 Δ0x2000。原 `WordResNet(block_words=2)`，raw MSB0 C0/C1 → 4×32，
+85025 参数，不做 XOR/P permutation/SKINNY backstep；24 BN buffers 全部参与严格 checkpoint。
+TRAIN9M/DEV1M/TEST262144、10 epochs、batch5000/eval4096，各18000 updates，零新密码块。
+仅三个既有 source 字段固定 M 根/ID/SHA；A/K 根从 SHA 绑定的 M provenance 派生并核固定
+ID/SHA/bytes，不新增 Config 字段。启动只读 M/A JSON（SKINNY 另读 K，历史 RUNNING+READY
+有效），所选原面板到 split 边界才解码，TEST 在原实例 strict best reload/freeze 后才读。
+不打开旧权重/logits 或 M 的 rescored TEST NPZ，不每 batch 做源 IO。
+纯 saved 三文件报告保留 M-baseline 与曲线；历史 M 是四密码 joint、18 epochs 完成、
+epoch10 选中、30-epoch cosine，SKINNY 使用 public backstep，故是 **non-matched-budget
+exploratory / not blind**，不是匹配预算确认。两项未来独立 fit 已获用户批准，但本次只运行
+人工 NPZ/fake NN/构造与 state 检查；未执行真实 forward/update、历史 NPZ 解码、
+密码/私有熵/RSS/GPU 或 science gate。parent 单独负责后续 review/唯一数值门禁与启动。
+
 ### LEA10 ResNet 同面板读取（Task2 工程接线，非执行授权）
 
 `configs/lea-resnet-r10-matched.json` 是完整固定配方，显式入口仍是
