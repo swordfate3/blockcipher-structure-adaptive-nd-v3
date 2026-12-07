@@ -24,6 +24,7 @@ from cipher_lab.models.dedicated.speck_resnet import WordResNet
 from cipher_lab.representations.arx import build_wiring, wiring_identity
 from cipher_lab.representations.arx_input import encode_pairs
 from cipher_lab.representations.card_m import card_layout
+from cipher_lab.representations.input import public_backstep
 from cipher_lab.training.steps import (
     BestSelection,
     initialized_network,
@@ -32,7 +33,16 @@ from cipher_lab.training.steps import (
 )
 from cipher_lab.training_config import SharedMSpec
 
-from .config import CARD_METHOD, MODES, RESNET_METHOD, SPN_RESNET_METHOD, TASKS, Config, Task
+from .config import (
+    BACKSTEP_RESNET_METHOD,
+    CARD_METHOD,
+    MODES,
+    RESNET_METHOD,
+    SPN_RESNET_METHOD,
+    TASKS,
+    Config,
+    Task,
+)
 
 if TYPE_CHECKING:
     from .saved import SavedPanels
@@ -51,8 +61,9 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
         ) -> dict[str, Any]:
     tasks = config.tasks
     card = config.method == CARD_METHOD
-    spn = config.method == SPN_RESNET_METHOD
-    resnet = config.method in (RESNET_METHOD, SPN_RESNET_METHOD)
+    backstep = config.method == BACKSTEP_RESNET_METHOD
+    spn = config.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD)
+    resnet = config.method in (RESNET_METHOD, SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD)
     recipe, source = config.to_dict(), store.source_snapshot()
     frozen = canonical(recipe)
     summary: dict[str, Any] = dict(method=config.method, fits=[], test={}, wiring={}, reason='',
@@ -173,6 +184,10 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                     if spn:
                         graph.update(cipher=task.cipher, variant=task.variant, input_view='raw',
                                      xor=False, permutation=False, skinny_backstep=False)
+                    if backstep:
+                        graph.update(input_view='public-backstep', skinny_backstep=True,
+                                     backstep_rounds=task.rounds, pair_count=1,
+                                     xor=False, column_gather=False)
                     graph['sha256'] = sha256(canonical(graph).encode()).hexdigest()
                     summary['models'][slot] = graph
                     fixed_names = frozenset()  # All 24 BN buffers are mutable learned state.
@@ -210,6 +225,12 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                 template.update(trusted)
                 model.to(device=device, dtype=torch.float32)
                 forward: Callable[..., Any] = model
+                if backstep:
+                    def backstepped(bits: Any, _model: Any = model,
+                                    _rounds: int = task.rounds) -> Any:
+                        return _model(public_backstep(bits, _rounds, pair_count=1))
+
+                    forward = backstepped
                 if card:
                     public = tensor(layout.card)
 
@@ -244,7 +265,7 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                         try:
                             loss = train_step(model, tensor(train[indices]),
                                 tensor(labels[indices]), task, optimizer, meter, device=device,
-                                **({'forward': forward} if card else {}))
+                                **({'forward': forward} if card or backstep else {}))
                         except BaseException:
                             after = cast(int, meter.snapshot()['completed_optimizer_updates'])
                             delta = after - before

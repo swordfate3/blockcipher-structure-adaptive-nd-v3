@@ -10,6 +10,7 @@ METHOD = 'arx-pairs-src-v1'
 CARD_METHOD = 'card-m-pairs-src-v1'
 RESNET_METHOD = 'lea-resnet-pairs-src-v1'
 SPN_RESNET_METHOD = 'spn-resnet-pairs-src-v1'
+BACKSTEP_RESNET_METHOD = 'skinny-backstep-resnet-pairs-src-v1'
 MODES: tuple[Literal['generic', 'wired'], ...] = ('generic', 'wired')
 
 
@@ -60,13 +61,13 @@ class Config:
 
     @property
     def modes(self) -> tuple[Literal['generic', 'wired', 'card', 'resnet'], ...]:
-        if self.method in (RESNET_METHOD, SPN_RESNET_METHOD):
+        if self.method in (RESNET_METHOD, SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD):
             return ('resnet',)
         return ('card',) if self.method == CARD_METHOD else MODES
 
     @property
     def tasks(self) -> tuple[Task, ...]:
-        if self.method == SPN_RESNET_METHOD:
+        if self.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD):
             return (Task('PRESENT', 'PRESENT64/80', 7, (0, 0xD00000), 32),) if (
                 self.ciphers == ('PRESENT',)) else (
                     Task('SKINNY', 'SKINNY64/64', 8, (0, 0x2000), 32),)
@@ -98,8 +99,9 @@ def parse(value: object) -> Config:
         raise ValueError('INVALID_CONFIG')
     card = value.get('method') == CARD_METHOD
     resnet = value.get('method') == RESNET_METHOD
-    spn = value.get('method') == SPN_RESNET_METHOD
-    names = (('PRESENT', 'SKINNY') if spn else ('LEA',) if resnet else
+    backstep = value.get('method') == BACKSTEP_RESNET_METHOD
+    spn = value.get('method') == SPN_RESNET_METHOD or backstep
+    names = (('SKINNY',) if backstep else ('PRESENT', 'SKINNY') if spn else ('LEA',) if resnet else
              ('LEA', 'LED') if card else tuple(t.cipher for t in TASKS))
     ciphers = value.get('ciphers', None if card or resnet or spn else names)
     if spn and ciphers not in (['PRESENT'], ['SKINNY'], ('PRESENT',), ('SKINNY',)):
@@ -144,7 +146,8 @@ def parse(value: object) -> Config:
     if (any(getattr(config, s) % 2 for s in ('train', 'dev', 'test'))
             or config.train % config.batch or config.epochs > 100000
             or config.epochs * (config.train // config.batch) < 2
-            or config.method not in (METHOD, CARD_METHOD, RESNET_METHOD, SPN_RESNET_METHOD)
+            or config.method not in (METHOD, CARD_METHOD, RESNET_METHOD, SPN_RESNET_METHOD,
+                                     BACKSTEP_RESNET_METHOD)
             or config.namespace != config.method
             or config.device not in ('cpu', 'cuda:0')):
         raise ValueError('INVALID_CONFIG')

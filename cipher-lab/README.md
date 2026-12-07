@@ -74,6 +74,38 @@ exploratory / not blind**，不是匹配预算确认。两项未来独立 fit �
 人工 NPZ/fake NN/构造与 state 检查；未执行真实 forward/update、历史 NPZ 解码、
 密码/私有熵/RSS/GPU 或 science gate。parent 单独负责后续 review/唯一数值门禁与启动。
 
+### SKINNY8 public-backstep ResNet（Task1 仅工程接线）
+
+`configs/resnet-skinny-r8-backstep-matched.json` 使用原显式入口
+`cipher_lab_plugins.arx_pairs.application`，method/namespace 为
+`skinny-backstep-resnet-pairs-src-v1`，仅 SKINNY64/64 r8 Δ(0,8192)。
+相对 `resnet-skinny-r8-matched.json` 仅 method/namespace 改变；保留 TRAIN9M/DEV1M/
+TEST262144、10 epochs、batch5000/eval4096、原 init/sample/shuffle seeds 与全部资源预算。
+原 raw fit `spn-resnet-pairs-src-v1-skinny-r8-20261207-01` 已完成，不重训、不复评。
+
+唯一输入差异：batch FP32 bits → 既有 `public_backstep(bits, 8, pair_count=1)` 一次 →
+原 `WordResNet(block_words=2)`；无 XOR/column gather/public13/新网络。85025 参数、24 BN
+可变 buffers，仍经 core initialized_network/make_optimizer/train_step、最低 DEV BCE 最早 tie、
+原实例完整 strict reload/freeze 后才读取 TEST。闭包保存原模型对象，TRAIN/DEV/TEST 共用；
+完整面板仍 uint8，保存原 raw NPZ 字节与 raw checkpoint encoding，不声称保存变换后输入。
+`public_backstep` 默认 pair4 不变，仅 actual int 1/4 可用；算子算法仍只在 public input 模块。
+
+三个既有 source 字段仍绑定 M，无新 Config 字段。新 method 在 claim 前额外只读取一次
+raw `run.json`（28524 bytes，SHA256
+`aee90ae5f4f832a03bcd3f6dd75aaeb1951558ab6281607c90cd66acc6e6ed08`），
+固定 raw native 根 `G:\lxy\shared-m-cipher-nd-runs\20261207-resnet-skinny-r8-01`。
+核对成功状态、完整 recipe（仅 method/namespace 除外）、85025 raw graph、A/K/M 源身份与
+三 split pins、完成计数；所有源根含 raw 的 alias/reparse 在 claim 前拒绝。
+不调用历史 `read_saved`，不打开 raw weights/NPZ 或旧 logits；实际输入仍来自 A/K。
+纯 `render_skinny_backstep_resnet(saved)` 输出三个报告文件，对照绑定 raw JSON 的真实 TEST/
+TRAIN/DEV 曲线，不将 M 分数冒充 raw baseline。M 仅非匹配预算背景；缺失 UNKNOWN。
+TEST 已观察、单初始化、探索性 not blind，不是 formal SOTA、全轮破译或精确论文复现。
+
+本 Task1 只运行人工 JSON/NPZ、fake backstep/NN/train step/meter/RSS 接线与静态检查；
+未执行实际 backstep 数值、NN 前向/更新、历史二进制解码、cipher/private entropy/GPU/RSS。
+parent 独占独立 review/fresh、Task2 唯一数值门禁和后续科学执行；配置不构成授权。
+静态入口：`python -m cipher_lab check --plugin cipher_lab_plugins.arx_pairs.application --config configs/resnet-skinny-r8-backstep-matched.json`。
+
 ### LEA10 ResNet 同面板读取（Task2 工程接线，非执行授权）
 
 `configs/lea-resnet-r10-matched.json` 是完整固定配方，显式入口仍是

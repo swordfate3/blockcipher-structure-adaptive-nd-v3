@@ -96,18 +96,22 @@ class InputRepresentation(nn.Module):
         return RepresentedInput(raw, _input_channel(raw, public))
 
 
-def public_backstep(bits: torch.Tensor, rounds: int) -> torch.Tensor:
-    """Map [B,4,2,64] MSB-first binary input to the same shape/dtype/device.
+def public_backstep(bits: torch.Tensor, rounds: int, *, pair_count: int = 4) -> torch.Tensor:
+    """Map [B,pair_count,2,64] binary MSB0 input to the same shape/dtype/device.
+
+    Only actual integer pair counts 1 and 4 are supported; the default remains 4.
 
     Apply inverse MixColumns and inverse ShiftRows, then XOR the public round constant.
     Inverse S-boxes apply ONLY to the lower half, where no key was injected.
     This is not full round decryption, and accepts no secret/sample metadata.
     """
-    validate_bits(bits)
+    if type(pair_count) is not int or pair_count not in (1, 4):
+        raise ValueError("SKINNY public pair_count must be 1 or 4")
+    validate_bits(bits, pair_count=pair_count)
     if type(rounds) is not int or not 1 <= rounds <= 32:
         raise ValueError("SKINNY public rounds must be in 1..32")
     weights = torch.tensor([8, 4, 2, 1], device=bits.device)
-    cells = (bits.reshape(bits.shape[0], 4, 2, 16, 4).long() * weights).sum(-1)
+    cells = (bits.reshape(bits.shape[0], pair_count, 2, 16, 4).long() * weights).sum(-1)
     c = cells.long()
     # Invert MC: output rows were (a^c^d, a, b^c, a^c).
     a = c[..., 4:8]

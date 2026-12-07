@@ -8,7 +8,14 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn
 
-from .config import CARD_METHOD, RESNET_METHOD, SPN_RESNET_METHOD, Config, parse
+from .config import (
+    BACKSTEP_RESNET_METHOD,
+    CARD_METHOD,
+    RESNET_METHOD,
+    SPN_RESNET_METHOD,
+    Config,
+    parse,
+)
 
 if TYPE_CHECKING:
     from .saved import SavedPanels
@@ -36,6 +43,7 @@ def _run(config: Config, root: Path, run_id: str) -> int:
         render_arx,
         render_card_m_pairs,
         render_lea_resnet_pairs,
+        render_skinny_backstep_resnet,
         render_spn_resnet_pairs,
     )
     from cipher_lab_plugins.innovation1.resources import production_rss_bytes
@@ -46,8 +54,9 @@ def _run(config: Config, root: Path, run_id: str) -> int:
 
     from .training import run
 
-    spn = config.method == SPN_RESNET_METHOD
-    resnet = config.method in (RESNET_METHOD, SPN_RESNET_METHOD)
+    backstep = config.method == BACKSTEP_RESNET_METHOD
+    spn = config.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD)
+    resnet = config.method in (RESNET_METHOD, SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD)
     panels: SavedPanels | SpnSavedPanels | None = None
     if spn:
         from .saved_spn import SpnSavedPanels
@@ -82,7 +91,8 @@ def _run(config: Config, root: Path, run_id: str) -> int:
     store.write_snapshot({'policy': policy.to_dict()})
     if resnet:
         result = run(config, store, meter, device=config.device, saved_panels=panels)
-        render = render_spn_resnet_pairs if spn else render_lea_resnet_pairs
+        render = (render_skinny_backstep_resnet if backstep else
+                  render_spn_resnet_pairs if spn else render_lea_resnet_pairs)
     else:
         import secrets
 

@@ -394,6 +394,79 @@ def render_spn_resnet_pairs(saved: dict[str, Any]) -> dict[str, bytes]:
             'source.json': json.dumps(source, sort_keys=True).encode()}
 
 
+def render_skinny_backstep_resnet(saved: dict[str, Any]) -> dict[str, bytes]:
+    """Pure saved-JSON ablation report; raw comparator is not the historical M."""
+    summary = saved.get('summary') or {}
+    reuse = summary.get('reuse') or {}
+    raw = reuse.get('raw_baseline') or {}
+    rows, bars, points = [], [], []
+    for i, (label, score) in enumerate((('Raw ResNet source', raw.get('test')),
+            ('Backstep ResNet', (summary.get('test') or {}).get('SKINNY')))):
+        if score is None:
+            rows.append(f'|{label}|UNKNOWN|UNKNOWN|')
+        else:
+            rows.append(f'|{label}|{100*score["accuracy"]:.10f}%|{score["bce"]:.12f}|')
+            bars.append(f'<text x="0" y="{30+i*30}">{label}</text>'
+                f'<rect x="180" y="{18+i*30}" width="{300*score["accuracy"]:.3f}" '
+                'height="12" fill="#2463eb"/>')
+    fits = [('Raw ResNet', dict(curves=raw.get('curves') or []))]
+    fits += [('Backstep ResNet', fit) for fit in summary.get('fits') or []]
+    for i, (arm, fit) in enumerate(fits):
+        for curve in fit.get('curves') or []:
+            values = [('DEV BCE', curve['dev']['bce'])] if curve.get('dev') else []
+            online = curve.get('train') or {}
+            if online.get('completed', 0) and online.get('unknown_losses') == 0:
+                values.append(('TRAIN online BCE', online['loss_sum']/online['completed']))
+            for label, value in values:
+                points.append(f'<circle cx="{30+curve["epoch"]*35}" '
+                    f'cy="{30+i*70+min(value, 2.)*30}" r="3"><title>'
+                    f'{arm} epoch={curve["epoch"]} {label}={value}</title></circle>')
+    method = ('SKINNY64/64 r8 Δ(0,8192), one input-preprocess ablation: '
+        'raw C0/C1 MSB0 [N,1,2,64] → public_backstep(bits,8,pair_count=1) exactly once '
+        'per batch → original WordResNet(block_words=2), 4×32 → Conv1/BN/ReLU → '
+        'depth3 residual Conv3/BN/ReLU ×2 → position-major flatten1024 → '
+        'Dense64/BN/ReLU → logit. Expected 85025 parameters; BN eps=.001 momentum=.01; '
+        'all 24 BN buffers mutable, fixed names empty. No XOR or column gather/public13. '
+        'Core initialized_network/make_optimizer/train_step with bound forward; '
+        'strict earliest DEV best → same original instance strict reload/freeze → late TEST. '
+        'Stored checkpoints/panels retain raw encoding, not transformed bytes. '
+        'Actual saved identity: '+json.dumps(summary.get('models') or {}, sort_keys=True))
+    limits = ('Matched raw recipe except method/namespace; raw completed fit is never retrained '
+        'or evaluated again. Scores and curves copied only from bound public JSON. '
+        'TEST previously observed: exploratory, not blind. A single initialization, '
+        'not formal SOTA or exact paper reproduction; reduced-round synthetic data and '
+        'independent key per pair do not establish full-round breaks or cross-key guarantees. '
+        'M is context only, non-matched-budget: four-cipher joint training, 18 epochs, '
+        'epoch10 selection, 30-epoch cosine; not the raw ablation control. '
+        'No old logits/weights or paired significance recomputation. Missing results and '
+        'unflushed crash progress UNKNOWN, never zero. FAILED/STOPPED is not negative science. '
+        'No new cipher blocks/private entropy; fake engineering does not validate '
+        'backstep numerics, NN numerics, GPU or RSS; no automatic promotion/retry.')
+    evidence = json.dumps(dict(status=saved.get('status'), recipe=saved.get('recipe'),
+        summary=summary, counts=saved.get('counts'), source=saved.get('source'),
+        artifacts=saved.get('artifacts')), ensure_ascii=False, indent=2, allow_nan=False)
+    markdown = ('# SKINNY8 public-backstep ResNet saved comparison\n\nRun: '+
+        str(saved.get('run_id', 'UNKNOWN'))+'\nStatus: '+str(saved.get('status', 'UNKNOWN'))+
+        '\n\n## Method\n\n'+method+'\n\n|model|saved TEST ACC|saved TEST BCE|\n|---|---:|---:|\n'+
+        '\n'.join(rows)+'\n\n## Limits\n\n'+limits+
+        '\n\n## Saved evidence\n\n```json\n'+evidence+'\n```\n')
+    flow = ('<svg viewBox="0 0 1400 90" role="img" aria-label="public-backstep ResNet flow">'
+        '<text x="0" y="25">raw C0/C1 → public_backstep pair1 r8 once → 4×32 → '
+        'Conv1/BN/ReLU → residual depth3 → flatten1024 → Dense64/BN/ReLU → logit</text>'
+        '<text x="0" y="55">TRAIN/DEV → earliest best → original strict reload/freeze → '
+        'late TEST; 85025 parameters</text></svg>')
+    charts = ('<svg viewBox="0 0 600 120" aria-label="saved raw versus backstep TEST">'+
+              ''.join(bars)+'</svg>' if bars else '<p>TEST UNKNOWN</p>')
+    charts += ('<svg viewBox="0 0 600 300" aria-label="saved DEV and TRAIN online BCE">'+
+               ''.join(points)+'</svg>' if points else '<p>DEV / TRAIN curves UNKNOWN</p>')
+    page = ('<!doctype html><html lang="en"><meta charset="utf-8">'
+        '<title>SKINNY backstep saved report</title>'+flow+charts+
+        '<pre>'+html.escape(markdown)+'</pre></html>')
+    source = {key: saved.get(key, 'UNKNOWN') for key in ('run_id', 'run_ref', 'run_sha256')}
+    return {'report.md': markdown.encode(), 'index.html': page.encode(),
+            'source.json': json.dumps(dict(schema=1, **source), sort_keys=True).encode()}
+
+
 def render(saved: dict[str, Any]) -> dict[str, bytes]:
     summary = saved['summary']
     rows = []

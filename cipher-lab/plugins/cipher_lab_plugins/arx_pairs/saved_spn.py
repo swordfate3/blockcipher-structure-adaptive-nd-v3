@@ -18,7 +18,7 @@ from numpy.typing import NDArray
 
 from cipher_lab.artifacts import _decode, _validate
 
-from .config import SPN_RESNET_METHOD, Config
+from .config import BACKSTEP_RESNET_METHOD, SPN_RESNET_METHOD, Config
 
 # Exact public records, not a generic registry. A/K roots come only from pinned M JSON.
 M_ID = 'innovation1-four-task-card-10m-20261127-01'
@@ -34,6 +34,9 @@ K_TRAIN = FilePin(153012425, '78e6d1a219d3a20f5c3746ae5c45bfb14f33028f09a6cd13fa
 K_DEV = FilePin(17012423, 'ed8792908f1ddca0842e97a55153f02a1efe2467d2a588ae69feae199145441a')
 K_TEST = FilePin(6568697, '3a845204b3ccf3afb77b73625219fcd78b107155a9526406fe3693935f1f3c27')
 SPLITS = ('train', 'dev', 'test')
+RAW_ID = 'spn-resnet-pairs-src-v1-skinny-r8-20261207-01'
+RAW_PIN = FilePin(28524, 'aee90ae5f4f832a03bcd3f6dd75aaeb1951558ab6281607c90cd66acc6e6ed08')
+RAW_ROOT = r'G:\lxy\shared-m-cipher-nd-runs\20261207-resnet-skinny-r8-01'
 
 
 def _check() -> None:
@@ -76,6 +79,50 @@ def _source_record(info: dict[str, Any], run_id: str, pin: FilePin, root: str) -
              and info.get('record_ref', f'data/{run_id}/run.json') == f'data/{run_id}/run.json')
 
 
+def _raw_baseline(config: Config, root: Path, reuse: dict[str, Any]) -> dict[str, Any]:
+    """Bind only the pinned public JSON, never read_saved (which opens binaries)."""
+    with _pinned(no_reparse(root / 'data' / RAW_ID / 'run.json'),
+                 RAW_PIN, 1 << 20, _check) as stream:
+        raw = cast(dict[str, Any], _validate(_decode(stream.read()), RAW_ID))
+    recipe = dict(config.to_dict(), method=SPN_RESNET_METHOD, namespace=SPN_RESNET_METHOD)
+    summary = raw['summary']
+    _require(raw['status'] == 'SUCCEEDED' and canonical(raw['recipe']) == canonical(recipe)
+             and summary['method'] == SPN_RESNET_METHOD)
+    graph = dict(architecture='author-resnet-connected-spn-v1', block_words=2,
+        input_channels=4, word_bits=32, filters=32, depth=3, kernel_size=3,
+        stem_kernel_size=1, batch_norm=dict(eps=.001, momentum=.01, affine=True,
+        track_running_stats=True), flatten='position-major/channel-minor', hidden=64,
+        parameter_count=85025, cipher='SKINNY', variant='SKINNY64/64', input_view='raw',
+        xor=False, permutation=False, skinny_backstep=False)
+    graph['sha256'] = sha256(canonical(graph).encode()).hexdigest()
+    _require(summary['models'] == {'SKINNY-resnet-best': graph}
+             and canonical(summary['reuse']) == canonical(reuse))
+    updates = config.epochs * (config.train // config.batch)
+    rows = config.epochs * (config.train + config.dev) + config.test
+    _require(all(raw['counts'][f'{phase}_{name}'] == count
+                 for phase in ('attempted', 'completed')
+                 for name, count in (('optimizer_updates', updates), ('forward_rows', rows),
+                                     ('real_blocks', 0), ('null_words', 0))))
+    for split in SPLITS:
+        panel = reuse['panels'][split]
+        _require(raw['artifacts'].get(f'dataset/SKINNY-{split}.npz') == dict(
+            kind='dataset', bytes=panel['bytes'], sha256=panel['sha256']))
+    fits = summary['fits']
+    _require(len(fits) == 1 and fits[0]['id'] == 'SKINNY-resnet-best'
+             and type(fits[0]['best_epoch']) is int
+             and 1 <= fits[0]['best_epoch'] <= config.epochs
+             and len(fits[0]['curves']) == config.epochs
+             and summary['test']['SKINNY']['groups'] == config.test)
+    best = fits[0]
+    _require(best['ref'] == 'model/SKINNY-resnet-best.pt'
+             and raw['artifacts'][best['ref']]['kind'] == 'model'
+             and raw['artifacts'][best['ref']]['sha256'] == best['sha256'])
+    return dict(root=str(root), run_id=RAW_ID, record=asdict(RAW_PIN),
+                source=raw['source'], recipe=raw['recipe'], model=graph,
+                best={key: best[key] for key in ('id', 'best_epoch', 'best_bce', 'ref', 'sha256')},
+                curves=best['curves'], test=summary['test']['SKINNY'])
+
+
 @dataclass(frozen=True)
 class SpnSavedPanels:
     """Frozen selected references / detached provenance; no source weights or logits."""
@@ -90,13 +137,17 @@ class SpnSavedPanels:
 
     @classmethod
     def bind(cls, config: Config, destination_root: Path, destination_id: str) -> SpnSavedPanels:
-        _require(config.method == SPN_RESNET_METHOD and len(config.tasks) == 1
+        backstep = config.method == BACKSTEP_RESNET_METHOD
+        _require(config.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD)
+                 and (not backstep or config.ciphers == ('SKINNY',)) and len(config.tasks) == 1
                  and config.ciphers in (('PRESENT',), ('SKINNY',))
                  and config.source_run_id == M_ID and config.source_run_sha256 == M_PIN.sha256
                  and config.source_root is not None)
         mroot = no_reparse(Path(cast(str, config.source_root)))
         destination = no_reparse(destination_root)
-        if destination == mroot or destination_id in (M_ID, A_ID, K_ID):
+        rawroot = _root(RAW_ROOT) if backstep else None
+        if (destination == mroot or destination_id in (M_ID, A_ID, K_ID)
+                or (backstep and (destination == rawroot or destination_id == RAW_ID))):
             raise ValueError('SOURCE_DESTINATION_ALIAS')
         m = _record(mroot, M_ID, M_PIN, 'innovation1-four-task-card-10m-v1', 'SUCCEEDED')
         cipher = config.ciphers[0]
@@ -115,7 +166,8 @@ class SpnSavedPanels:
                          for split, pin in (('train', K_TRAIN), ('dev', K_DEV))))
         roots = [mroot, aroot, _root(ks['root'])]
         skinny = cipher == 'SKINNY'
-        if destination in roots or len(set(roots)) != len(roots):
+        if (destination in roots or len(set(roots)) != len(roots)
+                or (backstep and rawroot in roots)):
             raise ValueError('SOURCE_DESTINATION_ALIAS')
         a = _record(aroot, A_ID, A_PIN, 'innovation1-four-task-single-pair-v1', 'SUCCEEDED')
         mr, ms, ar, ass = m['recipe'], m['summary'], a['recipe'], a['summary']
@@ -207,6 +259,10 @@ class SpnSavedPanels:
                 selection=mr['selection'], optimizer=mr['optimizer'], tasks=mr['tasks']),
             test_previously_observed=True,
             comparison='matched-input, non-matched-budget exploratory, not blind')
+        if backstep:
+            assert rawroot is not None
+            reuse['raw_baseline'] = _raw_baseline(config, rawroot, reuse)
+            records.append((rawroot, RAW_ID))
         return cls(tuple(records), tuple(refs), canonical(reuse))
 
     def panel(self, split: str) -> tuple[bytes, NDArray[np.uint8], NDArray[np.uint8], str]:
