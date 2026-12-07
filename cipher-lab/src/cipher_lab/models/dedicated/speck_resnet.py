@@ -38,15 +38,23 @@ import torch
 from torch import Tensor, nn
 
 
-def word_channels(bits: Tensor) -> Tensor:
-    """Repartition FP32 [N,1,2,64] into C0L/C0R/C1L/C1R, preserving MSB order.
+def _validate_block_words(block_words: int) -> None:
+    if type(block_words) is not int or block_words not in (2, 4):
+        raise ValueError('block_words must be an actual int: 2 or 4')
 
+
+def word_channels(bits: Tensor, *, block_words: int = 2) -> Tensor:
+    """Repartition FP32 [N,1,2,32*block_words] into ordered 32-bit words.
+
+    Pair, word and MSB order are preserved (C0L/C0R/C1L/C1R by default).
     This is geometry only, not a binary-value check or an additional feature.
     """
+    _validate_block_words(block_words)
+    fullbits = 32 * block_words
     if (bits.layout != torch.strided or bits.dtype != torch.float32 or bits.ndim != 4
-            or bits.shape[0] < 1 or bits.shape[1:] != (1, 2, 64)):
-        raise ValueError('expected dense FP32 [N,1,2,64] with N > 0')
-    return bits.reshape(bits.shape[0], 4, 32)
+            or bits.shape[0] < 1 or bits.shape[1:] != (1, 2, fullbits)):
+        raise ValueError(f'expected dense FP32 [N,1,2,{fullbits}] with N > 0')
+    return bits.reshape(bits.shape[0], 2 * block_words, 32)
 
 
 def _conv(in_channels: int, kernel: int) -> nn.Sequential:
@@ -66,12 +74,14 @@ class _Residual(nn.Module):
         return inputs + cast(Tensor, self.layers(inputs))
 
 
-class SpeckResNet(nn.Module):
-    """Fixed 85,025-parameter graph: FP32 [N,1,2,64] -> [N,1] logits."""
+class WordResNet(nn.Module):
+    """Word-aligned graph: 85,025 parameters by default, 85,153 for 128 bits."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, block_words: int = 2) -> None:
+        _validate_block_words(block_words)
         super().__init__()
-        self.stem = _conv(4, 1)
+        self.block_words = block_words
+        self.stem = _conv(2 * block_words, 1)
         self.residual = nn.Sequential(*[_Residual() for _ in range(3)])
         self.head = nn.Sequential(
             nn.Linear(1024, 64, bias=True),
@@ -92,6 +102,13 @@ class SpeckResNet(nn.Module):
                 layer.reset_parameters()
 
     def forward(self, bits: Tensor) -> Tensor:
-        hidden = self.residual(self.stem(word_channels(bits)))
+        hidden = self.residual(self.stem(word_channels(bits, block_words=self.block_words)))
         flat = hidden.transpose(1, 2).reshape(bits.shape[0], 1024)
         return cast(Tensor, self.head(flat))
+
+
+class SpeckResNet(WordResNet):
+    """Backward-compatible 85,025-parameter SPECK graph with no geometry argument."""
+
+    def __init__(self) -> None:
+        super().__init__(block_words=2)

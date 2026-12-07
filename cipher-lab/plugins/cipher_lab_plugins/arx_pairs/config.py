@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import asdict, dataclass, fields
 from typing import Any, Literal
 
 METHOD = 'arx-pairs-src-v1'
 CARD_METHOD = 'card-m-pairs-src-v1'
+RESNET_METHOD = 'lea-resnet-pairs-src-v1'
 MODES: tuple[Literal['generic', 'wired'], ...] = ('generic', 'wired')
 
 
@@ -51,13 +53,19 @@ class Config:
     led_rounds: int | None = None
     led_difference: tuple[int, ...] | None = None
 
+    source_root: str | None = None
+    source_run_id: str | None = None
+    source_run_sha256: str | None = None
+
     @property
-    def modes(self) -> tuple[Literal['generic', 'wired', 'card'], ...]:
+    def modes(self) -> tuple[Literal['generic', 'wired', 'card', 'resnet'], ...]:
+        if self.method == RESNET_METHOD:
+            return ('resnet',)
         return ('card',) if self.method == CARD_METHOD else MODES
 
     @property
     def tasks(self) -> tuple[Task, ...]:
-        if self.method == CARD_METHOD:
+        if self.method in (CARD_METHOD, RESNET_METHOD):
             lea = TASKS[1]
             tasks = [Task(lea.cipher, lea.variant,
                           lea.rounds if self.lea_rounds is None else self.lea_rounds,
@@ -73,7 +81,8 @@ class Config:
         value = asdict(self)
         if self.ciphers == ('SPECK', 'LEA', 'CHAM'):
             del value['ciphers']  # Preserve the original default saved recipe.
-        for name in ('lea_rounds', 'led_rounds', 'led_difference'):
+        for name in ('lea_rounds', 'led_rounds', 'led_difference',
+                     'source_root', 'source_run_id', 'source_run_sha256'):
             if value[name] is None:
                 del value[name]
         return {**value, 'tasks': [asdict(task) for task in self.tasks], 'modes': list(self.modes)}
@@ -83,15 +92,27 @@ def parse(value: object) -> Config:
     if not isinstance(value, dict) or set(value) - {f.name for f in fields(Config)}:
         raise ValueError('INVALID_CONFIG')
     card = value.get('method') == CARD_METHOD
-    names = ('LEA', 'LED') if card else tuple(task.cipher for task in TASKS)
-    ciphers = value.get('ciphers', None if card else names)
+    resnet = value.get('method') == RESNET_METHOD
+    names = ('LEA',) if resnet else ('LEA', 'LED') if card else tuple(t.cipher for t in TASKS)
+    ciphers = value.get('ciphers', None if card or resnet else names)
+    sources = tuple(value.get(k) for k in ('source_root', 'source_run_id', 'source_run_sha256'))
+    if resnet:
+        root, run_id, digest = sources
+        if (not isinstance(root, str) or not root.strip()
+                or not isinstance(run_id, str)
+                or re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', run_id) is None
+                or not isinstance(digest, str) or re.fullmatch(r'[0-9a-f]{64}', digest) is None
+                or type(value.get('lea_rounds')) is not int or value['lea_rounds'] != 10):
+            raise ValueError('INVALID_CONFIG')
+    elif any(v is not None for v in sources):
+        raise ValueError('INVALID_CONFIG')
     if (not isinstance(ciphers, (list, tuple)) or not ciphers
             or any(not isinstance(name, str) for name in ciphers)
             or tuple(ciphers) != tuple(name for name in names if name in ciphers)):
         raise ValueError('INVALID_CONFIG')
     lea_rounds = value.get('lea_rounds')
     if lea_rounds is not None and (
-            not card or 'LEA' not in ciphers or type(lea_rounds) is not int
+            not (card or resnet) or 'LEA' not in ciphers or type(lea_rounds) is not int
             or lea_rounds not in (10, 11)):
         raise ValueError('INVALID_CONFIG')
     rounds, difference = value.get('led_rounds'), value.get('led_difference')
@@ -113,7 +134,8 @@ def parse(value: object) -> Config:
     if (any(getattr(config, s) % 2 for s in ('train', 'dev', 'test'))
             or config.train % config.batch or config.epochs > 100000
             or config.epochs * (config.train // config.batch) < 2
-            or config.method not in (METHOD, CARD_METHOD) or config.namespace != config.method
+            or config.method not in (METHOD, CARD_METHOD, RESNET_METHOD)
+            or config.namespace != config.method
             or config.device not in ('cpu', 'cuda:0')):
         raise ValueError('INVALID_CONFIG')
     for name in ('lr', 'wall_seconds', 'cpu_seconds'):

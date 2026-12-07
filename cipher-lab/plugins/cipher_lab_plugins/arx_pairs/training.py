@@ -6,7 +6,7 @@ import math
 from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from hashlib import sha256
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import torch
@@ -20,6 +20,7 @@ from cipher_lab.data.single_pair import sample_pairs
 from cipher_lab.execution import Meter, Stopped
 from cipher_lab.models import SharedM
 from cipher_lab.models.arx import ArxNet
+from cipher_lab.models.dedicated.speck_resnet import WordResNet
 from cipher_lab.representations.arx import build_wiring, wiring_identity
 from cipher_lab.representations.arx_input import encode_pairs
 from cipher_lab.representations.card_m import card_layout
@@ -31,7 +32,10 @@ from cipher_lab.training.steps import (
 )
 from cipher_lab.training_config import SharedMSpec
 
-from .config import CARD_METHOD, MODES, TASKS, Config, Task
+from .config import CARD_METHOD, MODES, RESNET_METHOD, TASKS, Config, Task
+
+if TYPE_CHECKING:
+    from .saved import SavedPanels
 
 SPEC = SharedMSpec(96, 96, 8, (3, 5, 7, 9, 11), 64, 16)
 
@@ -40,16 +44,21 @@ ENCODING = 'uint8-pair-big-endian-MSB0-2x4x32-v1'
 
 
 def run(config: Config, store: RunStore, meter: Meter, *, device: str,
-        oracles: Mapping[str, Callable[..., Any]], private_bytes: Callable[[int], bytes]
+        oracles: Mapping[str, Callable[..., Any]] | None = None,
+        private_bytes: Callable[[int], bytes] | None = None,
+        saved_panels: SavedPanels | None = None
         ) -> dict[str, Any]:
     tasks = config.tasks
     card = config.method == CARD_METHOD
+    resnet = config.method == RESNET_METHOD
     recipe, source = config.to_dict(), store.source_snapshot()
     frozen = canonical(recipe)
     summary: dict[str, Any] = dict(method=config.method, fits=[], test={}, wiring={}, reason='',
         crash_progress='Hard crash: unflushed in-memory batch progress is UNKNOWN, never zero.')
-    if card:
+    if card or resnet:
         summary['models'] = {}
+    if resnet and saved_panels is not None:
+        summary['reuse'] = saved_panels.reuse
     models: list[Any] = []
     forwards: list[Callable[..., Any]] = []
     optimizers: list[Any] = []  # Retain all selected original objects through TEST.
@@ -73,18 +82,27 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
 
     def panel(task: Task, task_index: int, split_index: int) -> tuple[Any, Any, str]:
         split = ('train', 'dev', 'test')[split_index]
-        ciphertext, labels = sample_pairs(getattr(config, split), task.difference,
-            task.word_bits, task.rounds, oracle=oracles[task.cipher], private_bytes=private_bytes,
-            rng=np.random.default_rng(np.random.SeedSequence(
-                [config.sample_seed, task_index, split_index])), meter=meter)
-        stream = io.BytesIO()
-        np.savez(stream, ciphertext=ciphertext, labels=labels, method=config.method,
-                 task=task.cipher, split=split, word_bits=task.word_bits, rounds=task.rounds)
-        raw = stream.getvalue()
-        digest = sha256(raw).hexdigest()  # Once at saved split boundary, never per batch.
+        if resnet:
+            if saved_panels is None:
+                raise ValueError('SAVED_PANELS_REQUIRED')
+            raw, ciphertext, labels, digest = saved_panels.panel(split)
+        else:
+            if oracles is None or private_bytes is None or task.cipher not in oracles:
+                raise ValueError('SAMPLING_INPUTS_REQUIRED')
+            ciphertext, labels = sample_pairs(getattr(config, split), task.difference,
+                task.word_bits, task.rounds, oracle=oracles[task.cipher],
+                private_bytes=private_bytes,
+                rng=np.random.default_rng(np.random.SeedSequence(
+                    [config.sample_seed, task_index, split_index])), meter=meter)
+            stream = io.BytesIO()
+            np.savez(stream, ciphertext=ciphertext, labels=labels, method=config.method,
+                     task=task.cipher, split=split, word_bits=task.word_bits, rounds=task.rounds)
+            raw = stream.getvalue()
+            digest = sha256(raw).hexdigest()  # Once at saved split boundary, never per batch.
         store.write_dataset(f'{task.cipher}-{split}', raw)
+        del raw
         bits = encode_pairs(ciphertext, words=len(task.difference), word_bits=task.word_bits)
-        if card:
+        if card or resnet:
             bits = np.ascontiguousarray(bits[:, :, :len(task.difference), :task.word_bits]
                                         ).reshape(len(bits), 1, 2, -1)
         return bits, labels, digest
@@ -124,14 +142,30 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
         guard()
         snapshot()
         for task in tasks:
-            task_index = (('LEA', 'LED').index(task.cipher) if card else TASKS.index(task))
+            task_index = (('LEA', 'LED').index(task.cipher) if card or resnet
+                          else TASKS.index(task))
             # Stable public sampling/shuffle domains, independent of subset selection.
             train, labels, train_digest = panel(task, task_index, 0)
             dev, dev_labels, dev_digest = panel(task, task_index, 1)
             for mode in config.modes:
                 slot = f'{task.cipher}-{mode}-best'
                 model: Any
-                if card:
+                fixed_names: frozenset[str]
+                if resnet:
+                    with torch.device('cpu'):
+                        model = initialized_network(lambda: WordResNet(block_words=4),
+                                                    config.init_seed)
+                    graph = dict(architecture='author-resnet-connected-lea-v1',
+                        block_words=4, input_channels=8, word_bits=32, filters=32,
+                        depth=3, kernel_size=3, stem_kernel_size=1,
+                        batch_norm=dict(eps=.001, momentum=.01, affine=True,
+                                        track_running_stats=True),
+                        flatten='position-major/channel-minor', hidden=64,
+                        parameter_count=sum(p.numel() for p in model.parameters()))
+                    graph['sha256'] = sha256(canonical(graph).encode()).hexdigest()
+                    summary['models'][slot] = graph
+                    fixed_names = frozenset()  # All 24 BN buffers are mutable learned state.
+                elif card:
                     layout = card_layout(task.cipher)
                     with torch.device('cpu'):
                         model = initialized_network(lambda: SharedM(SPEC,
@@ -146,7 +180,7 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                     summary['models'][slot] = graph
                     fixed_names = frozenset(f'stems.{name}.indices' for name, _ in layout.tables)
                 else:
-                    if task.cipher == 'LED' or mode == 'card':
+                    if task.cipher == 'LED' or mode not in ('generic', 'wired'):
                         raise ValueError('INVALID_CONFIG')
                     wiring = build_wiring(task.cipher, task.rounds, mode)
                     graph = wiring_identity(wiring)
@@ -214,8 +248,10 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                     if best.consider(epoch, curve['dev']['bce']):
                         check_fixed(model, trusted)
                         metadata = dict(method=config.method, task=asdict(task), mode=mode,
-                            **({'model': graph['sha256']} if card else {'wiring': graph['sha256']}),
-                            encoding=('uint8-single-pair-raw-MSB0-v1' if card else ENCODING),
+                            **({'model': graph['sha256']} if card or resnet
+                               else {'wiring': graph['sha256']}),
+                            encoding=('uint8-single-pair-raw-MSB0-v1' if card or resnet
+                                      else ENCODING),
                             config=recipe,
                             panels=dict(train=train_digest, dev=dev_digest), source=source,
                             epoch=epoch, bce=best.dev_bce)
@@ -244,11 +280,12 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                 raise ValueError('NOT_FROZEN')
         # All selected fits, registered reloads and freeze checks precede TEST generation.
         for selected_index, task in enumerate(tasks):
-            task_index = (('LEA', 'LED').index(task.cipher) if card else TASKS.index(task))
+            task_index = (('LEA', 'LED').index(task.cipher) if card or resnet
+                          else TASKS.index(task))
             test, test_labels, _ = panel(task, task_index, 2)
             index = len(config.modes) * selected_index
             logits = predict(models[index], test, forwards[index])
-            if card:
+            if card or resnet:
                 summary['test'][task.cipher] = score_logits(logits, test_labels)
             else:
                 wired = predict(models[index + 1], test, forwards[index + 1])

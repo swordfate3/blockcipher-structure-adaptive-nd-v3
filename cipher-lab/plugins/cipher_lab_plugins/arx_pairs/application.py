@@ -8,35 +8,43 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import NoReturn
 
-from .config import CARD_METHOD, Config, parse
+from .config import CARD_METHOD, RESNET_METHOD, Config, parse
 
 
-def _source() -> dict[str, str]:
+def _source(*, saved_panels: bool = False) -> dict[str, str]:
     from hashlib import sha256
 
     from cipher_lab_plugins.innovation1.source import no_reparse, source_identity
     result = source_identity()
-    for name in ('config', 'application', 'training'):
+    names = ('config', 'application', 'training') + (('saved',) if saved_panels else ())
+    for name in names:
         path = no_reparse(Path(__file__).absolute().parent / f'{name}.py')
         result[f'cipher_lab_plugins/arx_pairs/{name}.py'] = sha256(path.read_bytes()).hexdigest()
     return result
 
 
 def _run(config: Config, root: Path, run_id: str) -> int:
-    import secrets
     from datetime import UTC, datetime, timedelta
 
     import torch
-    from cipher_lab_plugins.innovation1.report import render_arx, render_card_m_pairs
+    from cipher_lab_plugins.innovation1.report import (
+        render_arx,
+        render_card_m_pairs,
+        render_lea_resnet_pairs,
+    )
     from cipher_lab_plugins.innovation1.resources import production_rss_bytes
 
     from cipher_lab.artifacts import RunStore, read_saved
-    from cipher_lab.ciphers import cham, lea, speck64
     from cipher_lab.config import Policy
     from cipher_lab.execution import Clocks, Meter
 
     from .training import run
 
+    resnet = config.method == RESNET_METHOD
+    panels = None
+    if resnet:
+        from .saved import SavedPanels
+        panels = SavedPanels.bind(config, root, run_id)  # Validate before claiming destination.
     tasks = config.tasks
     fits = len(config.modes) * len(tasks)
     slots = tuple(f'{task.cipher}-{mode}-best' for task in tasks for mode in config.modes)
@@ -50,22 +58,32 @@ def _run(config: Config, root: Path, run_id: str) -> int:
             min(1., config.cuda_bytes / total), config.device)
     policy = Policy(schema=2, wall_seconds=config.wall_seconds, cpu_seconds=config.cpu_seconds,
         deadline_utc=(datetime.now(UTC) + timedelta(seconds=config.wall_seconds)).isoformat(),
-        real_blocks=2 * len(tasks) * (config.train + config.dev + config.test), null_words=0,
+        real_blocks=0 if resnet else 2 * len(tasks) * (
+            config.train + config.dev + config.test), null_words=0,
         rss_stop_bytes=config.rss_bytes, output_bytes=config.output_bytes,
         optimizer_updates=fits * config.epochs * (config.train // config.batch),
         forward_rows=fits * (config.epochs * (config.train + config.dev) + config.test))
     meter = Meter(policy, Clocks(), production_rss_bytes)
     store = RunStore.claim(root, run_id, output_bytes=config.output_bytes, needs_models=True,
-                           model_slots=slots, source_supplier=_source)
+                           model_slots=slots,
+                           source_supplier=(lambda: _source(saved_panels=True)) if resnet
+                           else _source)
     store.write_snapshot({'policy': policy.to_dict()})
-    oracles = {'SPECK': speck64.encrypt_word_rows, 'LEA': lea.encrypt_word_rows,
-               'CHAM': cham.encrypt_word_rows}
-    if 'LED' in config.ciphers:
-        from cipher_lab.ciphers import led
-        oracles['LED'] = led.encrypt_word_rows
-    result = run(config, store, meter, device=config.device,
-                 oracles=oracles, private_bytes=secrets.token_bytes)
-    render = render_card_m_pairs if config.method == CARD_METHOD else render_arx
+    if resnet:
+        result = run(config, store, meter, device=config.device, saved_panels=panels)
+        render = render_lea_resnet_pairs
+    else:
+        import secrets
+
+        from cipher_lab.ciphers import cham, lea, speck64
+        oracles = {'SPECK': speck64.encrypt_word_rows, 'LEA': lea.encrypt_word_rows,
+                   'CHAM': cham.encrypt_word_rows}
+        if 'LED' in config.ciphers:
+            from cipher_lab.ciphers import led
+            oracles['LED'] = led.encrypt_word_rows
+        result = run(config, store, meter, device=config.device,
+                     oracles=oracles, private_bytes=secrets.token_bytes)
+        render = render_card_m_pairs if config.method == CARD_METHOD else render_arx
     store.write_report_files(render(read_saved(root, run_id)))
     return {'SUCCEEDED': 0, 'STOPPED': 3, 'FAILED': 4}[result['status']]
 

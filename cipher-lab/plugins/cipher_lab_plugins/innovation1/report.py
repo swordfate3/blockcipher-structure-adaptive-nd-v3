@@ -245,6 +245,82 @@ def render_card_m_pairs(saved: dict[str, Any]) -> dict[str, bytes]:
             'source.json': json.dumps(source, sort_keys=True).encode()}
 
 
+def render_lea_resnet_pairs(saved: dict[str, Any]) -> dict[str, bytes]:
+    """Matched LEA panels; render only saved JSON, never re-evaluate the old M."""
+    summary = saved.get('summary') or {}
+    reuse = summary.get('reuse') or {}
+    baseline = reuse.get('baseline') or {}
+    models = summary.get('models') or {}
+    identity = models.get('LEA-resnet-best') or {}
+    rows, bars, points = [], [], []
+    scores = (('Card-M source', baseline.get('test')),
+              ('ResNet', (summary.get('test') or {}).get('LEA')))
+    for i, (label, score) in enumerate(scores):
+        if score is None:
+            rows.append(f'|{label}|UNKNOWN|UNKNOWN|')
+        else:
+            rows.append(f'|{label}|{100*score["accuracy"]:.10f}%|{score["bce"]:.12f}|')
+            bars.append(f'<text x="0" y="{30+i*30}">{label}</text>'
+                f'<rect x="150" y="{18+i*30}" width="{300*score["accuracy"]:.3f}" '
+                'height="12" fill="#2463eb"/>')
+    fits = [('source', baseline.get('fit') or {})]
+    fits += [('ResNet', f) for f in summary.get('fits') or []]
+    for i, (arm, fit) in enumerate(fits):
+        for curve in fit.get('curves') or []:
+            values = []
+            if curve.get('dev') is not None:
+                values.append(('DEV BCE', curve['dev']['bce']))
+            online = curve.get('train') or {}
+            if online.get('completed', 0) and online.get('unknown_losses') == 0:
+                values.append(('TRAIN online BCE', online['loss_sum']/online['completed']))
+            for label, value in values:
+                points.append(f'<circle cx="{30+curve["epoch"]*35}" '
+                    f'cy="{30+i*50+min(value, 2.)*20}" r="3"><title>'
+                    f'{html.escape(arm)} epoch={curve["epoch"]} {label}={value}</title></circle>')
+    method = ('lea-resnet-pairs-src-v1: full-width MSB0 C0/C1 [N,1,2,128] → '
+        '8×32 word channels → Conv1(8→32)/BN/ReLU → depth3 residual '
+        '(Conv3/BN/ReLU ×2) → position-major flatten1024 → Dense64/BN/ReLU → logit. '
+        'author-resnet-connected-lea-v1; expected 85153 parameters, filters32; '
+        'BN eps=.001 momentum=.01. TRAIN/DEV strict earliest best → '
+        'registered original-instance strict reload/freeze → late TEST. '
+        'Method description is not execution evidence; actual saved identity: ' +
+        json.dumps(identity, ensure_ascii=False, sort_keys=True))
+    limits = ('Matched panels exploratory, not blind: source TEST previously observed. '
+        'Original Card-M metrics are copied from source JSON only, no old weights/logits '
+        'or paired significance recomputation. Missing values are UNKNOWN, never zero. '
+        'Single initialization, reduced-round synthetic LEA10, independent key per pair '
+        'in source sampling; no full-round break, cross-key guarantee or exact paper reproduction. '
+        'No new cipher blocks/private entropy; old source is read-only. '
+        'No automatic promotion/retry. GPU/RSS/numerics not validated by fake engineering. '
+        'Hard crash unflushed progress UNKNOWN; '
+        'FAILED/STOPPED is not scientific negative evidence.')
+    evidence = json.dumps(dict(status=saved.get('status'), recipe=saved.get('recipe'),
+        summary=summary, counts=saved.get('counts'), source=saved.get('source'),
+        artifacts=saved.get('artifacts')), ensure_ascii=False, indent=2, allow_nan=False)
+    markdown = ('# LEA10 matched-panel ResNet saved report\n\nRun: '+str(saved.get('run_id'))+
+        '\nStatus: '+str(saved.get('status', 'UNKNOWN'))+'\n\n## Method\n\n'+method+
+        '\n\nSource run / SHA: '+str(reuse.get('source_run_id', 'UNKNOWN'))+' / '+
+        str(reuse.get('source_run_sha256', 'UNKNOWN'))+
+        '\n\n|model|saved TEST ACC|saved TEST BCE|\n|---|---:|---:|\n'+'\n'.join(rows)+
+        '\n\n## Limits\n\n'+limits+'\n\n## Saved evidence\n\n```json\n'+evidence+'\n```\n')
+    flow = ('<svg viewBox="0 0 1200 90" role="img" aria-label="ResNet 8×32 flowchart">'
+        '<text x="0" y="25">C0/C1 MSB0 → 8×32 → Conv1/BN/ReLU → '
+        '3 residual Conv3 blocks → flatten1024 → Dense64/BN/ReLU → logit</text>'
+        '<text x="0" y="55">TRAIN/DEV → best → strict reload/freeze → late TEST; '
+        '85153 expected parameters, actual identity in saved evidence</text></svg>')
+    charts = ('<svg viewBox="0 0 500 120" aria-label="saved TEST comparison">'+
+              ''.join(bars)+'</svg>' if bars else '<p>TEST UNKNOWN</p>')
+    charts += ('<svg viewBox="0 0 500 300" aria-label="saved DEV and TRAIN online BCE">'+
+               ''.join(points)+'</svg>' if points else '<p>DEV / TRAIN curves UNKNOWN</p>')
+    page = ('<!doctype html><html lang="en"><meta charset="utf-8">'
+            '<title>LEA ResNet saved report</title>'+flow+charts+
+            '<pre>'+html.escape(markdown)+'</pre></html>')
+    source = dict(schema=1, run_id=saved['run_id'], run_ref=saved['run_ref'],
+                  run_sha256=saved['run_sha256'])
+    return {'report.md': markdown.encode(), 'index.html': page.encode(),
+            'source.json': json.dumps(source, sort_keys=True).encode()}
+
+
 def render(saved: dict[str, Any]) -> dict[str, bytes]:
     summary = saved['summary']
     rows = []

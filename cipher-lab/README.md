@@ -56,6 +56,41 @@ Card-M 静态检查：`python -m cipher_lab check --plugin cipher_lab_plugins.ar
 独立待审节点 `tests/test_card_m_lea_gate.py::test_card_m_lea_numeric_gate` 显式标记 science，默认排除；仅 parent review 后单次 CPU FP32/1线程/CUDA隐藏调用，不加载 `plugin_isolation`（其全局 poison 不放行此 gate），不使用旧 ARX 授权 fixture。该节点实际原 SharedM/SPEC、raw pair1、LEA128 全宽、public13/三张128×9固定表；r10/r11各batch2人工确定 bit/label、各1更新，每项 step/post-update/post-reload 共3次forward，总2更新/12rows。只做内存codec严格原实例加载/固定表独立clone/逐值及输出exact验证、有限非零梯度与参数变化；技术import bootstrap仅fake字节，CPU accelerator路由不探测CUDA，无密码/私有熵/RSS/科学随机数据。协作wall/CPU各300s，不是OS硬限；失败停，不重跑。准备此节点不等于调用许可已花费。
 报告只读已存单模式 TEST 与 DEV/在线 TRAIN 曲线，缺失 UNKNOWN；缩减轮/local adaptation 与每 pair 独立 key 的限制不省略，无 ARX 晋级门槛。
 
+### LEA10 ResNet 同面板读取（Task2 工程接线，非执行授权）
+
+`configs/lea-resnet-r10-matched.json` 是完整固定配方，显式入口仍是
+`cipher_lab_plugins.arx_pairs.application`，method/namespace=`lea-resnet-pairs-src-v1`。
+仅 LEA128/128 r10，原四 uint32 差分 `(0x80000000,0x80000000,0x80000000,0x80000004)`；
+单 `LEA-resnet-best`，复用 Card-M LEA0 shuffle 域。TRAIN9M/DEV1M/TEST262144、10epoch、
+batch5000/eval4096、lr.001、init/sample/shuffle=26120611/26120621/26120631；
+18000updates/100262144forward rows/**0 new cipher blocks**。wall28800/cpu57600秒、RSS8GiB、
+output2GiB、CUDA20GiB只是协作预算，不是资源实测或OS硬隔离。
+
+固定 source_root=`G:\\lxy\\shared-m-cipher-nd-runs\\20261206-card-m-lea-r10-10m-01`，
+source_run_id=`card-m-pairs-src-v1-lea-r10-10m-20261206-01`，
+source_run_sha256=`571941c7b09a09801f0d5f9d9a5536b0228ede99bf87e7fc35d79c39aebedfca`。
+运行时不硬编码路径：三个 source 字段只允许新 method 使用，启动一次 `read_saved` 校验 SUCCEEDED
+旧源及流式全binary SHA，不解码旧模型或TEST；严格匹配任务/差分/轮数/配方和split大小。
+每split到使用边界才 `read_binary`，仅接受7成员 ZIP_STORED/有界NPY header/精确dtype和shape、
+平衡标签的原 `np.savez` 面板，`allow_pickle=False`；新 owner 保存**原始NPZ字节**，不重序列化，
+旧源只读，拒绝同根目的地。没有新采样、cipher/private provider 或 per-batch I/O。
+
+uint8完整MSB0输入 `[N,1,2,128]` → `WordResNet(block_words=4)` 的8×32通道，
+`author-resnet-connected-lea-v1`，实际85153参数、32filters/depth3/kernel3、BN eps.001/momentum.01。
+TRAIN/DEV缓存uint8，只有batch转FP32；不使用Card/public13。严格最低DEV BCE（最早tie）保存best，
+在原实例按全state key/shape/dtype/finite严格reload；24个BN buffer是可变checkpoint state，
+不是fixed。freeze后才读TEST，用已有score_logits，不复评旧M、不读旧logits/weights。
+
+纯 `render_lea_resnet_pairs(saved)` 只渲染保存JSON的3文件、真实identity/曲线和TEST比较。
+旧M的59.1251373291%只能来自绑定source的保存值，不硬编码补值；缺失UNKNOWN、不补0。
+源TEST已被观察，因此是**同面板探索性比较，不是blind确认**；单初始化、缩减轮synthetic，
+不证明跨key、全轮破译或精确论文复现。旧ARX/Card渲染输出保持不变。
+Task2只运行小人工NPZ/fake NN/CPU构造与state格式检查；没有真实NN前向、优化更新、cipher、
+私有熵、RSS/GPU或历史NPZ解码。parent独占后续独立review/fresh、唯一1-update gate与唯一GPU fit。
+
+静态检查（只读配置，不授权执行）：
+`python -m cipher_lab check --plugin cipher_lab_plugins.arx_pairs.application --config configs/lea-resnet-r10-matched.json`。
+
 新 ARX 薄插件静态检查：`python -m cipher_lab check --plugin cipher_lab_plugins.arx_pairs.application --config configs/arx-pairs.json`。
 该配置仅未来能力，不是科学运行授权；本次仅人工依赖工程测试，B gate 仍关闭，无 GPU 实测。
 面板紧凑缓存、batch 内无源码扫描/持久快照；硬崩溃未落盘进度为 UNKNOWN，不补零；不声称提速或 OS 沙箱。

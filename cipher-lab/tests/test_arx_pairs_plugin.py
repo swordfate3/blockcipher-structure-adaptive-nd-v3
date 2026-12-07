@@ -348,7 +348,8 @@ def test_report_old_fixture_parity_and_new_disclosure() -> None:
                                          'configs/arx-pairs-speck-10m.json',
                                          'configs/card-m-lea.json',
                                          'configs/card-m-lea-r10-10m.json',
-                                         'configs/card-m-lea-r11-10m.json'])
+                                         'configs/card-m-lea-r11-10m.json',
+                                         'configs/lea-resnet-r10-matched.json'])
 def test_static_check_child_blocks_science_processes_and_writes(
         tmp_path: Path, config_name: str) -> None:
     import os
@@ -538,6 +539,8 @@ def test_selected_config_and_complete_10m_recipe() -> None:
     old.pop('led_rounds', None)
     old.pop('led_difference', None)
     old.pop('lea_rounds', None)
+    for name in ('source_root', 'source_run_id', 'source_run_sha256'):
+        assert old.pop(name) is None
     old.update(tasks=[asdict(t) for t in TASKS], modes=['generic', 'wired'])
     assert default.to_dict() == old == parse({'ciphers': ['SPECK', 'LEA', 'CHAM']}).to_dict()
     assert default.tasks == TASKS
@@ -1194,7 +1197,10 @@ def test_card_lea_full_10m_recipes(rounds: int, seeds: tuple[int, int, int]) -> 
     from cipher_lab_plugins.arx_pairs.config import parse
     value = json.loads(Path(f'configs/card-m-lea-r{rounds}-10m.json').read_text())
     config = parse(value)
-    assert value == {k: v for k, v in asdict(config).items()
+    fields = asdict(config)
+    for name in ('source_root', 'source_run_id', 'source_run_sha256'):
+        assert fields.pop(name) is None
+    assert value == {k: v for k, v in fields.items()
                      if k not in ('led_rounds', 'led_difference', 'ciphers')} | {'ciphers': ['LEA']}
     assert (config.method, config.namespace, config.ciphers, config.lea_rounds) == (
         CARD_METHOD, CARD_METHOD, ('LEA',), rounds)
