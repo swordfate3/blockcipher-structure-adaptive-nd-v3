@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -27,6 +27,7 @@ from ..routed_lstm.cross_key_data import read_batch
 from . import config  # type: ignore[attr-defined, unused-ignore]
 
 _SPLIT_ORDER = ('train', 'dev', 'test')
+_ARMS = ('baseline', 'screened')
 _CHUNK_ROWS = 65_536
 _SHA256_HEX = set('0123456789abcdef')
 _K01 = (0x06070809, 0x02030405, 0x0001)
@@ -45,6 +46,17 @@ class ScreeningError(ValueError):
     def __init__(self, message: str, audit: dict[str, object]) -> None:
         super().__init__(message)
         self.audit = audit
+
+
+@dataclass(frozen=True, slots=True)
+class Expansion:
+    """Expanded totals, append domain, and the original split and selected TRAIN pins."""
+
+    candidates: int
+    select_per_class: int
+    domain: str
+    panel_sha256: Mapping[str, str]
+    train_sha256: Mapping[str, str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,13 +161,45 @@ def _claim(parts: dict[str, NDArray[np.uint64]], excluded: set[int],
     return claimed
 
 
-def _check_new(parts: dict[str, NDArray[np.uint64]], excluded: set[int]) -> None:
-    claimed: set[int] = set()
-    for split in _SPLIT_ORDER:
-        flat = {int(point) for point in parts[split].reshape(-1)}
-        if (len(flat) != parts[split].size or flat & excluded or flat & claimed):
-            raise ValueError('new split endpoints overlap')
-        claimed.update(flat)
+def _pins(pins: Mapping[str, str], keys: tuple[str, ...], name: str) -> dict[str, str]:
+    if not isinstance(pins, Mapping):
+        raise ValueError(f'invalid {name} digest recipe')
+    snapshot = dict(pins)
+    if set(snapshot) != set(keys) or any(
+            type(value) is not str or len(value) != 64 or not set(value) <= _SHA256_HEX
+            for value in snapshot.values()):
+        raise ValueError(f'invalid {name} digest recipe')
+    return snapshot
+
+
+def _append_train(meter: Meter, seen: set[int], seed: int, rows: int,
+                  domain: str) -> NDArray[np.uint64]:
+    # The sampler mutates seen. Keep a pre-sampling view for the overlap check.
+    original_seen = frozenset(seen)
+    append = previous._sample('train', seed, rows, seen, meter, domain)
+    if append.dtype != np.uint64 or append.shape != (rows, 2):
+        raise ValueError('invalid screening append endpoints')
+    endpoints = {int(point) for point in append.reshape(-1)}
+    if len(endpoints) != append.size or not endpoints.isdisjoint(original_seen):
+        raise ValueError('screening append endpoints overlap')
+    return append
+
+
+def _verify_train_prefixes(
+        points: NDArray[np.uint64], selected: dict[str, list[NDArray[np.intp]]],
+        old_quota: int, old_candidates: int, pins: dict[str, str]) -> dict[str, str]:
+    digests: dict[str, str] = {}
+    for arm, by_class in selected.items():
+        prefixes = [indices[:old_quota] for indices in by_class]
+        if any(len(prefix) != old_quota or np.any(prefix >= old_candidates)
+               for prefix in prefixes):
+            raise ValueError(f'old selected TRAIN {arm} prefix must be within original candidates')
+        # Selection inserts the positive class first, then the negative class.
+        digest = _digest(points[np.concatenate(prefixes)])
+        if digest != pins[arm]:
+            raise ValueError(f'old selected TRAIN {arm} digest mismatch')
+        digests[arm] = digest
+    return digests
 
 
 def _key(raw: bytes) -> tuple[int, int, int]:
@@ -256,10 +300,14 @@ def _student(index: NDArray[np.intp], cipher: NDArray[np.uint64],
     return StudentPanel(features.astype(np.float32, copy=False), labels[index].copy())
 
 
-def production(meter: Meter, work: dict[str, int]) -> Panels:
-    """Replay all endpoint histories, sample candidates and defer every cipher."""
+def production(meter: Meter, work: dict[str, int], *,
+               expansion: Expansion | None = None) -> Panels:
+    """Replay endpoint histories, optionally extend TRAIN, and defer every cipher."""
     _ledger(work)
     meter.check()
+    if expansion is not None and (
+            type(expansion.candidates) is not int or expansion.candidates > 512_000):
+        raise ValueError('invalid screening expansion recipe')
     location = os.environ.get('PRESENT_R3_KEY_BATCH')
     if not location:
         raise ValueError('key batch unavailable')
@@ -277,17 +325,49 @@ def production(meter: Meter, work: dict[str, int]) -> Panels:
     distill_parts = _replay_distill(meter, seen)
     distill_seen = _claim(distill_parts, history_seen | old_seen | pair_seen,
                           'previous distilled')
-    sizes, candidates, _, seed, domain = _recipe()
+    sizes, old_candidates, old_quota, seed, domain = _recipe()
+    candidates, selected_quota = old_candidates, old_quota
+    panel_pins: dict[str, str] | None = None
+    train_pins: dict[str, str] | None = None
+    if expansion is not None:
+        candidates, selected_quota = expansion.candidates, expansion.select_per_class
+        if (candidates <= old_candidates or candidates % 2
+                or type(selected_quota) is not int or selected_quota < old_quota
+                or 2 * selected_quota > candidates
+                or type(expansion.domain) is not str or not expansion.domain
+                or not expansion.domain.isascii() or expansion.domain == domain):
+            raise ValueError('invalid screening expansion recipe')
+        panel_pins = _pins(expansion.panel_sha256, _SPLIT_ORDER, 'old screening panel')
+        train_pins = _pins(expansion.train_sha256, _ARMS, 'old selected TRAIN')
     excluded = history_seen | old_seen | pair_seen | distill_seen
     meter.check()
     parts = {
-        'train': previous._sample('train', seed, candidates, seen, meter, domain),
+        'train': previous._sample('train', seed, old_candidates, seen, meter, domain),
         'dev': previous._sample('dev', seed, sizes['dev'], seen, meter, domain),
         'test': previous._sample('test', seed, sizes['test'], seen, meter, domain),
     }
-    _check_new(parts, excluded)
+    original_endpoints = _claim(parts, excluded, 'new')
     meter.check()
     digests = {split: _digest(points) for split, points in parts.items()}
+    expansion_audit: dict[str, object] | None = None
+    if expansion is not None:
+        if digests != panel_pins:
+            raise ValueError('old screening panel digest mismatch')
+        seen.update(excluded)
+        seen.update(original_endpoints)
+        append_count = candidates - old_candidates
+        append = _append_train(meter, seen, seed, append_count, expansion.domain)
+        meter.check()
+        expansion_audit = {
+            'old_split_endpoints_sha256': digests.copy(),
+            'append_endpoints_sha256': _digest(append),
+            'append_domain': expansion.domain,
+            'append_candidates': append_count,
+        }
+        # Preserve every old per-class prefix by retaining the entire old order.
+        parts['train'] = np.concatenate((parts['train'], append))
+        digests['train'] = _digest(parts['train'])
+        sizes['train'] = 2 * selected_quota
     old_digests = {split: _digest(points) for split, points in old_parts.items()}
     pair_digests = {split: _digest(points) for split, points in pair_parts.items()}
     distill_digests = {split: _digest(points) for split, points in distill_parts.items()}
@@ -303,8 +383,11 @@ def production(meter: Meter, work: dict[str, int]) -> Panels:
         'previous_distill_split_endpoints_sha256': distill_digests,
         'difference': DIFFERENCE, 'width': config.WIDTH,
         'cipher_bits': config.INPUT_BITS, 'slots': list(config.SLOTS),
-        'select_per_class': config.SELECT_PER_CLASS, 'kat_blocks': config.KAT_BLOCKS,
+        'select_per_class': config.SELECT_PER_CLASS if expansion is None else selected_quota,
+        'kat_blocks': config.KAT_BLOCKS,
     }
+    if expansion_audit is not None:
+        audit['expansion'] = expansion_audit
     attempted: set[str] = set()
     active = Lock()
 
@@ -343,7 +426,7 @@ def production(meter: Meter, work: dict[str, int]) -> Panels:
             # masks this audit count.
             consistent = resume_eq.reshape(-1, 2).all(axis=1)
 
-            quota = config.SELECT_PER_CLASS
+            quota = config.SELECT_PER_CLASS if train_pins is None else selected_quota
             classes: dict[str, dict[str, int]] = {}
             baseline_parts: list[NDArray[np.intp]] = []
             screened_parts: list[NDArray[np.intp]] = []
@@ -379,6 +462,10 @@ def production(meter: Meter, work: dict[str, int]) -> Panels:
             if short:
                 raise ScreeningError(
                     'screened class quota is not covered by correct endpoint pairs', audit)
+            if train_pins is not None:
+                audit['expansion'] = {'old_train_endpoints_sha256': _verify_train_prefixes(
+                    points, {'baseline': baseline_parts, 'screened': screened_parts},
+                    old_quota, old_candidates, train_pins)}
             panels = {
                 'baseline': _student(baseline_index, resumed7, labels),
                 'screened': _student(screened_index, resumed7, labels),

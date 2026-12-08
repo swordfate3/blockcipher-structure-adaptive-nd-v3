@@ -143,26 +143,25 @@ def _public_token(value: object) -> str | None:
     return value if isinstance(value, str) and _TOKEN.fullmatch(value) else None
 
 
-def _reference_evidence(value: object, rows: int | None) -> tuple[
-        dict[str, dict[str, object]], str, str, str] | None:
-    """Validate the optional aggregate-only historical MLP reference for rendering."""
-    if value is None:
-        return None
+def _reference_evidence(value: object, rows: int | None, *, model: str = 'MLP') -> tuple[
+        dict[str, dict[str, object]], str, str, str]:
+    """Validate an aggregate-only historical reference for rendering."""
+    error = f'invalid historical {model} reference'
     if (not isinstance(value, dict) or set(value) != _REFERENCE_KEYS
             or type(rows) is not int or rows <= 0):
-        raise ValueError('invalid historical MLP reference')
+        raise ValueError(error)
     run_id = _public_token(value.get('run_id'))
     run_sha256 = _public_digest(value.get('run_sha256'))
     test_digest = _public_digest(value.get('test_endpoints_sha256'))
     arms = _record(value.get('arms'))
     if (run_id is None or run_sha256 is None or test_digest is None
             or set(arms) != set(ARMS)):
-        raise ValueError('invalid historical MLP reference')
+        raise ValueError(error)
     metrics: dict[str, dict[str, object]] = {}
     for name in ARMS:
         valid = valid_metrics(arms.get(name), rows)
         if valid is None:
-            raise ValueError('invalid historical MLP reference')
+            raise ValueError(error)
         metrics[name] = valid
     return metrics, run_id, run_sha256, test_digest
 
@@ -272,14 +271,82 @@ def _result_svg(test: dict[str, object]) -> str:
                 '两臂准确率与唯一的 screened−baseline 配对差区间。', 252, marks)
 
 
+def _expansion_rows(value: object, prefix: str) -> list[Row]:
+    """Keep the public expansion counts and digests without assuming their nesting."""
+    rows: list[Row] = []
+    record = _record(value)
+    for key in sorted(key for key in record if _public_token(key) is not None):
+        item, label = record[key], f'{prefix}.{key}'
+        if isinstance(item, dict):
+            rows.extend(_expansion_rows(item, label))
+        elif (count := _integer(item)) is not None:
+            rows.append((label, _count(count)))
+        elif (digest := _public_digest(item)) is not None:
+            rows.append((label, digest))
+        elif (key in ('domain', 'append_domain', 'split_domain') and isinstance(item, str)
+              and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_/-]{0,127}', item)):
+            rows.append((label, item))
+    return rows
+
+
+def _train_curve(arm: object) -> dict[int, float]:
+    raw = _record(arm).get('train')
+    points: dict[int, float] = {}
+    if isinstance(raw, list):
+        for value in raw:
+            point = _record(value)
+            epoch, bce = _integer(point.get('epoch')), point.get('train_bce')
+            if (epoch and (type(bce) is float or type(bce) is int)
+                    and bce >= 0 and (type(bce) is not int or bce.bit_length() < 1024)
+                    and isfinite(bce)):
+                points[epoch] = float(bce)
+    return dict(sorted(points.items()))
+
+
+def _train_svg(curves: dict[str, dict[int, float]]) -> str:
+    left, right, top, bottom = 85, 860, 36, 218
+    last = max(epoch for curve in curves.values() for epoch in curve)
+    upper = max(.01, max(bce for curve in curves.values() for bce in curve.values()))
+
+    def x(epoch: int) -> float:
+        return left + (right - left) * ((epoch - 1) / max(last - 1, 1))
+
+    def y(bce: float) -> float:
+        return bottom - (bottom - top) * (bce / upper)
+
+    marks = ['<text x="85" y="20">TRAIN BCE</text>',
+             '<text x="470" y="264" text-anchor="middle">epoch</text>']
+    for i in range(5):
+        value = upper * (i / 4)
+        height = y(value)
+        marks.extend((f'<path d="M{left} {height:.3f}H{right}" stroke="#dbe4ee"/>',
+                      f'<text x="77" y="{height + 5:.3f}" text-anchor="end">{value:.4g}</text>'))
+    for epoch in sorted({1 + (last - 1) * i // 4 for i in range(5)}):
+        marks.append(f'<text x="{x(epoch):.3f}" y="240" text-anchor="middle">{epoch}</text>')
+    for i, (name, color) in enumerate(zip(ARMS, ('#245d99', '#a44a20'), strict=True)):
+        curve = curves[name]
+        if not curve:
+            continue
+        marks.append(f'<text x="{240 + 250 * i}" y="20" fill="{color}">{_LABELS[name]}</text>')
+        coords = ' '.join(f'{x(epoch):.3f},{y(bce):.3f}' for epoch, bce in curve.items())
+        marks.append(f'<polyline data-arm="{name}" points="{coords}" fill="none" '
+                     f'stroke="{color}" stroke-width="2"/>')
+        for epoch, bce in curve.items():
+            marks.append(f'<circle cx="{x(epoch):.3f}" cy="{y(bce):.3f}" r="3" fill="{color}">'
+                         f'<title>{name} · epoch {epoch} · BCE {bce:.8g}</title></circle>')
+    return _svg('train-curves', '在线 TRAIN BCE', '每个点对应一个已保存的完整 epoch。', 280, marks)
+
+
 def report_files(saved: dict[str, object], *, title: str | None = None,
                  model_description: str | None = None,
-                 mlp_reference: dict[str, object] | None = None) -> dict[str, bytes]:
+                 mlp_reference: dict[str, object] | None = None,
+                 resnet_reference: dict[str, object] | None = None,
+                 expanded_train: bool = False) -> dict[str, bytes]:
     """Return only the three RunStore report files from saved public evidence.
 
     The optional title and model description replace the default MLP-facing text.
-    The optional historical reference is aggregate-only and is rendered beside the
-    current shared TEST panel; it never recomputes historical weights or metrics.
+    The historical references are aggregate-only. Expanded TRAIN reporting
+    accepts additional public expansion audits and shows saved epoch BCE.
     """
     render_title = _TITLE if title is None else title
     if not isinstance(render_title, str) or not render_title or '\n' in render_title:
@@ -304,17 +371,20 @@ def report_files(saved: dict[str, object], *, title: str | None = None,
             state.append(value)
     state_line = ' / '.join(state)
     test = _valid_test(summary.get('test'), recipe) if status_text == 'SUCCEEDED' else None
-    test_rows = _integer(_record(recipe.get('split_rows')).get('test'))
-    reference = (_reference_evidence(mlp_reference, test_rows)
-                 if test is not None else None)
+    test_rows = _integer(_record(_record(test).get('paired')).get('rows'))
+    references = [(model, _reference_evidence(value, test_rows, model=model))
+                  for model, value in (('MLP', mlp_reference), ('ResNet', resnet_reference))
+                  if test is not None and value is not None]
     dev_digest, test_digest = _panel_digests(audit)
     train_panel_digest = _public_digest(
         _record(audit.get('split_endpoints_sha256')).get('train'))
     classes, train_digests, candidate_digest = _screening_evidence(
         summary.get('screening'))
+    screening_keys = set(_record(summary.get('screening')))
+    if expanded_train:
+        screening_keys.discard('expansion')
     screening_ok = (
-        set(_record(summary.get('screening'))) == {
-            'classes', 'train_endpoints_sha256', 'candidate_endpoints_sha256'}
+        screening_keys == {'classes', 'train_endpoints_sha256', 'candidate_endpoints_sha256'}
         and classes is not None and set(train_digests) == set(ARMS)
         and candidate_digest is not None)
     recipe_candidates = _integer(recipe.get('train_candidates'))
@@ -369,6 +439,10 @@ def report_files(saved: dict[str, object], *, title: str | None = None,
     md.extend((*(f'{index}. {step}' for index, step in enumerate(flow, 1)), ''))
     page.append('<ol>' + ''.join(f'<li>{escape(step)}</li>' for step in flow) + '</ol>')
     figure('method-flow', '方法与门禁流程图', _flow_svg(flow))
+    if expanded_train:
+        paragraph('固定配方在原 34,816 对候选后追加 477,184 对，总计 512,000 对。'
+                  '每臂训练 500,000 对（正负各 250,000 对），即每臂 1,000,000 个完整端点。'
+                  '两臂共享初值、批序与 batch 256（尾批 32 对）。')
     paragraph('标签由明文配对规则决定，正负各半。每个端点取完整七轮输出 64 位 MSB0，'
               '左端点块在前、右端点块在后，组成 128 位输入。筛选仅在 TRAIN 生效：'
               '不筛错按类内既有顺序领取，筛错按同一验对规则领取双端全对样本；'
@@ -419,6 +493,25 @@ def report_files(saved: dict[str, object], *, title: str | None = None,
             binding.append((field, str(value)))
     sources = _record(recipe.get('source_binding'))
     binding.extend(_binding_rows(sources, 'source_binding'))
+    if expanded_train:
+        binding.extend(_expansion_rows(audit.get('expansion'), 'panel_audit.expansion'))
+        screening = _record(summary.get('screening'))
+        binding.extend(_expansion_rows(screening.get('expansion'), 'screening.expansion'))
+        architecture = _record(recipe.get('architecture'))
+        for field in ('model_reference', 'nibble_sha256'):
+            value = _public_digest(architecture.get(field))
+            if value is None and field == 'model_reference':
+                ref = architecture.get(field)
+                if isinstance(ref, str) and re.fullmatch(r'[0-9a-f]{40}', ref):
+                    value = ref
+            if value is not None:
+                binding.append((f'architecture.{field}', value))
+        saved_arms = _record(summary.get('arms'))
+        for name in ARMS:
+            selected = _record(_record(saved_arms.get(name)).get('selected'))
+            digest = _public_digest(selected.get('sha256'))
+            if digest is not None:
+                binding.append((f'{name} 权重 SHA-256', digest))
     if binding:
         table(('绑定项', '值'), binding)
     else:
@@ -465,26 +558,35 @@ def report_files(saved: dict[str, object], *, title: str | None = None,
         decision = _record(test['decision'])
         paragraph('筛错训练收益支持。' if decision.get('supported') is True
                   else '未观察到参考下界大于零的筛错训练收益。')
-        if reference is not None:
-            reference_arms, reference_id, reference_sha, reference_digest = reference
+        for model, (reference_arms, reference_id, reference_sha, reference_digest) in references:
             reference_rows: list[Row] = []
             for name in ARMS:
                 arm = _record(reference_arms[name])
                 current = _record(arms[name])
                 change = (cast(float, current['accuracy'])
                           - cast(float, arm['accuracy'])) * 100
-                reference_rows.append((
-                    f'{_LABELS[name]}（历史 MLP）', _count(arm.get('correct')),
-                    _count(arm.get('rows')), f"{cast(float, arm['accuracy']):.4%}",
-                    f"{cast(float, arm['bce']):.8g}", f'{change:+.4f} 百分点'))
-            paragraph(f'同面板历史 MLP 参考 {reference_id}（run.json SHA-256 '
+                row: Row = (f'{_LABELS[name]}（历史 {model}）', _count(arm.get('correct')),
+                            _count(arm.get('rows')), f"{cast(float, arm['accuracy']):.4%}",
+                            f"{cast(float, arm['bce']):.8g}")
+                if expanded_train:
+                    row += (f"{cast(float, current['accuracy']):.4%}",
+                            f"{cast(float, current['bce']):.8g}")
+                reference_rows.append((*row, f'{change:+.4f} 百分点'))
+            paragraph(f'同面板历史 {model} 参考 {reference_id}（run.json SHA-256 '
                       f'{reference_sha}，TEST 端点 SHA-256 {reference_digest}）'
                       '只作描述性点对照。')
-            table(('参考臂', '正确', '行', '准确率', 'BCE', '当前模型 − 参考（百分点）'),
-                  reference_rows)
-            paragraph('点变化 = 当前模型准确率 − 同面板历史 MLP 准确率；正值为当前模型更高。'
+            columns: Row = ('参考臂', '正确', '行', '准确率', 'BCE')
+            if expanded_train:
+                columns += ('Shared-M 准确率', 'Shared-M BCE')
+            table((*columns, '当前模型 − 参考（百分点）'), reference_rows)
+        if references:
+            historical = '参考' if expanded_train or resnet_reference is not None else '历史 MLP '
+            paragraph(f'点变化 = 当前模型准确率 − 同面板{historical}准确率；正值为当前模型更高。'
                       '参考聚合来自已保存记录，本报告不重评历史权重、不重算指标，'
                       '也不为参考提供新的推断区间。')
+            if expanded_train:
+                paragraph('相对历史 MLP 与 ResNet，本批同时改变了模型结构与 TRAIN 对数。'
+                          'TEST 面板复用，两项跨模型比较仅作描述性点对照。')
         figure('test-results', 'TEST 结果图', _result_svg(test))
 
     heading('训练、DEV 与部分证据')
@@ -505,6 +607,22 @@ def report_files(saved: dict[str, object], *, title: str | None = None,
         table(('臂', '完成 epoch', '拟合', '严格回读', 'DEV 准确率', 'DEV BCE'), progress)
     else:
         paragraph('尚未提交拟合或 DEV 证据。')
+    if expanded_train:
+        parameters = [(_LABELS[name], _count(arm.get('parameters')),
+                       _count(arm.get('trainable_parameters')))
+                      for name in ARMS if (arm := _record(arms_summary.get(name)))]
+        if any(row[1:] != ('—', '—') for row in parameters):
+            table(('臂', '总参数', '可训练参数'), parameters)
+        curves = {name: _train_curve(arms_summary.get(name)) for name in ARMS}
+        if any(curves.values()):
+            figure('train-curves', '已保存的逐 epoch TRAIN BCE 曲线', _train_svg(curves))
+            table(('epoch', '不筛错 TRAIN BCE', '筛错 TRAIN BCE'), [
+                (str(epoch), *(f'{curves[name][epoch]:.8g}' if epoch in curves[name] else '—'
+                               for name in ARMS))
+                for epoch in sorted(set().union(*curves.values()))
+            ])
+        else:
+            paragraph('尚未提交逐 epoch TRAIN BCE。')
     if status_text != 'SUCCEEDED':
         paragraph(f"运行未形成成功终态。TEST 准入 = {summary.get('test_admitted')!r}；"
                   '已提交阶段保留如下，未提交字段不以推算值补齐。')

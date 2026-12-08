@@ -1,0 +1,252 @@
+{
+  "amp": false,
+  "architecture": {
+    "auxiliary": false,
+    "framework": "PyTorch",
+    "kind": "original single-pair Shared-M Card",
+    "layout": "[N,128] -> [N,1,2,64]",
+    "model_reference": "ac7181115c131543592140a26b21c2e7b1964e2b",
+    "nibble_sha256": "e3d8578406b90440c74f938c2cb110e12160b8a8342fae18ecb2a5dea0d4f4ae",
+    "parameters": 1087509,
+    "readout": "single-pair/four-slot-reshape-only",
+    "route": {
+      "nibble": 0.5,
+      "word": 0.5
+    },
+    "router_frozen": true,
+    "word_geometry": "original"
+  },
+  "batch_size": 256,
+  "checkpoint_bytes": 16777216,
+  "cipher": "PRESENT-80",
+  "classifier_input": "FP32 [N,1,2,64], left then right complete C7 bits in MSB0 order",
+  "count_caps": {
+    "forward_rows": 21171456,
+    "null_words": 0,
+    "optimizer_updates": 78160,
+    "real_blocks": 3219480
+  },
+  "cpu_seconds": 14400,
+  "cublas_workspace_config": ":16:8",
+  "deterministic": true,
+  "dev_selections": 0,
+  "domain": "cipher-lab/present80/r3-r7-screen/v1",
+  "dtype": "FP32",
+  "epochs": 20,
+  "expansion": {
+    "append_candidates": 477184,
+    "candidates": 512000,
+    "domain": "cipher-lab/present80/r3-r7-screen/sharedm-1m/append/v1",
+    "panel_sha256": {
+      "dev": "b1e03b01594c6b8e88bdecea270036167d8ebb9b7799a04989689d304d6976f6",
+      "test": "f5380fa659e5c6c79b0e56868ceeeae9f998a422599c5cecc07ef157ad10a6ac",
+      "train": "4ba570b897e24891be9c46c9d2d6015c2b1c0799d115646a4affb9645b8a61fb"
+    },
+    "select_per_class": 250000,
+    "train_sha256": {
+      "baseline": "84a144c3e3f2c8513d4fc92acf32f2e01588c51aae66ade4c16414732cda532e",
+      "screened": "ce5d242d636064fccf660e5c07213d898f094ee3427fcf561498f8f53f79a123"
+    }
+  },
+  "feature_columns": "left C7 [0..63], right C7 [64..127]",
+  "features": {
+    "baseline": "resumed [C7, C7'] for the first equal quota per class",
+    "screened": "resumed [C7, C7'] for the first equal quota per class whose two predicted R3 endpoints both match their true R3 endpoints"
+  },
+  "fits": 2,
+  "gpu_device": "cuda:0",
+  "gpu_free_bytes_min": 17179869184,
+  "gpu_uuid": "GPU-f80e8056-5b1a-a0c7-9b34-fb86b20206d5",
+  "grad_clip": null,
+  "init_seed": 73,
+  "input_bits": 128,
+  "kat_real_blocks": 24,
+  "key_batch_id": "innovation2-present80-r3-cross-key-20261201",
+  "key_batch_sha256": "a37bf7ad88a0d34bbf27609724a65bcf846ea61eac24ab920c8034f6f4fc49bc",
+  "key_id": "K01",
+  "key_policy": "retained synthetic K01, label-side only",
+  "label": "balanced original plaintext-pair class; both ciphertexts are the complete MSB0 seven-round outputs including final whitening",
+  "loss": "mean BCE with logits",
+  "method": "direct-block-present80-r3-r7-screen-sharedm-1m-v1",
+  "mlp_reference": {
+    "arms": {
+      "baseline": {
+        "accuracy": 0.49993896484375,
+        "bce": 0.9925477031020015,
+        "correct": 32764,
+        "fn": 26731,
+        "fp": 6041,
+        "negative_recall": 0.815643310546875,
+        "positive_recall": 0.184234619140625,
+        "rows": 65536,
+        "tn": 26727,
+        "tp": 6037
+      },
+      "screened": {
+        "accuracy": 0.5028533935546875,
+        "bce": 0.8646453560002524,
+        "correct": 32955,
+        "fn": 18056,
+        "fp": 14525,
+        "negative_recall": 0.556732177734375,
+        "positive_recall": 0.448974609375,
+        "rows": 65536,
+        "tn": 18243,
+        "tp": 14712
+      }
+    },
+    "run_id": "innovation2-present-r3-r7-screen-20261208",
+    "run_sha256": "6ea26dd7137dcd562cd600d405a49a5c9ba0418ca13e9dba9f8d64e1793a9584",
+    "test_endpoints_sha256": "f5380fa659e5c6c79b0e56868ceeeae9f998a422599c5cecc07ef157ad10a6ac"
+  },
+  "model_order": [
+    "baseline",
+    "screened"
+  ],
+  "optimizer": {
+    "alpha": 0.9,
+    "centered": false,
+    "eps": 1e-07,
+    "foreach": false,
+    "lr": 0.001,
+    "momentum": 0.0,
+    "name": "RMSprop",
+    "weight_decay": 0.0
+  },
+  "order": "shared SeedSequence([order_seed, zero_based_epoch])",
+  "order_seed": 20261201,
+  "output_bytes": 536870912,
+  "paired": {
+    "alpha": 0.05,
+    "conditional_on": "one synthetic key, panel sampling, the screening rule and fitted models",
+    "contrast": "screened-baseline",
+    "criterion": "reference lower bound > 0",
+    "method": "two-sided Hoeffding",
+    "metric": "pair classification accuracy",
+    "paired_width": 2,
+    "unit": "pair"
+  },
+  "parameters": 1087509,
+  "physical_gpu_index": 1,
+  "prediction": "logits >= 0; ties predict 1",
+  "predictor_input": "one plaintext endpoint per row, 64 MSB0 bits, FP32",
+  "predictor_source": {
+    "checkpoint_identity": "direct-block-present80-r3-residual-stability-v1/k01-s73-residual",
+    "epoch": 100,
+    "path_env": "PRESENT_R45_R3_CHECKPOINT",
+    "ref": "work/models/innovation2-present80-r3-residual-stability-20261202/k01-s73-residual.pt",
+    "rounds": 3,
+    "run_id": "innovation2-present80-r3-residual-stability-20261202",
+    "sha256": "6816cf8ec7edd3572e3b49d50cf5632a41164a86b3d5e9f7aa578ab45e239168",
+    "slot": "k01-s73-residual",
+    "updates": 0,
+    "weights": "complete network"
+  },
+  "predictor_source_env": "PRESENT_R45_R3_CHECKPOINT",
+  "previous_distill_panel_sha256": {
+    "dev": "fb2c63b9a0c443142ead060b30ac0124ab557c941647115a2274f0e53595faf2",
+    "test": "4de23302759c495aa41cf077534cfbd403328e3adb046b6c5135aba645707290",
+    "train": "adac4f1013f9f6aa63370f4f746602b93e62a7db11ad4ee61502bf892c396e81"
+  },
+  "previous_pair_panel_sha256": {
+    "dev": "00e0253d43370e8e7f73ee367f72ba545397450f3f9d9831e132162ce2cdbea4",
+    "test": "7ea3d986bf6681308bb4832ba3fe254e5006a67afcfae547f8144f68cb980096",
+    "train": "bce2c7c079a3e96f954da7570feedef0d5f57a7f72c7dba252f371c805d94748"
+  },
+  "reference": "both Card arms and the historical MLP and ResNet arms share the same unscreened direct seven-round DEV and TEST panels; the Card comparison changes both model architecture and TRAIN size",
+  "resnet_reference": {
+    "arms": {
+      "baseline": {
+        "accuracy": 0.49951171875,
+        "bce": 0.9074501002712076,
+        "correct": 32736,
+        "fn": 22707,
+        "fp": 10093,
+        "negative_recall": 0.691986083984375,
+        "positive_recall": 0.307037353515625,
+        "rows": 65536,
+        "tn": 22675,
+        "tp": 10061
+      },
+      "screened": {
+        "accuracy": 0.503326416015625,
+        "bce": 0.8643316385347868,
+        "correct": 32986,
+        "fn": 13571,
+        "fp": 18979,
+        "negative_recall": 0.420806884765625,
+        "positive_recall": 0.585845947265625,
+        "rows": 65536,
+        "tn": 13789,
+        "tp": 19197
+      }
+    },
+    "run_id": "innovation2-present-r3-r7-screen-resnet-20261208",
+    "run_sha256": "1bc863164cbc9ead380673fbc2f4d392b2949047084a6e9e3972d3455645ba2b",
+    "test_endpoints_sha256": "f5380fa659e5c6c79b0e56868ceeeae9f998a422599c5cecc07ef157ad10a6ac"
+  },
+  "retry_count": 0,
+  "rounds": 7,
+  "rss_bytes": 8589934592,
+  "run_id": "innovation2-present-r3-r7-screen-sharedm-1m-20261208",
+  "sampling": "retain old candidate order and DEV/TEST; append from an independent domain with endpoints disjoint from the old candidate pool, DEV/TEST and all previously reserved panels",
+  "scope": "one synthetic key and one aligned paired panel; exploratory Shared-M Card measurement conditional on the fixed key, nested TRAIN expansion, shared direct seven-round DEV/TEST panels and fitted models",
+  "screening": {
+    "predictor": "frozen absolute three-round predictor; no teacher or score input",
+    "quota_per_class": 250000,
+    "rule": "both complete 64-bit predicted three-round endpoints equal the true three-round endpoints",
+    "scope": "TRAIN membership only; DEV/TEST stay unscreened"
+  },
+  "selection": "fixed e20 strict restore; both arms share init and order",
+  "shared_columns": "all 128 ciphertext columns, feature construction and hard labels use the same layout in both arms",
+  "slots": [
+    "baseline",
+    "screened"
+  ],
+  "slots_order": [
+    "baseline",
+    "screened"
+  ],
+  "source_binding": {
+    "predictor": {
+      "checkpoint_identity": "direct-block-present80-r3-residual-stability-v1/k01-s73-residual",
+      "epoch": 100,
+      "path_env": "PRESENT_R45_R3_CHECKPOINT",
+      "ref": "work/models/innovation2-present80-r3-residual-stability-20261202/k01-s73-residual.pt",
+      "rounds": 3,
+      "run_id": "innovation2-present80-r3-residual-stability-20261202",
+      "sha256": "6816cf8ec7edd3572e3b49d50cf5632a41164a86b3d5e9f7aa578ab45e239168",
+      "slot": "k01-s73-residual",
+      "updates": 0,
+      "weights": "complete network"
+    }
+  },
+  "source_pin_env": "PRESENT_R3_R7_SCREEN_SHAREDM_1M_SOURCE_SHA256",
+  "source_runtime": "frozen absolute R3 predictor on TRAIN candidate endpoints only; optimizer-free inference, no teacher score on any split",
+  "split_rows": {
+    "dev": 8192,
+    "test": 65536,
+    "train": 500000
+  },
+  "split_seed": 2026120812,
+  "supervision": "original hard pair class only; screening changes TRAIN membership, never labels or ciphertext construction",
+  "test_admission": "after both e20 checkpoints are durably saved, strictly restored and SHA-verified and both DEV diagnostics are saved",
+  "tf32": false,
+  "train_candidates": 512000,
+  "train_presentations_per_fit": 10000000,
+  "train_tail_rows": 32,
+  "updates_per_fit": 39080,
+  "wall_seconds": 3600,
+  "width": 64,
+  "work_caps": {
+    "dev_forward_pairs": 16384,
+    "direct_r7_blocks": 1171456,
+    "fits": 2,
+    "frozen_predictor_endpoints": 1024000,
+    "kat_blocks": 24,
+    "reference_r3_blocks": 1024000,
+    "resumed_r7_blocks": 1024000,
+    "test_forward_pairs": 131072,
+    "train_presentations": 20000000
+  }
+}

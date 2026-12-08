@@ -47,11 +47,11 @@ class Classifier(nn.Module):
         return self.pair.forward(bits, self.public, rounds=config.ROUNDS[0])
 
 
-def build() -> Classifier:
+def build(*, seed: int = config.INIT_SEED) -> Classifier:
     require_fp32()
     with torch.device('cpu'):
         # Same scoped Seed/RNG/SharedM constructor as the reference builder.
-        pair = CardM(construct(Recipe(seeds=Seeds(init=config.INIT_SEED)), 'M-best'))
+        pair = CardM(construct(Recipe(seeds=Seeds(init=seed)), 'M-best'))
         pair.shared.router.requires_grad_(False)
         indices = cast(GeometryStem, pair.shared.stems['nibble']).indices
         structure = verified_card(PRESENT_P_LAYER, NIBBLE_RULE,
