@@ -48,6 +48,7 @@ _WORK = (
 )
 _SOURCE_FIELDS = ('key_id', 'key_batch_sha256', 'split_seed', 'split_domain', 'difference',
                   'rounds', 'cipher_bits', 'kat_blocks')
+_REFERENCE_KEYS = frozenset(('run_id', 'run_sha256', 'arms', 'test_endpoints_sha256'))
 
 
 def _record(value: object) -> dict[str, object]:
@@ -138,6 +139,34 @@ def _panel_digests(value: object) -> tuple[str | None, str | None]:
     return _public_digest(digests.get('dev')), _public_digest(digests.get('test'))
 
 
+def _public_token(value: object) -> str | None:
+    return value if isinstance(value, str) and _TOKEN.fullmatch(value) else None
+
+
+def _reference_evidence(value: object, rows: int | None) -> tuple[
+        dict[str, dict[str, object]], str, str, str] | None:
+    """Validate the optional aggregate-only historical MLP reference for rendering."""
+    if value is None:
+        return None
+    if (not isinstance(value, dict) or set(value) != _REFERENCE_KEYS
+            or type(rows) is not int or rows <= 0):
+        raise ValueError('invalid historical MLP reference')
+    run_id = _public_token(value.get('run_id'))
+    run_sha256 = _public_digest(value.get('run_sha256'))
+    test_digest = _public_digest(value.get('test_endpoints_sha256'))
+    arms = _record(value.get('arms'))
+    if (run_id is None or run_sha256 is None or test_digest is None
+            or set(arms) != set(ARMS)):
+        raise ValueError('invalid historical MLP reference')
+    metrics: dict[str, dict[str, object]] = {}
+    for name in ARMS:
+        valid = valid_metrics(arms.get(name), rows)
+        if valid is None:
+            raise ValueError('invalid historical MLP reference')
+        metrics[name] = valid
+    return metrics, run_id, run_sha256, test_digest
+
+
 def _caps_match(actual: dict[str, object], caps: dict[str, object]) -> bool:
     """Require every recipe-fixed production count when the recipe supplies it."""
     if not caps:
@@ -166,9 +195,9 @@ def _valid_test(value: object, recipe: dict[str, object]) -> dict[str, object] |
     return valid_test(value, rows) if rows is not None else None
 
 
-def _flow_svg() -> str:
+def _flow_svg(flow: Sequence[str]) -> str:
     marks: list[str] = []
-    for index, step in enumerate(_FLOW):
+    for index, step in enumerate(flow):
         top = index * 54 + 2
         if index:
             marks.append(f'<path d="M450 {top - 16}v12m-4 -4 4 4 4 -4" '
@@ -176,7 +205,7 @@ def _flow_svg() -> str:
         marks.extend((f'<rect x="2" y="{top}" width="896" height="38" rx="8" '
                       'fill="#eff6ff" stroke="#9cbbd7"/>',
                       f'<text x="20" y="{top + 24}">{escape(step)}</text>'))
-    return _svg('method-flow', '方法与门禁流程', ' '.join(_FLOW), len(_FLOW) * 54 + 2, marks)
+    return _svg('method-flow', '方法与门禁流程', ' '.join(flow), len(flow) * 54 + 2, marks)
 
 
 def _coverage_svg(classes: dict[str, dict[str, int]]) -> str:
@@ -243,8 +272,24 @@ def _result_svg(test: dict[str, object]) -> str:
                 '两臂准确率与唯一的 screened−baseline 配对差区间。', 252, marks)
 
 
-def report_files(saved: dict[str, object]) -> dict[str, bytes]:
-    """Return only the three RunStore report files from saved public evidence."""
+def report_files(saved: dict[str, object], *, title: str | None = None,
+                 model_description: str | None = None,
+                 mlp_reference: dict[str, object] | None = None) -> dict[str, bytes]:
+    """Return only the three RunStore report files from saved public evidence.
+
+    The optional title and model description replace the default MLP-facing text.
+    The optional historical reference is aggregate-only and is rendered beside the
+    current shared TEST panel; it never recomputes historical weights or metrics.
+    """
+    render_title = _TITLE if title is None else title
+    if not isinstance(render_title, str) or not render_title or '\n' in render_title:
+        raise ValueError('invalid report title')
+    flow = list(_FLOW)
+    if model_description is not None:
+        if (not isinstance(model_description, str) or not model_description
+                or '\n' in model_description):
+            raise ValueError('invalid model description')
+        flow[4] = model_description
     source = _source(saved)
     summary = _record(saved.get('summary'))
     recipe = _record(saved.get('recipe'))
@@ -259,6 +304,9 @@ def report_files(saved: dict[str, object]) -> dict[str, bytes]:
             state.append(value)
     state_line = ' / '.join(state)
     test = _valid_test(summary.get('test'), recipe) if status_text == 'SUCCEEDED' else None
+    test_rows = _integer(_record(recipe.get('split_rows')).get('test'))
+    reference = (_reference_evidence(mlp_reference, test_rows)
+                 if test is not None else None)
     dev_digest, test_digest = _panel_digests(audit)
     train_panel_digest = _public_digest(
         _record(audit.get('split_endpoints_sha256')).get('train'))
@@ -294,11 +342,11 @@ def report_files(saved: dict[str, object]) -> dict[str, bytes]:
                    for name in _CLASSES)):
         raise ValueError('complete screened PRESENT result required')
 
-    md = [f'# {_TITLE}', '', state_line]
+    md = [f'# {render_title}', '', state_line]
     page = ['<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">',
             '<meta name="viewport" content="width=device-width,initial-scale=1">',
-            f'<title>{_TITLE}</title><style>{_CSS}</style></head><body><main>',
-            f'<h1>{_TITLE}</h1><p>{escape(state_line)}</p>']
+            f'<title>{escape(render_title)}</title><style>{_CSS}</style></head><body><main>',
+            f'<h1>{escape(render_title)}</h1><p>{escape(state_line)}</p>']
 
     def paragraph(text: str) -> None:
         md.extend((text, ''))
@@ -318,9 +366,9 @@ def report_files(saved: dict[str, object]) -> dict[str, bytes]:
         page.append(f'<figure class="scroll">{svg}</figure>')
 
     heading('方法')
-    md.extend((*(f'{index}. {step}' for index, step in enumerate(_FLOW, 1)), ''))
-    page.append('<ol>' + ''.join(f'<li>{escape(step)}</li>' for step in _FLOW) + '</ol>')
-    figure('method-flow', '方法与门禁流程图', _flow_svg())
+    md.extend((*(f'{index}. {step}' for index, step in enumerate(flow, 1)), ''))
+    page.append('<ol>' + ''.join(f'<li>{escape(step)}</li>' for step in flow) + '</ol>')
+    figure('method-flow', '方法与门禁流程图', _flow_svg(flow))
     paragraph('标签由明文配对规则决定，正负各半。每个端点取完整七轮输出 64 位 MSB0，'
               '左端点块在前、右端点块在后，组成 128 位输入。筛选仅在 TRAIN 生效：'
               '不筛错按类内既有顺序领取，筛错按同一验对规则领取双端全对样本；'
@@ -417,6 +465,26 @@ def report_files(saved: dict[str, object]) -> dict[str, bytes]:
         decision = _record(test['decision'])
         paragraph('筛错训练收益支持。' if decision.get('supported') is True
                   else '未观察到参考下界大于零的筛错训练收益。')
+        if reference is not None:
+            reference_arms, reference_id, reference_sha, reference_digest = reference
+            reference_rows: list[Row] = []
+            for name in ARMS:
+                arm = _record(reference_arms[name])
+                current = _record(arms[name])
+                change = (cast(float, current['accuracy'])
+                          - cast(float, arm['accuracy'])) * 100
+                reference_rows.append((
+                    f'{_LABELS[name]}（历史 MLP）', _count(arm.get('correct')),
+                    _count(arm.get('rows')), f"{cast(float, arm['accuracy']):.4%}",
+                    f"{cast(float, arm['bce']):.8g}", f'{change:+.4f} 百分点'))
+            paragraph(f'同面板历史 MLP 参考 {reference_id}（run.json SHA-256 '
+                      f'{reference_sha}，TEST 端点 SHA-256 {reference_digest}）'
+                      '只作描述性点对照。')
+            table(('参考臂', '正确', '行', '准确率', 'BCE', '当前模型 − 参考（百分点）'),
+                  reference_rows)
+            paragraph('点变化 = 当前模型准确率 − 同面板历史 MLP 准确率；正值为当前模型更高。'
+                      '参考聚合来自已保存记录，本报告不重评历史权重、不重算指标，'
+                      '也不为参考提供新的推断区间。')
         figure('test-results', 'TEST 结果图', _result_svg(test))
 
     heading('训练、DEV 与部分证据')
