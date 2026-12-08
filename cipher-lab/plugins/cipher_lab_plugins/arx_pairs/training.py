@@ -36,6 +36,7 @@ from cipher_lab.training_config import SharedMSpec
 from .config import (
     BACKSTEP_RESNET_METHOD,
     CARD_METHOD,
+    FEISTEL_RESNET_METHOD,
     MODES,
     RESNET_METHOD,
     SPN_RESNET_METHOD,
@@ -63,7 +64,8 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
     card = config.method == CARD_METHOD
     backstep = config.method == BACKSTEP_RESNET_METHOD
     spn = config.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD)
-    resnet = config.method in (RESNET_METHOD, SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD)
+    feistel = config.method == FEISTEL_RESNET_METHOD
+    resnet = spn or feistel or config.method == RESNET_METHOD
     recipe, source = config.to_dict(), store.source_snapshot()
     frozen = canonical(recipe)
     summary: dict[str, Any] = dict(method=config.method, fits=[], test={}, wiring={}, reason='',
@@ -121,6 +123,8 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
         return bits, labels, digest
 
     def domain(task: Task) -> int:
+        if feistel:
+            return ('SIMON', 'SIMECK').index(task.cipher)
         if spn:
             return ('PRESENT', 'SKINNY').index(task.cipher)
         return ('LEA', 'LED').index(task.cipher) if card or resnet else TASKS.index(task)
@@ -170,18 +174,21 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                 fixed_names: frozenset[str]
                 if resnet:
                     with torch.device('cpu'):
-                        model = initialized_network(lambda: WordResNet(block_words=2 if spn else 4),
+                        model = initialized_network(lambda: WordResNet(
+                            block_words=2 if spn or feistel else 4),
                                                     config.init_seed)
-                    graph = dict(architecture=('author-resnet-connected-spn-v1' if spn else
+                    graph = dict(architecture=('author-resnet-connected-feistel-v1' if feistel
+                                               else 'author-resnet-connected-spn-v1' if spn else
                                                'author-resnet-connected-lea-v1'),
-                        block_words=2 if spn else 4, input_channels=4 if spn else 8,
+                        block_words=2 if spn or feistel else 4,
+                        input_channels=4 if spn or feistel else 8,
                         word_bits=32, filters=32,
                         depth=3, kernel_size=3, stem_kernel_size=1,
                         batch_norm=dict(eps=.001, momentum=.01, affine=True,
                                         track_running_stats=True),
                         flatten='position-major/channel-minor', hidden=64,
                         parameter_count=sum(p.numel() for p in model.parameters()))
-                    if spn:
+                    if spn or feistel:
                         graph.update(cipher=task.cipher, variant=task.variant, input_view='raw',
                                      xor=False, permutation=False, skinny_backstep=False)
                     if backstep:

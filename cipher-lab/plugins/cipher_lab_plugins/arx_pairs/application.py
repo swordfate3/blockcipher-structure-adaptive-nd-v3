@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, NoReturn
 from .config import (
     BACKSTEP_RESNET_METHOD,
     CARD_METHOD,
+    FEISTEL_RESNET_METHOD,
     RESNET_METHOD,
     SPN_RESNET_METHOD,
     Config,
@@ -56,9 +57,10 @@ def _run(config: Config, root: Path, run_id: str) -> int:
 
     backstep = config.method == BACKSTEP_RESNET_METHOD
     spn = config.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD)
-    resnet = config.method in (RESNET_METHOD, SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD)
+    feistel = config.method == FEISTEL_RESNET_METHOD
+    resnet = spn or feistel or config.method == RESNET_METHOD
     panels: SavedPanels | SpnSavedPanels | None = None
-    if spn:
+    if spn or feistel:
         from .saved_spn import SpnSavedPanels
         panels = SpnSavedPanels.bind(config, root, run_id)
     elif resnet:
@@ -85,14 +87,14 @@ def _run(config: Config, root: Path, run_id: str) -> int:
     meter = Meter(policy, Clocks(), production_rss_bytes)
     store = RunStore.claim(root, run_id, output_bytes=config.output_bytes, needs_models=True,
                            model_slots=slots,
-                           source_supplier=(lambda: _source(spn_panels=True)) if spn
+                           source_supplier=(lambda: _source(spn_panels=True)) if spn or feistel
                            else (lambda: _source(saved_panels=True)) if resnet
                            else _source)
     store.write_snapshot({'policy': policy.to_dict()})
     if resnet:
         result = run(config, store, meter, device=config.device, saved_panels=panels)
         render = (render_skinny_backstep_resnet if backstep else
-                  render_spn_resnet_pairs if spn else render_lea_resnet_pairs)
+                  render_spn_resnet_pairs if spn or feistel else render_lea_resnet_pairs)
     else:
         import secrets
 

@@ -10,13 +10,14 @@ METHOD = 'arx-pairs-src-v1'
 CARD_METHOD = 'card-m-pairs-src-v1'
 RESNET_METHOD = 'lea-resnet-pairs-src-v1'
 SPN_RESNET_METHOD = 'spn-resnet-pairs-src-v1'
+FEISTEL_RESNET_METHOD = 'feistel-resnet-pairs-src-v1'
 BACKSTEP_RESNET_METHOD = 'skinny-backstep-resnet-pairs-src-v1'
 MODES: tuple[Literal['generic', 'wired'], ...] = ('generic', 'wired')
 
 
 @dataclass(frozen=True)
 class Task:
-    cipher: Literal['SPECK', 'LEA', 'CHAM', 'LED', 'PRESENT', 'SKINNY']
+    cipher: Literal['SPECK', 'LEA', 'CHAM', 'LED', 'PRESENT', 'SKINNY', 'SIMON', 'SIMECK']
     variant: str
     rounds: int
     difference: tuple[int, ...]
@@ -61,12 +62,17 @@ class Config:
 
     @property
     def modes(self) -> tuple[Literal['generic', 'wired', 'card', 'resnet'], ...]:
-        if self.method in (RESNET_METHOD, SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD):
+        if self.method in (RESNET_METHOD, SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD,
+                           FEISTEL_RESNET_METHOD):
             return ('resnet',)
         return ('card',) if self.method == CARD_METHOD else MODES
 
     @property
     def tasks(self) -> tuple[Task, ...]:
+        if self.method == FEISTEL_RESNET_METHOD:
+            return (Task('SIMON', 'SIMON64/128', 13, (0, 0x40), 32),) if (
+                self.ciphers == ('SIMON',)) else (
+                    Task('SIMECK', 'SIMECK64/128', 16, (0, 0x40), 32),)
         if self.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD):
             return (Task('PRESENT', 'PRESENT64/80', 7, (0, 0xD00000), 32),) if (
                 self.ciphers == ('PRESENT',)) else (
@@ -101,13 +107,16 @@ def parse(value: object) -> Config:
     resnet = value.get('method') == RESNET_METHOD
     backstep = value.get('method') == BACKSTEP_RESNET_METHOD
     spn = value.get('method') == SPN_RESNET_METHOD or backstep
-    names = (('SKINNY',) if backstep else ('PRESENT', 'SKINNY') if spn else ('LEA',) if resnet else
+    feistel = value.get('method') == FEISTEL_RESNET_METHOD
+    names = (('SIMON', 'SIMECK') if feistel else ('SKINNY',) if backstep else
+             ('PRESENT', 'SKINNY') if spn else ('LEA',) if resnet else
              ('LEA', 'LED') if card else tuple(t.cipher for t in TASKS))
-    ciphers = value.get('ciphers', None if card or resnet or spn else names)
-    if spn and ciphers not in (['PRESENT'], ['SKINNY'], ('PRESENT',), ('SKINNY',)):
+    ciphers = value.get('ciphers', None if card or resnet or spn or feistel else names)
+    if ((spn and ciphers not in (['PRESENT'], ['SKINNY'], ('PRESENT',), ('SKINNY',)))
+            or (feistel and ciphers not in (['SIMON'], ['SIMECK'], ('SIMON',), ('SIMECK',)))):
         raise ValueError('INVALID_CONFIG')
     sources = tuple(value.get(k) for k in ('source_root', 'source_run_id', 'source_run_sha256'))
-    if resnet or spn:
+    if resnet or spn or feistel:
         root, run_id, digest = sources
         if (not isinstance(root, str) or not root.strip()
                 or not isinstance(run_id, str)
@@ -147,7 +156,7 @@ def parse(value: object) -> Config:
             or config.train % config.batch or config.epochs > 100000
             or config.epochs * (config.train // config.batch) < 2
             or config.method not in (METHOD, CARD_METHOD, RESNET_METHOD, SPN_RESNET_METHOD,
-                                     BACKSTEP_RESNET_METHOD)
+                                     BACKSTEP_RESNET_METHOD, FEISTEL_RESNET_METHOD)
             or config.namespace != config.method
             or config.device not in ('cpu', 'cuda:0')):
         raise ValueError('INVALID_CONFIG')

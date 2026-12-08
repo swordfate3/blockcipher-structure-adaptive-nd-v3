@@ -18,7 +18,7 @@ from numpy.typing import NDArray
 
 from cipher_lab.artifacts import _decode, _validate
 
-from .config import BACKSTEP_RESNET_METHOD, SPN_RESNET_METHOD, Config
+from .config import BACKSTEP_RESNET_METHOD, FEISTEL_RESNET_METHOD, SPN_RESNET_METHOD, Config
 
 # Exact public records, not a generic registry. A/K roots come only from pinned M JSON.
 M_ID = 'innovation1-four-task-card-10m-20261127-01'
@@ -33,6 +33,13 @@ P_TEST = FilePin(6568698, '6e8ea523326fddebf61d997e91c75c72517fbc1edcbd63621553f
 K_TRAIN = FilePin(153012425, '78e6d1a219d3a20f5c3746ae5c45bfb14f33028f09a6cd13fa4f81287739637d')
 K_DEV = FilePin(17012423, 'ed8792908f1ddca0842e97a55153f02a1efe2467d2a588ae69feae199145441a')
 K_TEST = FilePin(6568697, '3a845204b3ccf3afb77b73625219fcd78b107155a9526406fe3693935f1f3c27')
+SIMON_TRAIN = FilePin(153014423, 'e536ccaec7b8cd6a58967e29b000d1df0a18a9919e6685b2d476278e24452459')
+SIMON_DEV = FilePin(17014421, '038c08cd6fd0a224f898df9c528ecab770b8a266cb854598e649dd024164bea3')
+SIMON_TEST = FilePin(6568696, 'c5718a6bfe1bd1f3488d91ad419ab3c8177fc47c8e1eaf162e6b1ca788f4da83')
+SIMECK_TRAIN = FilePin(
+    153014424, '7aeb70d2a5b3512955e3736e2f02f2cc95676b0f5e0078c2513a2001f5cf0d26')
+SIMECK_DEV = FilePin(17014422, '90997079f8f66cf1f8166a8bf972353df3961b508537fa94a710803be89980f2')
+SIMECK_TEST = FilePin(6568697, 'dace641997120a921e04da97d0afa409b2c7ae1fda8f38619212500a62f8e574')
 SPLITS = ('train', 'dev', 'test')
 RAW_ID = 'spn-resnet-pairs-src-v1-skinny-r8-20261207-01'
 RAW_PIN = FilePin(28524, 'aee90ae5f4f832a03bcd3f6dd75aaeb1951558ab6281607c90cd66acc6e6ed08')
@@ -138,9 +145,12 @@ class SpnSavedPanels:
     @classmethod
     def bind(cls, config: Config, destination_root: Path, destination_id: str) -> SpnSavedPanels:
         backstep = config.method == BACKSTEP_RESNET_METHOD
-        _require(config.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD)
+        feistel = config.method == FEISTEL_RESNET_METHOD
+        _require(config.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD,
+                                   FEISTEL_RESNET_METHOD)
                  and (not backstep or config.ciphers == ('SKINNY',)) and len(config.tasks) == 1
-                 and config.ciphers in (('PRESENT',), ('SKINNY',))
+                 and config.ciphers in ((('SIMON',), ('SIMECK',)) if feistel else
+                                        (('PRESENT',), ('SKINNY',)))
                  and config.source_run_id == M_ID and config.source_run_sha256 == M_PIN.sha256
                  and config.source_root is not None)
         mroot = no_reparse(Path(cast(str, config.source_root)))
@@ -153,7 +163,7 @@ class SpnSavedPanels:
         cipher = config.ciphers[0]
         pointer = m['summary']['test'][cipher]['panel']['reused_input']['source_record']
         aroot = _root(pointer['root'])
-        # All historical roots are read-only, including K for a PRESENT-only fit.
+        # All historical roots are read-only, including unopened K for PRESENT/Feistel.
         # Validate M's explicit K pointer without opening K's record or datasets.
         ks = m['summary']['pools']['SKINNY']['pool_source']
         skinny_source = m['recipe']['data']['skinny_source']
@@ -194,8 +204,10 @@ class SpnSavedPanels:
                 _require(all(evidence[s] == asdict(p) for s, p in (
                     ('train', K_TRAIN), ('dev', K_DEV))))
             records.append((roots[2], K_ID))
-        for split, pin in zip(SPLITS, (K_TRAIN, K_DEV, K_TEST) if skinny else
-                              (P_TRAIN, P_DEV, P_TEST), strict=True):
+        pins = ((SIMON_TRAIN, SIMON_DEV, SIMON_TEST) if cipher == 'SIMON' else
+                (SIMECK_TRAIN, SIMECK_DEV, SIMECK_TEST) if cipher == 'SIMECK' else
+                (K_TRAIN, K_DEV, K_TEST) if skinny else (P_TRAIN, P_DEV, P_TEST))
+        for split, pin in zip(SPLITS, pins, strict=True):
             rows = getattr(config, split)
             ref = f'dataset/{split}-{task.cipher}.npz'
             if split == 'test' or not skinny:

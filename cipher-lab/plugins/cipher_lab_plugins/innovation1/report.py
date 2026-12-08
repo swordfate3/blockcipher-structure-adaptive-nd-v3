@@ -322,8 +322,10 @@ def render_lea_resnet_pairs(saved: dict[str, Any]) -> dict[str, bytes]:
 
 
 def render_spn_resnet_pairs(saved: dict[str, Any]) -> dict[str, bytes]:
-    """Pure selected SPN report: historical M scores, never old model evaluation."""
+    """Pure selected raw ResNet report: historical M scores, never old evaluation."""
     summary = saved.get('summary') or {}
+    feistel = (saved.get('recipe') or {}).get('method') == 'feistel-resnet-pairs-src-v1'
+    family = 'Feistel' if feistel else 'SPN'
     reuse = summary.get('reuse') or {}
     baseline = reuse.get('baseline') or {}
     cipher = ((saved.get('recipe') or {}).get('ciphers') or ['UNKNOWN'])[0]
@@ -348,12 +350,19 @@ def render_spn_resnet_pairs(saved: dict[str, Any]) -> dict[str, bytes]:
                 points.append(f'<circle cx="{30+curve["epoch"]*35}" '
                     f'cy="{30+min(value, 2.)*50}" r="3"><title>'
                     f'epoch={curve["epoch"]} {label}={value}</title></circle>')
-    method = ('spn-resnet-pairs-src-v1: PRESENT64/80 r7 Δ0xD00000 or SKINNY64/64 r8 '
-        'Δ0x2000, exactly one standalone fit. Raw C0/C1 full-width MSB0 [N,1,2,64] → '
+    description = ('feistel-resnet-pairs-src-v1: SIMON64/128 r13 or SIMECK64/128 r16 Δ(0,0x40)'
+        if feistel else 'spn-resnet-pairs-src-v1: PRESENT64/80 r7 Δ0xD00000 or '
+        'SKINNY64/64 r8 Δ0x2000')
+    architecture = ('author-resnet-connected-feistel-v1' if feistel else
+                    'author-resnet-connected-spn-v1')
+    preprocessing = ('No XOR, permutation or public backstep. ' if feistel else
+                     'No XOR, PRESENT P permutation or SKINNY backstep. ')
+    method = (description+', exactly one standalone fit. '
+        'Raw C0/C1 full-width MSB0 [N,1,2,64] → '
         '4×32 word channels → Conv1(4→32)/BN/ReLU → depth3 residual Conv3/BN/ReLU ×2 → '
         'position-major flatten1024 → Dense64/BN/ReLU → logit. '
-        'author-resnet-connected-spn-v1, expected 85025 parameters; BN eps=.001 momentum=.01, '
-        'all 24 BN buffers mutable. No XOR, PRESENT P permutation or SKINNY backstep. '
+        +architecture+', expected 85025 parameters; BN eps=.001 momentum=.01, '
+        'all 24 BN buffers mutable. '+preprocessing+
         'Strict earliest DEV best → original-instance persisted strict reload/freeze → late TEST. '
         'Actual saved identity: '+json.dumps(identity, ensure_ascii=False, sort_keys=True))
     limits = ('Matched-input, non-matched-budget exploratory, not blind: TEST previously observed. '
@@ -370,7 +379,10 @@ def render_spn_resnet_pairs(saved: dict[str, Any]) -> dict[str, bytes]:
     evidence = json.dumps(dict(status=saved.get('status'), recipe=saved.get('recipe'),
         summary=summary, counts=saved.get('counts'), source=saved.get('source'),
         artifacts=saved.get('artifacts')), ensure_ascii=False, indent=2, allow_nan=False)
-    markdown = ('# SPN matched-input ResNet saved report\n\nRun: '+str(saved.get('run_id'))+
+    if feistel:
+        limits += (' Literature uses different differences/protocols; this is not SOTA. '
+                   'Same original WordResNet(2), not a Feistel expert or new network.')
+    markdown = ('# '+family+' matched-input ResNet saved report\n\nRun: '+str(saved.get('run_id'))+
         '\nStatus: '+str(saved.get('status', 'UNKNOWN'))+'\n\n## Method\n\n'+method+
         '\n\nSource run / SHA: '+str(reuse.get('source_run_id', 'UNKNOWN'))+' / '+
         str(reuse.get('source_run_sha256', 'UNKNOWN'))+
@@ -386,7 +398,7 @@ def render_spn_resnet_pairs(saved: dict[str, Any]) -> dict[str, bytes]:
     charts += ('<svg viewBox="0 0 500 300" aria-label="saved DEV and TRAIN online BCE">'+
                ''.join(points)+'</svg>' if points else '<p>DEV / TRAIN curves UNKNOWN</p>')
     page = ('<!doctype html><html lang="en"><meta charset="utf-8">'
-            '<title>SPN ResNet saved report</title>'+flow+charts+
+            '<title>'+family+' ResNet saved report</title>'+flow+charts+
             '<pre>'+html.escape(markdown)+'</pre></html>')
     source = dict(schema=1, run_id=saved['run_id'], run_ref=saved['run_ref'],
                   run_sha256=saved['run_sha256'])

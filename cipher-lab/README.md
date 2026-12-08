@@ -74,6 +74,31 @@ exploratory / not blind**，不是匹配预算确认。两项未来独立 fit �
 人工 NPZ/fake NN/构造与 state 检查；未执行真实 forward/update、历史 NPZ 解码、
 密码/私有熵/RSS/GPU 或 science gate。parent 单独负责后续 review/唯一数值门禁与启动。
 
+### SIMON13 / SIMECK16 原始输入 ResNet（仅本地工程接线）
+
+显式入口仍为 `cipher_lab_plugins.arx_pairs.application`，method/namespace
+`feistel-resnet-pairs-src-v1`；`configs/resnet-simon-r13-matched.json` 与
+`configs/resnet-simeck-r16-matched.json` 各只选一个任务：SIMON64/128 r13 或
+SIMECK64/128 r16，均 Δ(0,0x40)。原 `WordResNet(block_words=2)` / 85025 参数，
+单 pair raw C0/C1 MSB0 → 4×32；无 XOR、permutation、backstep 或 Feistel expert 新网络。
+同一初始化／optimizer／训练循环、24 mutable BN buffers、DEV 最早 best 的原实例严格
+持久重载／冻结与 late TEST 不变，仅 graph 身份为 `author-resnet-connected-feistel-v1`。
+
+每份 TRAIN9M/DEV1M/TEST262144、10 epochs、batch5000/eval4096、lr .001；
+init SIMON26120811/SIMECK26120812，shuffle26120831/26120832，sample26111742仅记录。
+原 `SpnSavedPanels` 有限扩展，通过同三个 source 字段绑定既有 pinned M/A JSON，
+原 A TRAIN/DEV/TEST bytes 保留复制，旧 TEST logits 仅作 opaque member；不读 M rescored
+NPZ、K JSON 或 raw SKINNY baseline。M/A/K 源根 alias/reparse 保护仍在 claim 前执行。
+零新 cipher/private entropy；来源闭包仍为原三个 plugin 文件与 `saved_spn.py`。
+
+M 分数仅来自 M JSON：四任务联合18 epochs、epoch10选中、30-epoch cosine，非同预算。
+TEST previously observed、单初始化探索，不盲测；文献不同差分／协议，不称 SOTA。
+本次验证仅人工 archives／fake NN／静态检查，无真实 NN/cipher/backstep/GPU/RSS。
+正式两 fit、新 GPU/SSH 或发布均待新的明确许可；不继承旧门禁或实验授权。
+静态命令（不训练）：
+`python -m cipher_lab check --plugin cipher_lab_plugins.arx_pairs.application --config configs/resnet-simon-r13-matched.json`
+（SIMECK 改用 `configs/resnet-simeck-r16-matched.json`）。
+
 ### SKINNY8 public-backstep ResNet（Task1 仅工程接线）
 
 `configs/resnet-skinny-r8-backstep-matched.json` 使用原显式入口
