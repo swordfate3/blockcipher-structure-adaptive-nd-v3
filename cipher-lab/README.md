@@ -117,6 +117,44 @@ python -B -m cipher_lab check --plugin cipher_lab_plugins.arx_pairs.application 
 --root 'G:\lxy\shared-m-cipher-nd-runs\20261208-resnet-speck-r8-01'
 --id speck-resnet-pairs-src-v1-speck-r8-20261208-01`；本任务不执行它，无自动retry/evaluate。
 
+### SPECK64/128 ResNet 4→8 连续课程（仅人工工程验证）
+
+有限 method/namespace `speck-resnet-curriculum-src-v1`，配置
+`configs/resnet-speck-r4-r8-curriculum.json`，仍用原 CLI/plugin 和同一训练循环。
+固定前4→5→6→7→8轮、Δ(128,2147483648)，同一个原 `WordResNet(2)` / 85025 参数，
+仅 r4 初始化；每阶段完整10 epochs，用本阶段完整 DEV BCE 严格最小、平局最早选优。
+阶段末从**新 run 自有注册 checkpoint** strict reload 全参数和全部24 BN buffers，
+保留同一 Parameter/buffer 对象；下阶段 fresh Adam、cosine .001→.0001 重启，
+不继承 Adam moments。r4..7 不 freeze、不生成/读取 TEST，r8 best 重载后才 eval/freeze，
+仅最终 r8 TEST 一次。没有教师、历史权重、额外秘密特征或蒸馏。
+
+每阶段 TRAIN9M/DEV1M，batch5000/eval512；唯一 r8 TEST262144。
+正式静态上界 **90000 updates / 500262144 forward rows / 20000000 new real blocks /
+null0**，50次完整 DEV 选择机会。仅 r4 调用原平衡 pair sampler，TRAIN/DEV 分域
+`[sample_seed,4,split_index]`；各阶段 shuffle `[shuffle_seed,round,epoch]`。
+r4 保存原7成员简单NPZ，r5..8原字节按 `dataset/SPECK-rN-split.npz` 保存，
+checkpoint 为 `SPECK-rN-resnet-best`，身份含 stage/task/upstream selected SHA。
+
+新 `curriculum_panels.py` 只绑定固定 r5/r6（20261201 curriculum JSON，schema2 metadata）
+和 r7（20261201 single-pair JSON，schema1 metadata）TRAIN/DEV；r8以
+`dataclasses.replace` 成 scratch config **仅作面板身份**组合原 `SpnSavedPanels`。
+绑定只读 pinned JSON，不打开源模型、低轮 TEST 或 logits；split 按需核原 bytes/SHA、
+metadata、轮数/差分、形状、标签和 digest，复用原严格 decoder。缺失/不符立即停止，
+不回退采样、不写源。仅支持固定普通 G: 兄弟根；拒绝 reparse/已知alias，
+不声称解决任意 SUBST 等路径别名。静态 check 不访问源或探测设备：
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src:plugins \
+python -B -m cipher_lab check --plugin cipher_lab_plugins.arx_pairs.application --config configs/resnet-speck-r4-r8-curriculum.json
+```
+
+`run` 是同一已实现入口，但本地开发不执行；正式训练须由 parent 独立放行。
+纯保存报告 `render_speck_curriculum` 显示五阶段曲线、选优/继承链、实际计数和最终 TEST，
+缺失/中断为 UNKNOWN 而非0。已存 scratch49.9614715576%仅上下文比较，
+额外40 epochs低轮训练并非预算匹配、盲确认或论文复现；TEST previously observed。
+单seed/合成数据/缩减轮数不外推现实破解或跨key保证。人工fake验证不证明NN/cipher数值、
+GPU/RSS/Windows能力；不自动retry、扩采样、重算历史指标或 evaluate。
+
 ### SIMON13 / SIMECK16 原始输入 ResNet（仅本地工程接线）
 
 显式入口仍为 `cipher_lab_plugins.arx_pairs.application`，method/namespace

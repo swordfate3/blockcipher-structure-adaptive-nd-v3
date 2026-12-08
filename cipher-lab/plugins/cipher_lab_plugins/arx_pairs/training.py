@@ -40,6 +40,7 @@ from .config import (
     FEISTEL_RESNET_METHOD,
     MODES,
     RESNET_METHOD,
+    SPECK_CURRICULUM_METHOD,
     SPECK_RESNET_METHOD,
     SPN_RESNET_METHOD,
     TASKS,
@@ -48,6 +49,7 @@ from .config import (
 )
 
 if TYPE_CHECKING:
+    from .curriculum_panels import CurriculumPanels
     from .saved import SavedPanels
     from .saved_spn import SpnSavedPanels
 
@@ -60,12 +62,13 @@ ENCODING = 'uint8-pair-big-endian-MSB0-2x4x32-v1'
 def run(config: Config, store: RunStore, meter: Meter, *, device: str,
         oracles: Mapping[str, Callable[..., Any]] | None = None,
         private_bytes: Callable[[int], bytes] | None = None,
-        saved_panels: SavedPanels | SpnSavedPanels | None = None
+        saved_panels: SavedPanels | SpnSavedPanels | CurriculumPanels | None = None
         ) -> dict[str, Any]:
     tasks = config.tasks
     card = config.method == CARD_METHOD
     backstep = config.method == BACKSTEP_RESNET_METHOD
-    speck = config.method == SPECK_RESNET_METHOD
+    curriculum = config.method == SPECK_CURRICULUM_METHOD
+    speck = config.method in (SPECK_RESNET_METHOD, SPECK_CURRICULUM_METHOD)
     spn = config.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD)
     feistel = config.method == FEISTEL_RESNET_METHOD
     cham = config.method == CHAM_RESNET_METHOD
@@ -101,10 +104,15 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
 
     def panel(task: Task, task_index: int, split_index: int) -> tuple[Any, Any, str]:
         split = ('train', 'dev', 'test')[split_index]
-        if resnet:
+        if resnet and not (curriculum and task.rounds == 4):
             if saved_panels is None:
                 raise ValueError('SAVED_PANELS_REQUIRED')
-            raw, ciphertext, labels, digest = saved_panels.panel(split)
+            if curriculum:
+                raw, ciphertext, labels, digest = cast('CurriculumPanels', saved_panels).panel(
+                    task.rounds, split)
+            else:
+                raw, ciphertext, labels, digest = cast('SavedPanels | SpnSavedPanels',
+                                                       saved_panels).panel(split)
         else:
             if oracles is None or private_bytes is None or task.cipher not in oracles:
                 raise ValueError('SAMPLING_INPUTS_REQUIRED')
@@ -112,13 +120,15 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                 task.word_bits, task.rounds, oracle=oracles[task.cipher],
                 private_bytes=private_bytes,
                 rng=np.random.default_rng(np.random.SeedSequence(
-                    [config.sample_seed, task_index, split_index])), meter=meter)
+                    [config.sample_seed, task.rounds if curriculum else task_index,
+                     split_index])), meter=meter)
             stream = io.BytesIO()
             np.savez(stream, ciphertext=ciphertext, labels=labels, method=config.method,
                      task=task.cipher, split=split, word_bits=task.word_bits, rounds=task.rounds)
             raw = stream.getvalue()
             digest = sha256(raw).hexdigest()  # Once at saved split boundary, never per batch.
-        store.write_dataset(f'{task.cipher}-{split}', raw)
+        dataset = f'{task.cipher}-r{task.rounds}' if curriculum else task.cipher
+        store.write_dataset(f'{dataset}-{split}', raw)
         del raw
         bits = encode_pairs(ciphertext, words=len(task.difference), word_bits=task.word_bits)
         if card or resnet:
@@ -163,6 +173,7 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                for name, value in trusted.items()):
             raise ValueError('FIXED_BUFFER_CHANGED')
 
+    upstream_sha: str | None = None
     status = 'SUCCEEDED'
     try:
         if torch.get_default_dtype() != torch.float32:
@@ -177,14 +188,18 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
             train, labels, train_digest = panel(task, task_index, 0)
             dev, dev_labels, dev_digest = panel(task, task_index, 1)
             for mode in config.modes:
-                slot = f'{task.cipher}-{mode}-best'
+                slot = (f'{task.cipher}-r{task.rounds}-{mode}-best' if curriculum else
+                        f'{task.cipher}-{mode}-best')
                 model: Any
                 fixed_names: frozenset[str]
                 if resnet:
-                    with torch.device('cpu'):
-                        model = initialized_network(lambda: WordResNet(
-                            block_words=2 if spn or feistel or cham or speck else 4),
-                                                    config.init_seed)
+                    if curriculum and models:
+                        model = models[0]  # Same Parameter and all 24 BN buffer objects.
+                    else:
+                        with torch.device('cpu'):
+                            model = initialized_network(lambda: WordResNet(
+                                block_words=2 if spn or feistel or cham or speck else 4),
+                                                        config.init_seed)
                     graph = dict(architecture=('author-resnet-connected-speck-v1' if speck else
                                                'author-resnet-connected-cham-v1' if cham else
                                                'author-resnet-connected-feistel-v1' if feistel
@@ -246,7 +261,10 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                 template = {k: torch.empty(v.shape, dtype=v.dtype, device='meta')
                             for k, v in model.state_dict().items() if k not in trusted}
                 template.update(trusted)
-                model.to(device=device, dtype=torch.float32)
+                if not curriculum or not models:
+                    model.to(device=device, dtype=torch.float32)
+                if curriculum:
+                    model.train()  # Previous best reload leaves eval, never frozen mid-chain.
                 forward: Callable[..., Any] = model
                 if backstep:
                     def backstepped(bits: Any, _model: Any = model,
@@ -268,6 +286,9 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                 optimizers.append(optimizer)
                 fixed_states.append(trusted)
                 fit: dict[str, Any] = dict(id=slot, curves=[], best_epoch=None)
+                if curriculum:
+                    fit.update(stage=f'r{task.rounds}', task=asdict(task),
+                               upstream_selected_sha256=upstream_sha, persisted_reload=None)
                 summary['fits'].append(fit)
                 best = BestSelection()
                 metadata: dict[str, Any] = {}
@@ -275,7 +296,7 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                 fit_completed = 0
                 for epoch in range(1, config.epochs + 1):
                     shuffle = np.random.default_rng(np.random.SeedSequence(
-                        [config.shuffle_seed, task_index, epoch]))
+                        [config.shuffle_seed, task.rounds if curriculum else task_index, epoch]))
                     order = shuffle.permutation(np.arange(len(train)))
                     online: dict[str, Any] = dict(completed=0, loss_sum=0., unknown_losses=0)
                     curve: dict[str, Any] = dict(epoch=epoch, train=online, dev=None)
@@ -311,6 +332,9 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                             config=recipe,
                             panels=dict(train=train_digest, dev=dev_digest), source=source,
                             epoch=epoch, bce=best.dev_bce)
+                        if curriculum:
+                            metadata.update(stage=f'r{task.rounds}',
+                                            upstream_selected_sha256=upstream_sha)
                         content = encode(metadata, model.state_dict())
                         guard()
                         ref = store.write_model(slot, content, replace=bool(ref))
@@ -326,7 +350,12 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                 model.load_state_dict(state, strict=True)
                 check_fixed(model, trusted)
                 model.eval()
-                model.requires_grad_(False)
+                if curriculum:
+                    fit['persisted_reload'] = dict(ref=ref, sha256=model_sha,
+                                                  epoch=best.epoch)
+                    upstream_sha = model_sha
+                if not curriculum or task == tasks[-1]:
+                    model.requires_grad_(False)
                 guard()
             del train, labels, dev, dev_labels
         guard()
@@ -335,10 +364,10 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
             if model.training or any(p.requires_grad for p in model.parameters()):
                 raise ValueError('NOT_FROZEN')
         # All selected fits, registered reloads and freeze checks precede TEST generation.
-        for selected_index, task in enumerate(tasks):
+        for selected_index, task in enumerate(tasks[-1:] if curriculum else tasks):
             task_index = domain(task)
             test, test_labels, _ = panel(task, task_index, 2)
-            index = len(config.modes) * selected_index
+            index = len(models) - 1 if curriculum else len(config.modes) * selected_index
             logits = predict(models[index], test, forwards[index])
             if card or resnet:
                 summary['test'][task.cipher] = score_logits(logits, test_labels)

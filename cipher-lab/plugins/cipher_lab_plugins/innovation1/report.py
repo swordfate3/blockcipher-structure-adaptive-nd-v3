@@ -491,6 +491,102 @@ def render_spn_resnet_pairs(saved: dict[str, Any]) -> dict[str, bytes]:
             'source.json': json.dumps(source, sort_keys=True).encode()}
 
 
+def render_speck_curriculum(saved: dict[str, Any]) -> dict[str, bytes]:
+    """Finite five-stage renderer, exclusively from saved JSON; never select/recompute."""
+    summary = saved.get('summary') or {}
+    summary = summary.get('progress', summary) if 'fits' not in summary else summary
+    fits = {fit.get('stage'): fit for fit in summary.get('fits') or []}
+    recipe = saved.get('recipe') or {}
+    train, batch = recipe.get('train'), recipe.get('batch')
+    epoch_updates = train // batch if (type(train) is int and type(batch) is int
+        and train > 0 and batch > 0 and train % batch == 0) else None
+    rows, charts = [], []
+    for r in range(4, 9):
+        stage = f'r{r}'
+        fit = fits.get(stage) or {}
+        cells = ['UNKNOWN' if fit.get(key) is None else str(fit[key]) for key in (
+            'best_epoch', 'best_bce', 'sha256', 'upstream_selected_sha256', 'persisted_reload')]
+        if r == 4 and fit:
+            cells[3] = 'None (initialization)'
+        rows.append('|'+stage+'|'+'|'.join(cells)+'|')
+        points = []
+        series: dict[str, list[str]] = {'DEV BCE': [], 'TRAIN online BCE': []}
+        saved_points: list[tuple[int, str, float]] = []
+        for curve in fit.get('curves') or []:
+            values = [('DEV BCE', curve['dev']['bce'])] if curve.get('dev') else []
+            online = curve.get('train') or {}
+            if (epoch_updates is not None and online.get('completed') == epoch_updates
+                    and online.get('unknown_losses') == 0):
+                values.append(('TRAIN online BCE', online['loss_sum']/online['completed']))
+            saved_points.extend((curve['epoch'], label, value) for label, value in values)
+        axis_max = max((value for _, _, value in saved_points), default=0.) or 1.
+        for epoch, label, value in saved_points:
+            x, y = 40+epoch*35, 150-110*(value/axis_max)
+            series[label].append(f'{x},{y}')
+            points.append(f'<circle cx="{x}" cy="{y}" r="3"><title>'
+                f'{stage} epoch={epoch} {label}={value}</title></circle>')
+        lines = ''.join(f'<polyline fill="none" stroke="{color}" points="'
+            +' '.join(series[label])+'"/>' for label, color in (
+                ('DEV BCE', '#2463eb'), ('TRAIN online BCE', '#d97706')) if series[label])
+        # Each stage has its own epoch coordinates; do not connect across stages.
+        charts.append(f'<svg viewBox="0 0 500 170" aria-label="{stage} saved curves">'
+            f'<text x="0" y="20">{stage}: DEV blue / TRAIN orange</text>'
+            f'<text x="0" y="165">BCE range 0..{axis_max} (stage-local)</text>'+lines+
+            ''.join(points)+'</svg>')
+    score = (summary.get('test') or {}).get('SPECK')
+    test = ('UNKNOWN' if score is None else
+            f'{100*score["accuracy"]:.10f}% / BCE {score["bce"]:.12f}')
+    counts = json.dumps(saved.get('counts') or {}, ensure_ascii=False, sort_keys=True)
+    policy = json.dumps(saved.get('policy') or {}, ensure_ascii=False, sort_keys=True)
+    method = ('speck-resnet-curriculum-src-v1: 4→5→6→7→8, same original WordResNet(2), '
+        '85025 parameters / all 24 BN buffers. Raw C0/C1 MSB0 → 4×32 → Conv1/BN/ReLU → '
+        'depth3 residual Conv3 blocks → flatten1024 → Dense64/BN/ReLU → logit. '
+        'One initialization; fresh Adam and stage-local cosine restart at every stage. '
+        'Each full DEV selects strict minimum BCE (earliest ties); own registered stage best '
+        'strict reload into the same Parameter/buffer objects before transition. '
+        'Freeze only after r8 best reload; only r8 late TEST. '
+        'r4 TRAIN/DEV fresh balanced synthetic pairs: seed [sample_seed,4,split]; '
+        'shuffle [shuffle_seed,round,epoch]. r5..8 use fixed saved inputs, missing/mismatch stops. '
+        'One independent 128-bit key per pair; '
+        'negative independent plaintexts genuinely encrypted. '
+        'No teacher, old weights/logits, secret features or low-round TEST.')
+    limits = ('Single-seed reduced-round synthetic exploration, not a full-round break or '
+        'cross-key/per-key guarantee, not SOTA or exact paper reproduction. '
+        'TEST previously observed, not blind; non-matched-budget comparison with saved scratch '
+        '49.9614715576% (context only, not reloaded or recomputed here). '
+        'Formal recipe: 5×10 epochs, 50 complete DEV selection opportunities, '
+        '90000 updates / 500262144 forward rows / 20000000 new real blocks / null 0. '
+        'Those are planned bounds, not actual execution evidence. '
+        'TRAIN points require all recipe train/batch updates with known losses; '
+        'partial prefixes or unknown epoch size are omitted from the full-epoch curve, '
+        'with actual counts/loss sums retained in saved evidence. '
+        'Missing/partial/unflushed crash progress UNKNOWN, never zero; FAILED/STOPPED/UNKNOWN '
+        'is not negative science. No automatic retry or promotion. Fake tests do not '
+        'validate NN/cipher numerics, GPU, RSS or native Windows.')
+    evidence = json.dumps(dict(status=saved.get('status'), recipe=saved.get('recipe'),
+        summary=summary, counts=saved.get('counts'), policy=saved.get('policy'),
+        source=saved.get('source'), artifacts=saved.get('artifacts')),
+        ensure_ascii=False, indent=2, allow_nan=False)
+    markdown = ('# SPECK ResNet curriculum saved report\n\nStatus: '+
+        str(saved.get('status', 'UNKNOWN'))+'\n\n## Method\n\n'+method+
+        '\n\n|stage|selected epoch|DEV BCE|selected SHA|upstream selected SHA|persisted reload|'
+        '\n|---|---:|---:|---|---|---|\n'+'\n'.join(rows)+
+        '\n\nFinal r8 TEST: '+test+'\n\n## Actual saved counters\n\n'+counts+
+        '\n\nSaved policy: '+policy+'\n\n## Limits\n\n'+limits+
+        '\n\n## Saved evidence\n\n```json\n'+evidence+'\n```\n')
+    flow = ('<svg viewBox="0 0 1250 85" role="img" aria-label="curriculum flow">'
+        '<text x="0" y="25">r4 init → best/reload → r5 → best/reload → r6 → '
+        'best/reload → r7 → best/reload → r8 → best/reload/freeze → r8 TEST</text>'
+        '<text x="0" y="55">Same 85025 parameters + 24 BN; '
+        'fresh Adam/cosine per stage</text></svg>')
+    page = ('<!doctype html><html lang="zh"><meta charset="utf-8">'
+        '<title>SPECK curriculum saved report</title>'+flow+''.join(charts)+
+        '<pre>'+html.escape(markdown)+'</pre></html>')
+    source = {key: saved.get(key, 'UNKNOWN') for key in ('run_id', 'run_ref', 'run_sha256')}
+    return {'report.md': markdown.encode(), 'index.html': page.encode(),
+            'source.json': json.dumps(dict(schema=1, **source), sort_keys=True).encode()}
+
+
 def render_skinny_backstep_resnet(saved: dict[str, Any]) -> dict[str, bytes]:
     """Pure saved-JSON ablation report; raw comparator is not the historical M."""
     summary = saved.get('summary') or {}

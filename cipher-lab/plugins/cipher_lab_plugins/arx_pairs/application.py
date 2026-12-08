@@ -14,6 +14,7 @@ from .config import (
     CHAM_RESNET_METHOD,
     FEISTEL_RESNET_METHOD,
     RESNET_METHOD,
+    SPECK_CURRICULUM_METHOD,
     SPECK_RESNET_METHOD,
     SPN_RESNET_METHOD,
     Config,
@@ -21,16 +22,19 @@ from .config import (
 )
 
 if TYPE_CHECKING:
+    from .curriculum_panels import CurriculumPanels
     from .saved import SavedPanels
     from .saved_spn import SpnSavedPanels
 
 
-def _source(*, saved_panels: bool = False, spn_panels: bool = False) -> dict[str, str]:
+def _source(*, saved_panels: bool = False, spn_panels: bool = False,
+            curriculum_panels: bool = False) -> dict[str, str]:
     from hashlib import sha256
 
     from cipher_lab_plugins.innovation1.source import no_reparse, source_identity
     result = source_identity()
     names = ('config', 'application', 'training') + (
+        ('saved_spn', 'curriculum_panels') if curriculum_panels else
         ('saved_spn',) if spn_panels else ('saved',) if saved_panels else ())
     for name in names:
         path = no_reparse(Path(__file__).absolute().parent / f'{name}.py')
@@ -47,6 +51,7 @@ def _run(config: Config, root: Path, run_id: str) -> int:
         render_card_m_pairs,
         render_lea_resnet_pairs,
         render_skinny_backstep_resnet,
+        render_speck_curriculum,
         render_spn_resnet_pairs,
     )
     from cipher_lab_plugins.innovation1.resources import production_rss_bytes
@@ -57,12 +62,16 @@ def _run(config: Config, root: Path, run_id: str) -> int:
 
     from .training import run
 
+    curriculum = config.method == SPECK_CURRICULUM_METHOD
     backstep = config.method == BACKSTEP_RESNET_METHOD
     spn = config.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD, SPECK_RESNET_METHOD)
     feistel = config.method == FEISTEL_RESNET_METHOD
-    resnet = spn or feistel or config.method in (RESNET_METHOD, CHAM_RESNET_METHOD)
-    panels: SavedPanels | SpnSavedPanels | None = None
-    if spn or feistel:
+    resnet = curriculum or spn or feistel or config.method in (RESNET_METHOD, CHAM_RESNET_METHOD)
+    panels: SavedPanels | SpnSavedPanels | CurriculumPanels | None = None
+    if curriculum:
+        from .curriculum_panels import CurriculumPanels
+        panels = CurriculumPanels.bind(config, root, run_id)
+    elif spn or feistel:
         from .saved_spn import SpnSavedPanels
         panels = SpnSavedPanels.bind(config, root, run_id)
     elif resnet:
@@ -70,7 +79,8 @@ def _run(config: Config, root: Path, run_id: str) -> int:
         panels = SavedPanels.bind(config, root, run_id)  # Validate before claiming destination.
     tasks = config.tasks
     fits = len(config.modes) * len(tasks)
-    slots = tuple(f'{task.cipher}-{mode}-best' for task in tasks for mode in config.modes)
+    slots = tuple((f'{task.cipher}-r{task.rounds}-{mode}-best' if curriculum else
+                   f'{task.cipher}-{mode}-best') for task in tasks for mode in config.modes)
     torch.set_num_threads(1)
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.backends.cudnn.allow_tf32 = False
@@ -81,21 +91,33 @@ def _run(config: Config, root: Path, run_id: str) -> int:
             min(1., config.cuda_bytes / total), config.device)
     policy = Policy(schema=2, wall_seconds=config.wall_seconds, cpu_seconds=config.cpu_seconds,
         deadline_utc=(datetime.now(UTC) + timedelta(seconds=config.wall_seconds)).isoformat(),
-        real_blocks=0 if resnet else 2 * len(tasks) * (
-            config.train + config.dev + config.test), null_words=0,
+        real_blocks=2 * (config.train + config.dev) if curriculum else
+            0 if resnet else 2 * len(tasks) * (
+                config.train + config.dev + config.test), null_words=0,
         rss_stop_bytes=config.rss_bytes, output_bytes=config.output_bytes,
         optimizer_updates=fits * config.epochs * (config.train // config.batch),
-        forward_rows=fits * (config.epochs * (config.train + config.dev) + config.test))
+        forward_rows=fits * config.epochs * (config.train + config.dev) + (
+            config.test if curriculum else fits * config.test))
     meter = Meter(policy, Clocks(), production_rss_bytes)
     store = RunStore.claim(root, run_id, output_bytes=config.output_bytes, needs_models=True,
                            model_slots=slots,
-                           source_supplier=(lambda: _source(spn_panels=True)) if spn or feistel
+                           source_supplier=(lambda: _source(curriculum_panels=True)) if curriculum
+                           else (lambda: _source(spn_panels=True)) if spn or feistel
                            else (lambda: _source(saved_panels=True)) if resnet
                            else _source)
     store.write_snapshot({'policy': policy.to_dict()})
     if resnet:
-        result = run(config, store, meter, device=config.device, saved_panels=panels)
-        render = (render_skinny_backstep_resnet if backstep else
+        if curriculum:
+            import secrets
+
+            from cipher_lab.ciphers import speck64
+            result = run(config, store, meter, device=config.device, saved_panels=panels,
+                         oracles={'SPECK': speck64.encrypt_word_rows},
+                         private_bytes=secrets.token_bytes)
+        else:
+            result = run(config, store, meter, device=config.device, saved_panels=panels)
+        render = (render_speck_curriculum if curriculum else
+                  render_skinny_backstep_resnet if backstep else
                   render_spn_resnet_pairs if spn or feistel else render_lea_resnet_pairs)
     else:
         import secrets
