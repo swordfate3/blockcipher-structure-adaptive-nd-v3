@@ -34,6 +34,14 @@ class BatchPanel(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
+class SoftTraining:
+    """Optional TRAIN-only targets and forward, bound to the same batch indices."""
+
+    targets: Callable[[Indices, Labels], Floats]
+    train_forward: Callable[[Floats], Callable[[Floats], float]]
+
+
+@dataclass(frozen=True, slots=True)
 class FitSettings:
     epochs: int
     batch_size: int
@@ -152,6 +160,31 @@ def _train_batch(
     return train_total, train_rows
 
 
+def _soft_train_batch(
+    engine: Engine, soft: SoftTraining, x: Floats, y: Labels, indices: Indices,
+    meter: Meter, train_total: float, train_rows: int,
+) -> tuple[float, int]:
+    """Use the same forward/update ledger while backpropagating q instead of y."""
+    q = soft.targets(indices, y)
+    if (type(q) is not np.ndarray or q.dtype != np.float32 or q.shape != y.shape
+            or not np.isfinite(q).all() or np.any(q < 0) or np.any(q > 1)):
+        raise ValueError('invalid soft training targets')
+    meter.reserve('forward_rows', len(x))
+    backward = soft.train_forward(x)
+    meter.complete('forward_rows', len(x))
+    meter.check()
+    loss = backward(q)
+    del backward
+    if loss is None or not math.isfinite(loss) or loss < 0:
+        raise ValueError('invalid training BCE')
+    train_total += loss * len(x)
+    train_rows += len(x)
+    meter.reserve('optimizer_updates', 1)
+    engine.update()
+    meter.complete('optimizer_updates', 1)
+    return train_total, train_rows
+
+
 def _checkpoint(engine: Engine, meter: Meter, max_bytes: int) -> bytes:
     raw = engine.dump()
     meter.check()
@@ -239,11 +272,14 @@ def fit(train: BatchPanel, dev: BatchPanel, engine: Engine, order: Callable[[int
 
 def fit_final(train: BatchPanel, engine: Engine, order: Callable[[int], Indices],
               slot: str, arm: dict[str, object], summary: dict[str, object], settings: FitSettings,
-              meter: Meter, store: RunStore, *, phase: Callable[[str], None] = _no_phase) -> Best:
+              meter: Meter, store: RunStore, *, phase: Callable[[str], None] = _no_phase,
+              soft_training: SoftTraining | None = None) -> Best:
     """Log full training epochs including tail batches, then save the final weights once.
 
     This path requires training BCE from the engine and accepts only training settings.
     Use reload_best to verify and restore the returned checkpoint before evaluation.
+    An optional TRAIN-only soft target is read with the same batch indices and replaces
+    only the loss target; forward and optimizer accounting remain identical.
     """
     if (settings.selected_columns is not None or settings.dev_every_steps is not None
             or settings.early_stopping is not None or not settings.record_train_bce):
@@ -268,9 +304,14 @@ def fit_final(train: BatchPanel, engine: Engine, order: Callable[[int], Indices]
             x, y = train.batch(indices)
             if len(x) != len(indices) or len(y) != len(indices):
                 raise ValueError('invalid training batch size')
-            train_total, train_rows = _train_batch(
-                engine, x, y, meter, train_total, train_rows, record_train_bce=True,
-            )
+            if soft_training is None:
+                train_total, train_rows = _train_batch(
+                    engine, x, y, meter, train_total, train_rows, record_train_bce=True,
+                )
+            else:
+                train_total, train_rows = _soft_train_batch(
+                    engine, soft_training, x, y, indices, meter, train_total, train_rows,
+                )
             step += 1
         meter.check()
         assert_source(store)

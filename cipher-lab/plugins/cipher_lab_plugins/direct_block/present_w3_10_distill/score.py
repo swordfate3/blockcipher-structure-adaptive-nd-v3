@@ -1,0 +1,151 @@
+"""Score the two-arm distilled-minus-baseline TEST contrast."""
+from __future__ import annotations
+
+from math import isclose, isfinite, log, sqrt
+from typing import cast
+
+import numpy as np
+from numpy.typing import NDArray
+
+from ..present_w3_10_pair.score import measure, valid_metrics
+
+Bits = NDArray[np.uint8]
+Floats = NDArray[np.float32]
+Mask = NDArray[np.bool_]
+
+ARMS = ('baseline', 'distilled')
+_ALPHA = .05
+_FAMILY = 1
+_CHANCE = .5
+_PRIMARY = 'distilled-baseline'
+
+__all__ = ('ARMS', 'measure', 'test', 'valid_metrics', 'valid_test')
+
+
+def _number(value: object) -> float | None:
+    if type(value) is int:
+        return float(value) if abs(value).bit_length() < 1024 else None
+    if type(value) is float and isfinite(value):
+        return value
+    return None
+
+
+def _integer(value: object) -> int | None:
+    return value if type(value) is int and value >= 0 else None
+
+
+def _labels(labels: object) -> Mask:
+    if (type(labels) is not np.ndarray or labels.dtype != np.uint8
+            or labels.ndim != 2 or labels.shape[1:] != (1,)):
+        raise ValueError('labels must be a balanced binary UINT8 column')
+    rows = len(labels)
+    if (not rows or rows % 2 or not np.all((labels == 0) | (labels == 1))):
+        raise ValueError('labels must be a balanced binary UINT8 column')
+    positive = cast(Mask, labels[:, 0] == 1)
+    if int(np.count_nonzero(positive)) != rows // 2:
+        raise ValueError('labels must be a balanced binary UINT8 column')
+    return positive
+
+
+def _logits(logits: object, rows: int, name: str) -> Floats:
+    if (type(logits) is not np.ndarray or logits.shape != (rows, 1)
+            or logits.dtype != np.dtype(np.float32) or not np.all(np.isfinite(logits))):
+        raise ValueError(f'{name} must be a finite FP32 [N,1] column aligned with labels')
+    return cast(Floats, logits)
+
+
+def _radius(rows: int) -> float:
+    # Fixed two-sided 95% Hoeffding radius for the single paired contrast.
+    return sqrt(2 * log(40) / rows)
+
+
+def test(labels: Bits, baseline: Floats, distilled: Floats) -> dict[str, object]:
+    """Score the two aligned TEST arms and the sole distilled-minus-baseline contrast.
+
+    Both arms use the original hard pair labels. The paired unit is one row and
+    the only inference interval is the two-sided 95% Hoeffding reference bound.
+    """
+    positive = _labels(labels)
+    rows = len(positive)
+    baseline_logits = _logits(baseline, rows, 'baseline')
+    distilled_logits = _logits(distilled, rows, 'distilled')
+    arms = {
+        'baseline': measure(labels, baseline_logits),
+        'distilled': measure(labels, distilled_logits),
+    }
+    for slot in ARMS:
+        metrics = arms[slot]
+        if (metrics.get('rows') != rows or type(metrics.get('correct')) is not int
+                or type(metrics.get('accuracy')) is not float
+                or not isfinite(cast(float, metrics['accuracy']))):
+            raise ValueError(f'invalid {slot} aggregate')
+    baseline_correct = cast(Mask, (baseline_logits[:, 0] >= 0) == positive)
+    distilled_correct = cast(Mask, (distilled_logits[:, 0] >= 0) == positive)
+    wins = int(np.count_nonzero(distilled_correct & ~baseline_correct))
+    losses = int(np.count_nonzero(~distilled_correct & baseline_correct))
+    ties = rows - wins - losses
+    difference = (wins - losses) / rows
+    if wins - losses != (cast(int, arms['distilled']['correct'])
+                         - cast(int, arms['baseline']['correct'])):
+        raise ValueError('inconsistent paired correctness counts')
+    radius = _radius(rows)
+    paired = {
+        'candidate': 'distilled', 'baseline': 'baseline', 'rows': rows,
+        'wins': wins, 'losses': losses, 'ties': ties, 'difference': difference,
+        'radius': radius, 'ci_lo': max(-1., difference - radius),
+        'ci_hi': min(1., difference + radius),
+    }
+    supported = cast(float, paired['ci_lo']) > 0
+    decision = {
+        'alpha': _ALPHA, 'ci_family': _FAMILY, 'chance': _CHANCE,
+        'paired_width': 2, 'criterion': 'paired_lower_bound_gt_zero',
+        'primary': _PRIMARY, 'supported': supported,
+        'distilled_benefit_supported': supported,
+    }
+    return {'arms': arms, 'paired': paired, 'decision': decision}
+
+
+def valid_test(value: object, rows: object) -> dict[str, object] | None:
+    """Return the exact persisted TEST aggregate, or None when inconsistent."""
+    if (not isinstance(value, dict)
+            or set(value) != {'arms', 'paired', 'decision'}
+            or type(rows) is not int or rows <= 0 or rows % 2):
+        return None
+    test = cast(dict[str, object], value)
+    arms = test.get('arms')
+    paired = test.get('paired')
+    decision = test.get('decision')
+    if not isinstance(arms, dict) or not isinstance(paired, dict) or not isinstance(
+            decision, dict) or set(arms) != set(ARMS):
+        return None
+    valid = {name: valid_metrics(arms.get(name), rows) for name in ARMS}
+    if any(entry is None for entry in valid.values()):
+        return None
+    counts = [_integer(paired.get(name)) for name in ('rows', 'wins', 'losses', 'ties')]
+    if any(count is None for count in counts):
+        return None
+    paired_rows, wins, losses, ties = cast(list[int], counts)
+    difference, radius = _number(paired.get('difference')), _number(paired.get('radius'))
+    lo, hi = _number(paired.get('ci_lo')), _number(paired.get('ci_hi'))
+    candidate = cast(dict[str, object], valid['distilled'])
+    baseline = cast(dict[str, object], valid['baseline'])
+    if (paired.get('candidate') != 'distilled'
+            or paired.get('baseline') != 'baseline'
+            or paired_rows != rows or wins + losses + ties != rows
+            or difference != (wins - losses) / rows or radius is None
+            or not isclose(radius, sqrt(2 * log(40) / rows), rel_tol=1e-12, abs_tol=1e-15)
+            or difference is None or lo is None or hi is None
+            or wins - losses != cast(int, candidate['correct']) - cast(int, baseline['correct'])
+            or (lo, hi) != (max(-1., difference - radius), min(1., difference + radius))):
+        return None
+    supported = decision.get('supported')
+    if (set(decision) != {'alpha', 'ci_family', 'chance', 'paired_width', 'criterion',
+                          'primary', 'supported', 'distilled_benefit_supported'}
+            or decision.get('alpha') != .05 or decision.get('ci_family') != 1
+            or decision.get('chance') != .5 or decision.get('paired_width') != 2
+            or decision.get('criterion') != 'paired_lower_bound_gt_zero'
+            or decision.get('primary') != 'distilled-baseline'
+            or type(supported) is not bool or supported is not (lo > 0)
+            or decision.get('distilled_benefit_supported') is not supported):
+        return None
+    return test
