@@ -150,7 +150,7 @@ class SavedPanels:
                 or _json(recipe) != _json(source.to_dict())
                 or source.tasks[2:] != config.tasks or summary.get('method') != METHOD
                 or any(getattr(source, k) != getattr(config, k) for k in (
-                    'train', 'dev', 'test', 'epochs', 'batch', 'eval_batch', 'lr',
+                    'train', 'dev', 'test', 'batch', 'eval_batch', 'lr',
                     'init_seed', 'sample_seed', 'shuffle_seed'))):
             raise ValueError('INVALID_SOURCE')
         baselines = {}
@@ -161,9 +161,9 @@ class SavedPanels:
                 raise ValueError('INVALID_SOURCE')
             fit = fits[0]
             curves, epoch = fit.get('curves', []), fit.get('best_epoch')
-            if (type(epoch) is not int or not 1 <= epoch <= config.epochs
-                    or len(curves) != config.epochs
-                    or [c.get('epoch') for c in curves] != list(range(1, config.epochs+1))):
+            if (type(epoch) is not int or not 1 <= epoch <= source.epochs
+                    or len(curves) != source.epochs
+                    or [c.get('epoch') for c in curves] != list(range(1, source.epochs+1))):
                 raise ValueError('INVALID_SOURCE')
             for curve in curves:
                 _score(curve.get('dev'))

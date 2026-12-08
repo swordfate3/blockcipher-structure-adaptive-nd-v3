@@ -144,23 +144,32 @@ raw `[N,1,2,64]` 重排2×32字（pair共4×32通道），不改网络、不做X
 固定 TRAIN1048576/DEV131072/TEST262144、10epoch、batch2048/eval4096、lr.001，
 init26120411/sample26120421/shuffle26120431；单fit计划5120更新/12058624前向行，
 新增真实cipher/null均0。wall28800s/CPU57600s/RSS8GiB/output2GiB/CUDA20GiB为合作式上限。
+新增 `configs/resnet-cham-r25-20epoch-matched.json` 与旧配置仅 `epochs=20` 不同：
+同seed全新初始化20epoch，非载入旧best续训，也非追加20epoch；计划10240更新/23855104前向行，
+新增真实cipher/null均0，其余数据、种子、网络及限制不变。原cosine规则按20epoch展开，
+前10epoch学习率轨迹也不同，因此10vs20是训练时长＋cosine周期比较，不是同一轨迹追加10轮。
 `SavedPanels` 的 CHAM 分支只绑定固定公开 run.json（349378B，SHA
 `7e381571a5a02ff9cd92911634d2e5e51d8242fbd77efe3a2abc2481cb57369a`），
 source root=`G:\lxy\shared-m-cipher-nd-runs\20261205-arx-pairs-src-02`，
 id=`arx-pairs-src-v1-20261205-02`。绑定前检查源／目标别名与选中文件完整父链 reparse，
 不调用会遍历所有binary的 `read_saved`，不打开旧权重、其他cipher面板或payload。
 后续仅显式 split 通过原 `read_binary` 校验并读取；七成员 ZIP_STORED NPZ 的有界header、
-scalar/shape/dtype/平衡标签检查沿用原decoder，输出保存原始bytes。旧LEA默认行为不变。
+scalar/shape/dtype/平衡标签检查沿用原decoder，输出保存原始bytes。CHAM来源完整配方仍须规范有效；
+仅解除来源与候选epochs相等要求，历史generic/wired的best epoch、完整曲线长度及epoch序列
+按来源自身10epoch校验，其他尺寸/batch/eval/lr/三seed匹配及pins不变。旧LEA默认行为不变。
 
 原纯 `render_lea_resnet_pairs` 按method分支展示保存的 generic/wired ArxNet 与新ResNet三臂，
 历史TEST分别50%/66.60957336425781%，10epoch中选中10/9，不重训、不复评旧模型。
-同面板／同配方不代表纯接线消融：ArxNet306049与ResNet85025参数、网络及自然字布局不同。
+报告按保存recipe展示当前epoch/更新/前向计划预算，缺字段为UNKNOWN，非实际完成计数。
+历史generic/wired仍为10epoch；当前20epoch与它们非等训练预算且cosine周期不同。
+同面板不代表纯接线消融：ArxNet306049与ResNet85025参数、网络及自然字布局不同。
 TEST已见／单初始化探索；1M不是其他9M实验，不能跨cipher直接比绝对成绩，不称SOTA或全轮破解。
 人工测试不验证NN数值、GPU、Windows或实际RSS。用户批准的唯一正式fit由父控发布、远程owner
 之后执行；本地接线不是执行完成证据，不重跑已完成的其他实验，不自动重试或evaluate。
 
 静态入口：
 `python -m cipher_lab check --plugin cipher_lab_plugins.arx_pairs.application --config configs/resnet-cham-r25-matched.json`。
+20epoch配方静态检查改用 `--config configs/resnet-cham-r25-20epoch-matched.json`；此检查不启动fit。
 
 ### LEA10 ResNet 同面板读取（Task2 工程接线，非执行授权）
 

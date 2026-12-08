@@ -302,6 +302,17 @@ def render_lea_resnet_pairs(saved: dict[str, Any]) -> dict[str, bytes]:
         'Hard crash unflushed progress UNKNOWN; '
         'FAILED/STOPPED is not scientific negative evidence.')
     if cham:
+        recipe = saved.get('recipe') or {}
+        epochs = recipe.get('epochs', 'UNKNOWN')
+        updates: int | str = 'UNKNOWN'
+        forward_rows: int | str = 'UNKNOWN'
+        if all(type(recipe.get(k)) is int and recipe[k] > 0
+               for k in ('epochs', 'train', 'dev', 'test', 'batch')):
+            updates = recipe['epochs'] * (recipe['train'] // recipe['batch'])
+            forward_rows = recipe['epochs'] * (recipe['train'] + recipe['dev']) + recipe['test']
+        budget = ('non-matched training budget; cosine-period change. ' if type(epochs) is int
+                  and epochs != 10 else 'Matched epoch budget. ' if epochs == 10 else
+                  'Training budget comparison UNKNOWN. ')
         method = ('cham-resnet-pairs-src-v1: CHAM64/128-80 original 80-round variant, '
             'reduced r25 Δ(32768,16384,0,0). Natural 4×16 MSB0 C0/C1 retains all 64 bits; '
             'remove only encoder padding → raw [N,1,2,64] → repartition 2×32 words '
@@ -315,12 +326,16 @@ def render_lea_resnet_pairs(saved: dict[str, Any]) -> dict[str, bytes]:
             '→ late TEST. Actual saved identity: '+json.dumps(identity, sort_keys=True))
         limits = ('Matched panels exploratory, not blind: TEST previously observed. '
             'Saved generic/wired ArxNet scores and curves copied only from pinned public JSON; '
-            'no old weights/logits or paired significance recomputation. Same CHAM data and '
-            '10-epoch recipe, single initialization, but different networks/parameter counts '
+            'no old weights/logits or paired significance recomputation. Same CHAM panels; '
+            f'historical generic/wired ArxNet: 10 epochs; current ResNet: {epochs} epochs. '
+            +budget+'Single initialization, but different networks/parameter counts '
             '(ArxNet 306049 versus ResNet 85025) and natural word layout: '
             'not pure wiring ablation. '
-            'TRAIN1M (1048576)/DEV131072/TEST262144, batch2048/eval4096: '
-            '5120 updates / 12058624 forward rows; not 9M, no cross-cipher absolute comparison. '
+            f'TRAIN{recipe.get("train", "UNKNOWN")}/DEV{recipe.get("dev", "UNKNOWN")}/'
+            f'TEST{recipe.get("test", "UNKNOWN")}, batch{recipe.get("batch", "UNKNOWN")}/'
+            f'eval{recipe.get("eval_batch", "UNKNOWN")}: '
+            f'{updates} updates / {forward_rows} forward rows (planned recipe budget, '
+            'not completed counts); not 9M, no cross-cipher absolute comparison. '
             'Reduced-round synthetic data, not SOTA or a full-round break, no cross-key guarantee. '
             'No new cipher blocks/private entropy; source read-only. Missing values and '
             'hard-crash unflushed progress UNKNOWN, never zero. No automatic promotion/retry. '
@@ -345,7 +360,9 @@ def render_lea_resnet_pairs(saved: dict[str, Any]) -> dict[str, bytes]:
         flow = flow.replace('8×32', '4×16 → 2×32 (4×32 channels)').replace('85153', '85025')
     charts = ('<svg viewBox="0 0 500 120" aria-label="saved TEST comparison">'+
               ''.join(bars)+'</svg>' if bars else '<p>TEST UNKNOWN</p>')
-    charts += ('<svg viewBox="0 0 500 300" aria-label="saved DEV and TRAIN online BCE">'+
+    curve_width = max(500, 60+35*max((c['epoch'] for _, f in fits
+        for c in f.get('curves') or []), default=0)) if cham else 500
+    charts += (f'<svg viewBox="0 0 {curve_width} 300" aria-label="saved DEV and TRAIN online BCE">'+
                ''.join(points)+'</svg>' if points else '<p>DEV / TRAIN curves UNKNOWN</p>')
     page = ('<!doctype html><html lang="en"><meta charset="utf-8">'
             '<title>'+cipher+' ResNet saved report</title>'+flow+charts+
