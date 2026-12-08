@@ -1,0 +1,158 @@
+{
+  "method": "direct-block-present80-w3-10-v1",
+  "run_id": "innovation2-present-w3-10-20261207",
+  "slots": [
+    "score3",
+    "diff10",
+    "score3-only",
+    "joint"
+  ],
+  "fits": 4,
+  "model_order": [
+    "score3",
+    "diff10",
+    "score3-only",
+    "joint"
+  ],
+  "cipher": "PRESENT-80",
+  "rounds": 10,
+  "key_id": "K01",
+  "key_batch_id": "innovation2-present80-r3-cross-key-20261201",
+  "key_batch_sha256": "a37bf7ad88a0d34bbf27609724a65bcf846ea61eac24ab920c8034f6f4fc49bc",
+  "key_policy": "retained synthetic K01, label-side only",
+  "scope": "one synthetic key and one aligned paired panel; exploratory only",
+  "label": "balanced same-key pair classes; D10 is the cumulative ten-round output XOR including final whitening; TEST diff3 is the true three-round XOR",
+  "split_rows": {
+    "source_train": 32768,
+    "train": 32768,
+    "dev": 8192,
+    "test": 65536
+  },
+  "split_seed": 2026120710,
+  "domain": "cipher-lab/present80/w3-10/v1",
+  "sampling": "public SHAKE domains; distinct endpoints across all four splits, excluding historical TRAIN/TEST; score3 fit endpoints excluded from downstream panels",
+  "source_slot": "score3",
+  "downstream_slots": [
+    "diff10",
+    "score3-only",
+    "joint"
+  ],
+  "source_train": {
+    "rows": 32768,
+    "features": "frozen R3 absolute predictions on both endpoints, first 16 MSB0 logit signs XORed to hard bits",
+    "label": "balanced pair class",
+    "real_diff": null,
+    "timing": "fitted and strictly reloaded before any downstream s3 scoring"
+  },
+  "downstream": {
+    "diff10": "D10 in columns 0..63; the s3 column is zero",
+    "score3-only": "D10 columns are zero; column 64 is continuous frozen s3 logit",
+    "joint": "D10 in columns 0..63 and continuous frozen s3 logit in column 64"
+  },
+  "window_bits": 16,
+  "window_positions_msb0": [
+    0,
+    15
+  ],
+  "width": 64,
+  "classifier_input": "16-dimensional source or 65-dimensional downstream",
+  "predictor_input": "one plaintext endpoint per row, 64 MSB0 bits, FP32",
+  "predictor_source": {
+    "run_id": "innovation2-present80-r3-residual-stability-20261202",
+    "ref": "work/models/innovation2-present80-r3-residual-stability-20261202/k01-s73-residual.pt",
+    "sha256": "6816cf8ec7edd3572e3b49d50cf5632a41164a86b3d5e9f7aa578ab45e239168",
+    "checkpoint_identity": "direct-block-present80-r3-residual-stability-v1/k01-s73-residual",
+    "rounds": 3,
+    "slot": "k01-s73-residual",
+    "path_env": "PRESENT_R45_R3_CHECKPOINT",
+    "epoch": 100,
+    "weights": "complete network",
+    "updates": 0
+  },
+  "architecture": {
+    "score3": [
+      16,
+      128,
+      128,
+      1
+    ],
+    "downstream": [
+      65,
+      128,
+      128,
+      1
+    ]
+  },
+  "hidden_activation": "ReLU",
+  "parameters": {
+    "score3": 18817,
+    "diff10": 25089,
+    "score3-only": 25089,
+    "joint": 25089
+  },
+  "init_seed": 73,
+  "order_seed": 20261201,
+  "order": "shared SeedSequence([order_seed, zero_based_epoch])",
+  "epochs": 20,
+  "batch_size": 256,
+  "loss": "mean BCE with logits",
+  "optimizer": {
+    "name": "RMSprop",
+    "lr": 0.001,
+    "alpha": 0.9,
+    "eps": 1e-07,
+    "momentum": 0.0,
+    "centered": false,
+    "weight_decay": 0.0,
+    "foreach": false
+  },
+  "grad_clip": null,
+  "dtype": "FP32",
+  "amp": false,
+  "tf32": false,
+  "deterministic": true,
+  "cublas_workspace_config": ":16:8",
+  "prediction": "logits >= 0; ties predict 1",
+  "selection": "fixed e20 strict restore; three downstream models share init and order",
+  "dev_selections": 0,
+  "retry_count": 0,
+  "test_admission": "after all four e20 checkpoints are durably saved, strictly restored and SHA-verified and all three downstream DEV diagnostics are saved",
+  "supervision": "original pair class only; no confidence filtering",
+  "intervals": {
+    "method": "Hoeffding-Bonferroni",
+    "alpha": 0.05,
+    "family": 6,
+    "unit": "pair",
+    "paired_width": 2,
+    "conditional_on": "one synthetic key, panel sampling and fitted models"
+  },
+  "kat_real_blocks": 18,
+  "count_caps": {
+    "real_blocks": 344082,
+    "null_words": 0,
+    "optimizer_updates": 10240,
+    "forward_rows": 3293184
+  },
+  "work_caps": {
+    "fits": 4,
+    "train_presentations": 2621440,
+    "dev_forward_pairs": 24576,
+    "test_forward_pairs": 196608,
+    "frozen_predictor_endpoints": 278528,
+    "score3_predicted_pairs": 106496,
+    "score3_true_pairs": 65536,
+    "label_blocks": 344082
+  },
+  "updates_per_fit": 2560,
+  "train_presentations_per_fit": 655360,
+  "source_pin_env": "PRESENT_W3_10_SOURCE_SHA256",
+  "wall_seconds": 3600,
+  "cpu_seconds": 14400,
+  "rss_bytes": 8589934592,
+  "output_bytes": 536870912,
+  "checkpoint_bytes": 33554432,
+  "gpu_device": "cuda:0",
+  "gpu_uuid": "GPU-f80e8056-5b1a-a0c7-9b34-fb86b20206d5",
+  "physical_gpu_index": 1,
+  "gpu_free_bytes_min": 17179869184
+}
