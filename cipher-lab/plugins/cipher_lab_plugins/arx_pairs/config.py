@@ -9,6 +9,7 @@ from typing import Any, Literal
 METHOD = 'arx-pairs-src-v1'
 CARD_METHOD = 'card-m-pairs-src-v1'
 RESNET_METHOD = 'lea-resnet-pairs-src-v1'
+CHAM_RESNET_METHOD = 'cham-resnet-pairs-src-v1'
 SPN_RESNET_METHOD = 'spn-resnet-pairs-src-v1'
 FEISTEL_RESNET_METHOD = 'feistel-resnet-pairs-src-v1'
 BACKSTEP_RESNET_METHOD = 'skinny-backstep-resnet-pairs-src-v1'
@@ -62,8 +63,8 @@ class Config:
 
     @property
     def modes(self) -> tuple[Literal['generic', 'wired', 'card', 'resnet'], ...]:
-        if self.method in (RESNET_METHOD, SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD,
-                           FEISTEL_RESNET_METHOD):
+        if self.method in (RESNET_METHOD, CHAM_RESNET_METHOD, SPN_RESNET_METHOD,
+                           BACKSTEP_RESNET_METHOD, FEISTEL_RESNET_METHOD):
             return ('resnet',)
         return ('card',) if self.method == CARD_METHOD else MODES
 
@@ -105,18 +106,21 @@ def parse(value: object) -> Config:
         raise ValueError('INVALID_CONFIG')
     card = value.get('method') == CARD_METHOD
     resnet = value.get('method') == RESNET_METHOD
+    cham = value.get('method') == CHAM_RESNET_METHOD
     backstep = value.get('method') == BACKSTEP_RESNET_METHOD
     spn = value.get('method') == SPN_RESNET_METHOD or backstep
     feistel = value.get('method') == FEISTEL_RESNET_METHOD
     names = (('SIMON', 'SIMECK') if feistel else ('SKINNY',) if backstep else
-             ('PRESENT', 'SKINNY') if spn else ('LEA',) if resnet else
+             ('PRESENT', 'SKINNY') if spn else ('CHAM',) if cham else ('LEA',) if resnet else
              ('LEA', 'LED') if card else tuple(t.cipher for t in TASKS))
-    ciphers = value.get('ciphers', None if card or resnet or spn or feistel else names)
+    ciphers = value.get('ciphers', None if card or resnet or cham or spn or feistel else names)
     if ((spn and ciphers not in (['PRESENT'], ['SKINNY'], ('PRESENT',), ('SKINNY',)))
             or (feistel and ciphers not in (['SIMON'], ['SIMECK'], ('SIMON',), ('SIMECK',)))):
         raise ValueError('INVALID_CONFIG')
+    if cham and {'lea_rounds', 'led_rounds', 'led_difference'} & value.keys():
+        raise ValueError('INVALID_CONFIG')
     sources = tuple(value.get(k) for k in ('source_root', 'source_run_id', 'source_run_sha256'))
-    if resnet or spn or feistel:
+    if resnet or cham or spn or feistel:
         root, run_id, digest = sources
         if (not isinstance(root, str) or not root.strip()
                 or not isinstance(run_id, str)
@@ -156,7 +160,8 @@ def parse(value: object) -> Config:
             or config.train % config.batch or config.epochs > 100000
             or config.epochs * (config.train // config.batch) < 2
             or config.method not in (METHOD, CARD_METHOD, RESNET_METHOD, SPN_RESNET_METHOD,
-                                     BACKSTEP_RESNET_METHOD, FEISTEL_RESNET_METHOD)
+                                     BACKSTEP_RESNET_METHOD, FEISTEL_RESNET_METHOD,
+                                     CHAM_RESNET_METHOD)
             or config.namespace != config.method
             or config.device not in ('cpu', 'cuda:0')):
         raise ValueError('INVALID_CONFIG')

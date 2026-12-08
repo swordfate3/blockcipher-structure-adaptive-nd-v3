@@ -246,15 +246,20 @@ def render_card_m_pairs(saved: dict[str, Any]) -> dict[str, bytes]:
 
 
 def render_lea_resnet_pairs(saved: dict[str, Any]) -> dict[str, bytes]:
-    """Matched LEA panels; render only saved JSON, never re-evaluate the old M."""
+    """Matched LEA / CHAM panels; pure saved JSON, never evaluate historical models."""
+    cham = (saved.get('recipe') or {}).get('method') == 'cham-resnet-pairs-src-v1'
+    cipher = 'CHAM' if cham else 'LEA'
     summary = saved.get('summary') or {}
     reuse = summary.get('reuse') or {}
     baseline = reuse.get('baseline') or {}
     models = summary.get('models') or {}
-    identity = models.get('LEA-resnet-best') or {}
+    identity = models.get(cipher+'-resnet-best') or {}
     rows, bars, points = [], [], []
-    scores = (('Card-M source', baseline.get('test')),
-              ('ResNet', (summary.get('test') or {}).get('LEA')))
+    baselines = reuse.get('baselines') or {}
+    scores = ([(mode+' ArxNet source', (baselines.get(mode) or {}).get('test'))
+               for mode in ('generic', 'wired')] if cham else
+              [('Card-M source', baseline.get('test'))])
+    scores += [('ResNet', (summary.get('test') or {}).get(cipher))]
     for i, (label, score) in enumerate(scores):
         if score is None:
             rows.append(f'|{label}|UNKNOWN|UNKNOWN|')
@@ -263,7 +268,9 @@ def render_lea_resnet_pairs(saved: dict[str, Any]) -> dict[str, bytes]:
             bars.append(f'<text x="0" y="{30+i*30}">{label}</text>'
                 f'<rect x="150" y="{18+i*30}" width="{300*score["accuracy"]:.3f}" '
                 'height="12" fill="#2463eb"/>')
-    fits = [('source', baseline.get('fit') or {})]
+    fits = ([(mode, (baselines.get(mode) or {}).get('fit') or {})
+             for mode in ('generic', 'wired')] if cham else
+            [('source', baseline.get('fit') or {})])
     fits += [('ResNet', f) for f in summary.get('fits') or []]
     for i, (arm, fit) in enumerate(fits):
         for curve in fit.get('curves') or []:
@@ -294,10 +301,36 @@ def render_lea_resnet_pairs(saved: dict[str, Any]) -> dict[str, bytes]:
         'No automatic promotion/retry. GPU/RSS/numerics not validated by fake engineering. '
         'Hard crash unflushed progress UNKNOWN; '
         'FAILED/STOPPED is not scientific negative evidence.')
+    if cham:
+        method = ('cham-resnet-pairs-src-v1: CHAM64/128-80 original 80-round variant, '
+            'reduced r25 Δ(32768,16384,0,0). Natural 4×16 MSB0 C0/C1 retains all 64 bits; '
+            'remove only encoder padding → raw [N,1,2,64] → repartition 2×32 words '
+            '(4×32 pair channels) → original WordResNet(block_words=2). '
+            'Conv1(4→32)/BN/ReLU → depth3 residual (Conv3/BN/ReLU ×2) → '
+            'position-major flatten1024 → Dense64/BN/ReLU → logit; '
+            'author-resnet-connected-cham-v1, expected 85025 parameters; '
+            'BN eps=.001 momentum=.01, all 24 buffers mutable. No XOR, backstep, '
+            'relations or public card. Original initialization/Adam/cosine/train_step; '
+            'strict earliest DEV best → original-instance persisted strict reload/freeze '
+            '→ late TEST. Actual saved identity: '+json.dumps(identity, sort_keys=True))
+        limits = ('Matched panels exploratory, not blind: TEST previously observed. '
+            'Saved generic/wired ArxNet scores and curves copied only from pinned public JSON; '
+            'no old weights/logits or paired significance recomputation. Same CHAM data and '
+            '10-epoch recipe, single initialization, but different networks/parameter counts '
+            '(ArxNet 306049 versus ResNet 85025) and natural word layout: '
+            'not pure wiring ablation. '
+            'TRAIN1M (1048576)/DEV131072/TEST262144, batch2048/eval4096: '
+            '5120 updates / 12058624 forward rows; not 9M, no cross-cipher absolute comparison. '
+            'Reduced-round synthetic data, not SOTA or a full-round break, no cross-key guarantee. '
+            'No new cipher blocks/private entropy; source read-only. Missing values and '
+            'hard-crash unflushed progress UNKNOWN, never zero. No automatic promotion/retry. '
+            'Fake engineering does not validate GPU/RSS/numerics; FAILED/STOPPED is not '
+            'scientific negative evidence.')
     evidence = json.dumps(dict(status=saved.get('status'), recipe=saved.get('recipe'),
         summary=summary, counts=saved.get('counts'), source=saved.get('source'),
         artifacts=saved.get('artifacts')), ensure_ascii=False, indent=2, allow_nan=False)
-    markdown = ('# LEA10 matched-panel ResNet saved report\n\nRun: '+str(saved.get('run_id'))+
+    markdown = ('# '+('CHAM25' if cham else 'LEA10')+
+        ' matched-panel ResNet saved report\n\nRun: '+str(saved.get('run_id'))+
         '\nStatus: '+str(saved.get('status', 'UNKNOWN'))+'\n\n## Method\n\n'+method+
         '\n\nSource run / SHA: '+str(reuse.get('source_run_id', 'UNKNOWN'))+' / '+
         str(reuse.get('source_run_sha256', 'UNKNOWN'))+
@@ -308,12 +341,14 @@ def render_lea_resnet_pairs(saved: dict[str, Any]) -> dict[str, bytes]:
         '3 residual Conv3 blocks → flatten1024 → Dense64/BN/ReLU → logit</text>'
         '<text x="0" y="55">TRAIN/DEV → best → strict reload/freeze → late TEST; '
         '85153 expected parameters, actual identity in saved evidence</text></svg>')
+    if cham:
+        flow = flow.replace('8×32', '4×16 → 2×32 (4×32 channels)').replace('85153', '85025')
     charts = ('<svg viewBox="0 0 500 120" aria-label="saved TEST comparison">'+
               ''.join(bars)+'</svg>' if bars else '<p>TEST UNKNOWN</p>')
     charts += ('<svg viewBox="0 0 500 300" aria-label="saved DEV and TRAIN online BCE">'+
                ''.join(points)+'</svg>' if points else '<p>DEV / TRAIN curves UNKNOWN</p>')
     page = ('<!doctype html><html lang="en"><meta charset="utf-8">'
-            '<title>LEA ResNet saved report</title>'+flow+charts+
+            '<title>'+cipher+' ResNet saved report</title>'+flow+charts+
             '<pre>'+html.escape(markdown)+'</pre></html>')
     source = dict(schema=1, run_id=saved['run_id'], run_ref=saved['run_ref'],
                   run_sha256=saved['run_sha256'])

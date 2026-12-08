@@ -131,6 +131,37 @@ TEST 已观察、单初始化、探索性 not blind，不是 formal SOTA、全�
 parent 独占独立 review/fresh、Task2 唯一数值门禁和后续科学执行；配置不构成授权。
 静态入口：`python -m cipher_lab check --plugin cipher_lab_plugins.arx_pairs.application --config configs/resnet-skinny-r8-backstep-matched.json`。
 
+### CHAM25 原始 ResNet（Task1 本地工程接线）
+
+`configs/resnet-cham-r25-matched.json` 仍由 `cipher_lab_plugins.arx_pairs.application`
+显式入口消费，method/namespace=`cham-resnet-pairs-src-v1`，只接受 CHAM64/128-80
+原始80轮版本的前25轮，Δ(32768,16384,0,0)。原 `WordResNet(block_words=2)` / 85025参数：
+自然4×16位的 C0/C1 字节按 MSB0 编码，仅去除编码器每字末尾的16个零 padding，保留完整64位，
+raw `[N,1,2,64]` 重排2×32字（pair共4×32通道），不改网络、不做XOR/backstep/结构卡。
+原初始化、Adam、逐更新cosine、train_step、24个可变BN buffer、DEV最低BCE最早平局选择、
+原实例持久 strict reload/freeze 后 late TEST 均不变；CHAM shuffle 域保持 TASKS[2]。
+
+固定 TRAIN1048576/DEV131072/TEST262144、10epoch、batch2048/eval4096、lr.001，
+init26120411/sample26120421/shuffle26120431；单fit计划5120更新/12058624前向行，
+新增真实cipher/null均0。wall28800s/CPU57600s/RSS8GiB/output2GiB/CUDA20GiB为合作式上限。
+`SavedPanels` 的 CHAM 分支只绑定固定公开 run.json（349378B，SHA
+`7e381571a5a02ff9cd92911634d2e5e51d8242fbd77efe3a2abc2481cb57369a`），
+source root=`G:\lxy\shared-m-cipher-nd-runs\20261205-arx-pairs-src-02`，
+id=`arx-pairs-src-v1-20261205-02`。绑定前检查源／目标别名与选中文件完整父链 reparse，
+不调用会遍历所有binary的 `read_saved`，不打开旧权重、其他cipher面板或payload。
+后续仅显式 split 通过原 `read_binary` 校验并读取；七成员 ZIP_STORED NPZ 的有界header、
+scalar/shape/dtype/平衡标签检查沿用原decoder，输出保存原始bytes。旧LEA默认行为不变。
+
+原纯 `render_lea_resnet_pairs` 按method分支展示保存的 generic/wired ArxNet 与新ResNet三臂，
+历史TEST分别50%/66.60957336425781%，10epoch中选中10/9，不重训、不复评旧模型。
+同面板／同配方不代表纯接线消融：ArxNet306049与ResNet85025参数、网络及自然字布局不同。
+TEST已见／单初始化探索；1M不是其他9M实验，不能跨cipher直接比绝对成绩，不称SOTA或全轮破解。
+人工测试不验证NN数值、GPU、Windows或实际RSS。用户批准的唯一正式fit由父控发布、远程owner
+之后执行；本地接线不是执行完成证据，不重跑已完成的其他实验，不自动重试或evaluate。
+
+静态入口：
+`python -m cipher_lab check --plugin cipher_lab_plugins.arx_pairs.application --config configs/resnet-cham-r25-matched.json`。
+
 ### LEA10 ResNet 同面板读取（Task2 工程接线，非执行授权）
 
 `configs/lea-resnet-r10-matched.json` 是完整固定配方，显式入口仍是

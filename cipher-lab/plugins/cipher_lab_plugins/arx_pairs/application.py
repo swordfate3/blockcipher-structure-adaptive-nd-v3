@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, NoReturn
 from .config import (
     BACKSTEP_RESNET_METHOD,
     CARD_METHOD,
+    CHAM_RESNET_METHOD,
     FEISTEL_RESNET_METHOD,
     RESNET_METHOD,
     SPN_RESNET_METHOD,
@@ -58,7 +59,7 @@ def _run(config: Config, root: Path, run_id: str) -> int:
     backstep = config.method == BACKSTEP_RESNET_METHOD
     spn = config.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD)
     feistel = config.method == FEISTEL_RESNET_METHOD
-    resnet = spn or feistel or config.method == RESNET_METHOD
+    resnet = spn or feistel or config.method in (RESNET_METHOD, CHAM_RESNET_METHOD)
     panels: SavedPanels | SpnSavedPanels | None = None
     if spn or feistel:
         from .saved_spn import SpnSavedPanels
