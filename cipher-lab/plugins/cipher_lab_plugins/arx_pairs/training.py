@@ -40,6 +40,7 @@ from .config import (
     FEISTEL_RESNET_METHOD,
     MODES,
     RESNET_METHOD,
+    SPECK_RESNET_METHOD,
     SPN_RESNET_METHOD,
     TASKS,
     Config,
@@ -64,10 +65,11 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
     tasks = config.tasks
     card = config.method == CARD_METHOD
     backstep = config.method == BACKSTEP_RESNET_METHOD
+    speck = config.method == SPECK_RESNET_METHOD
     spn = config.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD)
     feistel = config.method == FEISTEL_RESNET_METHOD
     cham = config.method == CHAM_RESNET_METHOD
-    resnet = spn or feistel or cham or config.method == RESNET_METHOD
+    resnet = spn or feistel or cham or speck or config.method == RESNET_METHOD
     recipe, source = config.to_dict(), store.source_snapshot()
     frozen = canonical(recipe)
     summary: dict[str, Any] = dict(method=config.method, fits=[], test={}, wiring={}, reason='',
@@ -125,6 +127,8 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
         return bits, labels, digest
 
     def domain(task: Task) -> int:
+        if speck:
+            return 0
         if cham:
             return TASKS.index(task)
         if feistel:
@@ -179,14 +183,15 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                 if resnet:
                     with torch.device('cpu'):
                         model = initialized_network(lambda: WordResNet(
-                            block_words=2 if spn or feistel or cham else 4),
+                            block_words=2 if spn or feistel or cham or speck else 4),
                                                     config.init_seed)
-                    graph = dict(architecture=('author-resnet-connected-cham-v1' if cham else
+                    graph = dict(architecture=('author-resnet-connected-speck-v1' if speck else
+                                               'author-resnet-connected-cham-v1' if cham else
                                                'author-resnet-connected-feistel-v1' if feistel
                                                else 'author-resnet-connected-spn-v1' if spn else
                                                'author-resnet-connected-lea-v1'),
-                        block_words=2 if spn or feistel or cham else 4,
-                        input_channels=4 if spn or feistel or cham else 8,
+                        block_words=2 if spn or feistel or cham or speck else 4,
+                        input_channels=4 if spn or feistel or cham or speck else 8,
                         word_bits=32, filters=32,
                         depth=3, kernel_size=3, stem_kernel_size=1,
                         batch_norm=dict(eps=.001, momentum=.01, affine=True,
@@ -196,9 +201,12 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                     if cham:
                         graph.update(source_word_bits=task.word_bits,
                                      source_words=len(task.difference))
-                    if spn or feistel or cham:
+                    if spn or feistel or cham or speck:
                         graph.update(cipher=task.cipher, variant=task.variant, input_view='raw',
                                      xor=False, permutation=False, skinny_backstep=False)
+                    if speck:
+                        graph.update(pair_count=1, column_gather=False, backstep=False,
+                                     teacher=False, secret_features=False, old_weights=False)
                     if backstep:
                         graph.update(input_view='public-backstep', skinny_backstep=True,
                                      backstep_rounds=task.rounds, pair_count=1,

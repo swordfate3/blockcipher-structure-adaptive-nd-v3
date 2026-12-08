@@ -14,6 +14,7 @@ from .config import (
     CHAM_RESNET_METHOD,
     FEISTEL_RESNET_METHOD,
     RESNET_METHOD,
+    SPECK_RESNET_METHOD,
     SPN_RESNET_METHOD,
     Config,
     parse,
@@ -57,7 +58,7 @@ def _run(config: Config, root: Path, run_id: str) -> int:
     from .training import run
 
     backstep = config.method == BACKSTEP_RESNET_METHOD
-    spn = config.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD)
+    spn = config.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD, SPECK_RESNET_METHOD)
     feistel = config.method == FEISTEL_RESNET_METHOD
     resnet = spn or feistel or config.method in (RESNET_METHOD, CHAM_RESNET_METHOD)
     panels: SavedPanels | SpnSavedPanels | None = None

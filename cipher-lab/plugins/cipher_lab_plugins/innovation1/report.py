@@ -377,7 +377,8 @@ def render_spn_resnet_pairs(saved: dict[str, Any]) -> dict[str, bytes]:
     """Pure selected raw ResNet report: historical M scores, never old evaluation."""
     summary = saved.get('summary') or {}
     feistel = (saved.get('recipe') or {}).get('method') == 'feistel-resnet-pairs-src-v1'
-    family = 'Feistel' if feistel else 'SPN'
+    speck = (saved.get('recipe') or {}).get('method') == 'speck-resnet-pairs-src-v1'
+    family = 'SPECK' if speck else 'Feistel' if feistel else 'SPN'
     reuse = summary.get('reuse') or {}
     baseline = reuse.get('baseline') or {}
     cipher = ((saved.get('recipe') or {}).get('ciphers') or ['UNKNOWN'])[0]
@@ -402,12 +403,26 @@ def render_spn_resnet_pairs(saved: dict[str, Any]) -> dict[str, bytes]:
                 points.append(f'<circle cx="{30+curve["epoch"]*35}" '
                     f'cy="{30+min(value, 2.)*50}" r="3"><title>'
                     f'epoch={curve["epoch"]} {label}={value}</title></circle>')
-    description = ('feistel-resnet-pairs-src-v1: SIMON64/128 r13 or SIMECK64/128 r16 Δ(0,0x40)'
+    if speck:
+        for curve in baseline.get('curves') or []:
+            score = (curve.get('dev') or {}).get('SPECK') or {}
+            train = (curve.get('train_bce') or {}).get('SPECK')
+            for label, value in (('M source DEV BCE', score.get('bce')),
+                                 ('M source TRAIN BCE', train)):
+                if value is not None:
+                    points.append(f'<circle cx="{30+curve["epoch"]*35}" '
+                        f'cy="{150+min(value, 2.)*50}" r="3"><title>'
+                        f'epoch={curve["epoch"]} {label}={value}</title></circle>')
+    description = ('speck-resnet-pairs-src-v1: SPECK64/128 r8 Δ(0x80,0x80000000)' if speck else
+        'feistel-resnet-pairs-src-v1: SIMON64/128 r13 or SIMECK64/128 r16 Δ(0,0x40)'
         if feistel else 'spn-resnet-pairs-src-v1: PRESENT64/80 r7 Δ0xD00000 or '
         'SKINNY64/64 r8 Δ0x2000')
-    architecture = ('author-resnet-connected-feistel-v1' if feistel else
+    architecture = ('author-resnet-connected-speck-v1' if speck else
+                    'author-resnet-connected-feistel-v1' if feistel else
                     'author-resnet-connected-spn-v1')
-    preprocessing = ('No XOR, permutation or public backstep. ' if feistel else
+    preprocessing = ('No XOR, permutation, backstep, teacher, secret features, column gather '
+                     'or old weights. ' if speck else
+                     'No XOR, permutation or public backstep. ' if feistel else
                      'No XOR, PRESENT P permutation or SKINNY backstep. ')
     method = (description+', exactly one standalone fit. '
         'Raw C0/C1 full-width MSB0 [N,1,2,64] → '
@@ -428,6 +443,24 @@ def render_spn_resnet_pairs(saved: dict[str, Any]) -> dict[str, bytes]:
         'break, per-key guarantee or exact paper reproduction. Zero new cipher blocks/private '
         'entropy. No automatic promotion/retry. Fake engineering does not validate '
         'GPU/RSS/numerics; FAILED/STOPPED is not negative science.')
+    if speck:
+        limits = ('Matched-input, non-matched-budget exploratory, not blind: TEST previously '
+            'observed. Historical M is a single SPECK8 fit, 1087509 parameters, 10 epochs, '
+            'selected epoch 4 by earliest DEV BCE; not a ResNet. New standalone ResNet uses '
+            f'one initialization and {(saved.get("recipe") or {}).get("epochs", "UNKNOWN")} '
+            'epochs from scratch, no transfer from round 7. '
+            'Source pair shares one key within the pair, independent 128-bit keys across pairs; '
+            'balanced classes, negative independent plaintexts genuinely encrypted. '
+            'M scores and curves copied only from pinned JSON; original source TEST bytes '
+            'retained with opaque logits, old weights/logits never opened or recomputed. '
+            'Architecture/execution versions differ, not a matched-budget control. '
+            'Literature differences, progressive protocols and budgets are different; not SOTA '
+            'or exact paper reproduction. Round 7/8 datasets differ, not a paired round ablation. '
+            'Missing values and hard-crash unflushed progress UNKNOWN, never zero. '
+            'No paired significance, full-round break, real-system claim or per-key guarantee. '
+            'Zero new cipher blocks/private entropy; sample seed is identity only. '
+            'No automatic promotion/retry. Fake engineering does not validate NN numerics, '
+            'GPU/RSS or native Windows; FAILED/STOPPED is not negative science.')
     evidence = json.dumps(dict(status=saved.get('status'), recipe=saved.get('recipe'),
         summary=summary, counts=saved.get('counts'), source=saved.get('source'),
         artifacts=saved.get('artifacts')), ensure_ascii=False, indent=2, allow_nan=False)

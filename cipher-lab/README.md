@@ -74,6 +74,49 @@ exploratory / not blind**，不是匹配预算确认。两项未来独立 fit �
 人工 NPZ/fake NN/构造与 state 检查；未执行真实 forward/update、历史 NPZ 解码、
 密码/私有熵/RSS/GPU 或 science gate。parent 单独负责后续 review/唯一数值门禁与启动。
 
+### SPECK64/128 r8 原始单对 ResNet（仅本地工程接线）
+
+显式入口 `cipher_lab_plugins.arx_pairs.application`，新 method/namespace
+`speck-resnet-pairs-src-v1`，配置 `configs/resnet-speck-r8-matched.json`。
+仅 SPECK64/128 前8轮 Δ(0x80,0x80000000)、word_bits32；原 ARX TASKS 的 SPECK r7 不变。
+单个原 `WordResNet(block_words=2)` / 85025 参数，从头初始化，不加载7轮或历史M权重。
+完整64位 raw C0/C1 MSB0 → 4×32；无 XOR、倒轮、teacher、secret feature、gather 或专属接线。
+图身份 `author-resnet-connected-speck-v1`；原 initialized_network/make_optimizer/train_step、
+原训练循环／24个mutable BN buffers／最低DEV BCE最早tie／原实例持久strict reload、freeze、
+late TEST 路径不变，SPECK shuffle域固定0。
+
+TRAIN9M/DEV1M/TEST262144、10epochs、batch5000/eval512，init/sample/shuffle为
+26111741/26111742/26111743，sample仅源身份，不生成数据。单fit18000updates/
+100262144forward rows，新增real blocks/null words均0。原Adam eps1e-8、beta(.9,.999)、
+weight_decay0、amsgradFalse、clip1，逐更新cosine .001→.0001，FP32/TF32off。
+wall28800s/CPU57600s/RSS8GiB/output2GiB/CUDA20GiB仅合作预算，非资源实测或OS硬限。
+
+只复用三个既有source字段，固定根
+`G:\lxy\shared-m-cipher-nd-runs\20261130-speck64-single-pair-r8-diffalign-01`、
+ID `innovation1-speck64-single-pair-r8-diffalign-20261130-01`、run.json38954B/SHA
+`df41369af222589eaa0305fc4a030b0a1823c6c946aab0e19d419f16addd9502`。
+`SpnSavedPanels` 的窄分支只读该JSON，不依赖其他A/K/M档案，不读源model/payload；
+claim前拒绝源目标相同／父子／ID alias及所选路径reparse。
+源 `dataset/{split}-SPECK.npz` 每split延迟读取、核SHA/bytes/schema1全metadata/shape/
+平衡标签/DEV顺序/digest；输出保留原bytes到 `dataset/SPECK-{split}.npz`。
+同pair同key、pair间独立128-bit key，负类独立明文真实加密。旧TEST logits.npy仅opaque bytes，
+不打开或利用；TEST在新best严格重载freeze后才读。旧M只从JSON抄ACC50.03128051757812%/
+BCE.6931540623011729及曲线：它是单SPECK8、1087509参数、10epoch、best4，不是ResNet或四任务M。
+
+纯saved三文件报告复用 `render_spn_resnet_pairs`。这是matched-input / **non-matched-budget
+exploratory / not blind**，TEST previously observed；单初始化，旧M架构和执行版本不同。
+7/8轮数据不同，不是逐样本配对升轮消融；文献差分/渐进协议/预算不同，不称SOTA、每key保证、
+真实系统或全轮破解。本任务仅人工NPZ/fake NN/static已测，不验证数值、GPU/RSS/native Windows，
+不增加CPU训练门禁。parent负责独立review/fresh/发布与唯一正式运行；配置/示例不构成启动授权。
+
+静态命令（本目录，`PYTHONPATH=src:plugins`）：
+```sh
+python -B -m cipher_lab check --plugin cipher_lab_plugins.arx_pairs.application --config configs/resnet-speck-r8-matched.json
+```
+后续仅parent获准native owner可执行相同入口的 `run --config configs/resnet-speck-r8-matched.json
+--root 'G:\lxy\shared-m-cipher-nd-runs\20261208-resnet-speck-r8-01'
+--id speck-resnet-pairs-src-v1-speck-r8-20261208-01`；本任务不执行它，无自动retry/evaluate。
+
 ### SIMON13 / SIMECK16 原始输入 ResNet（仅本地工程接线）
 
 显式入口仍为 `cipher_lab_plugins.arx_pairs.application`，method/namespace
