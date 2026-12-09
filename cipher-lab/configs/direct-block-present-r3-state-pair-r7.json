@@ -1,0 +1,154 @@
+{
+  "amp": false,
+  "anchor_rounds": 3,
+  "architecture": {
+    "auxiliary": false,
+    "framework": "PyTorch",
+    "kind": "original single-pair Shared-M Card",
+    "layout": "[N,128] -> [N,1,2,64]",
+    "model_reference": "ac7181115c131543592140a26b21c2e7b1964e2b",
+    "nibble_sha256": "e3d8578406b90440c74f938c2cb110e12160b8a8342fae18ecb2a5dea0d4f4ae",
+    "parameters": 1087509,
+    "readout": "single-pair/four-slot-reshape-only",
+    "route": {
+      "nibble": 0.5,
+      "word": 0.5
+    },
+    "router_frozen": true,
+    "word_geometry": "original"
+  },
+  "batch_size": 256,
+  "checkpoint_bytes": 16777216,
+  "cipher": "PRESENT-80",
+  "classifier_input": "FP32 [N,1,2,64], left then right complete C7 bits in MSB0 order",
+  "count_caps": {
+    "forward_rows": 20647456,
+    "null_words": 0,
+    "optimizer_updates": 78160,
+    "real_blocks": 2721208
+  },
+  "cpu_seconds": 14400,
+  "cublas_workspace_config": ":16:8",
+  "deterministic": true,
+  "dev_selections": 0,
+  "difference": 13631488,
+  "domain": "cipher-lab/present80/r3-state-pair-r7/v1",
+  "dtype": "FP32",
+  "epochs": 20,
+  "features": {
+    "dev_test": "shared pairs from true R3 anchors and their masked partners",
+    "predicted": "TRAIN pairs from the predicted R3 anchor and its masked partner",
+    "true": "TRAIN pairs from the true R3 anchor and its masked partner"
+  },
+  "fits": 2,
+  "gpu_device": "cuda:0",
+  "gpu_free_bytes_min": 17179869184,
+  "gpu_uuid": "GPU-f80e8056-5b1a-a0c7-9b34-fb86b20206d5",
+  "grad_clip": null,
+  "init_seed": 73,
+  "input_bits": 128,
+  "kat_real_blocks": 24,
+  "key_batch_id": "innovation2-present80-r3-cross-key-20261201",
+  "key_batch_sha256": "a37bf7ad88a0d34bbf27609724a65bcf846ea61eac24ab920c8034f6f4fc49bc",
+  "key_id": "K01",
+  "key_policy": "retained synthetic K01, label-side only",
+  "label": "balanced hard labels; positive uses the fixed R3 state XOR difference, negative uses a mask distinct from zero and the positive difference",
+  "loss": "mean BCE with logits",
+  "method": "direct-block-present80-r3-state-pair-r7-v1",
+  "model_order": [
+    "true",
+    "predicted"
+  ],
+  "optimizer": {
+    "alpha": 0.9,
+    "centered": false,
+    "eps": 1e-07,
+    "foreach": false,
+    "lr": 0.001,
+    "momentum": 0.0,
+    "name": "RMSprop",
+    "weight_decay": 0.0
+  },
+  "order": "shared SeedSequence([order_seed, zero_based_epoch])",
+  "order_seed": 20261201,
+  "output_bytes": 536870912,
+  "paired": {
+    "alpha": 0.05,
+    "contrasts": [
+      "true minus chance",
+      "predicted minus chance",
+      "predicted minus true"
+    ],
+    "method": "simultaneous two-sided Hoeffding with Bonferroni correction",
+    "metric": "pair classification accuracy",
+    "unit": "pair"
+  },
+  "parameters": 1087509,
+  "physical_gpu_index": 1,
+  "prediction": "logits >= 0; ties predict 1",
+  "predictor_input": "one TRAIN plaintext anchor per row, 64 MSB0 bits, FP32",
+  "predictor_source": {
+    "checkpoint_identity": "direct-block-present80-r3-residual-stability-v1/k01-s73-residual",
+    "epoch": 100,
+    "path_env": "PRESENT_R45_R3_CHECKPOINT",
+    "ref": "work/models/innovation2-present80-r3-residual-stability-20261202/k01-s73-residual.pt",
+    "rounds": 3,
+    "run_id": "innovation2-present80-r3-residual-stability-20261202",
+    "sha256": "6816cf8ec7edd3572e3b49d50cf5632a41164a86b3d5e9f7aa578ab45e239168",
+    "slot": "k01-s73-residual",
+    "updates": 0,
+    "weights": "complete network"
+  },
+  "predictor_source_env": "PRESENT_R45_R3_CHECKPOINT",
+  "retry_count": 0,
+  "rounds": 7,
+  "rss_bytes": 8589934592,
+  "run_id": "innovation2-present-r3-state-pair-r7-20261209",
+  "sampling": "public SHAKE domains with reserved plaintext history and state endpoints isolated across splits",
+  "scope": "exploratory classification conditional on one fixed synthetic key, aligned state-pair panels and fitted models",
+  "selection": "fixed e20 strict restore; both arms share init and order",
+  "slots": [
+    "true",
+    "predicted"
+  ],
+  "source_binding": {
+    "predictor": {
+      "checkpoint_identity": "direct-block-present80-r3-residual-stability-v1/k01-s73-residual",
+      "epoch": 100,
+      "path_env": "PRESENT_R45_R3_CHECKPOINT",
+      "ref": "work/models/innovation2-present80-r3-residual-stability-20261202/k01-s73-residual.pt",
+      "rounds": 3,
+      "run_id": "innovation2-present80-r3-residual-stability-20261202",
+      "sha256": "6816cf8ec7edd3572e3b49d50cf5632a41164a86b3d5e9f7aa578ab45e239168",
+      "slot": "k01-s73-residual",
+      "updates": 0,
+      "weights": "complete network"
+    }
+  },
+  "source_pin_env": "PRESENT_R3_STATE_PAIR_R7_SOURCE_SHA256",
+  "split_rows": {
+    "dev": 8192,
+    "test": 65536,
+    "train": 500000
+  },
+  "split_seed": 20261209,
+  "state_pairing": "both TRAIN arms use aligned plaintext anchors, masks and labels; pairs and XOR differences are defined on K4-whitened R3 states. The four-round suffix consumes those states and returns K8-whitened R7 ciphertexts",
+  "test_admission": "after both e20 checkpoints are durably saved, strictly restored and SHA-verified and both DEV diagnostics are saved",
+  "tf32": false,
+  "train_presentations_per_fit": 10000000,
+  "train_tail_rows": 32,
+  "updates_per_fit": 39080,
+  "wall_seconds": 3600,
+  "width": 64,
+  "work_caps": {
+    "dev_forward_pairs": 16384,
+    "direct_r7_blocks": 0,
+    "fits": 2,
+    "frozen_predictor_endpoints": 500000,
+    "kat_blocks": 24,
+    "reference_r3_blocks": 573728,
+    "resumed_r7_blocks": 2147456,
+    "test_forward_pairs": 131072,
+    "train_presentations": 20000000
+  }
+}

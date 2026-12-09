@@ -104,7 +104,7 @@ def _completed_delta(before: Mapping[str, object], after: Mapping[str, object],
     return delta
 
 
-def _expected_work(config: _Config) -> dict[str, int]:
+def _expected_work(config: _Config, *, state_pairing: bool = False) -> dict[str, int]:
     rows = config.SPLIT_ROWS
     if set(rows) != {'train', 'dev', 'test'} or any(
             type(value) is not int or value <= 0 or value % 2 for value in rows.values()):
@@ -115,17 +115,31 @@ def _expected_work(config: _Config) -> dict[str, int]:
     if any(type(value) is not int or value < 0 for value in caps.values()):
         raise ValueError('invalid work ledger recipe')
     slots = tuple(config.SLOTS)
-    if slots != ('baseline', 'screened'):
-        raise ValueError('exactly baseline and screened arms are required')
+    _check_slots(slots, state_pairing=state_pairing)
     if (caps['fits'] != len(slots) or caps['kat_blocks'] != config.KAT_BLOCKS
             or caps['train_presentations'] != config.EPOCHS * len(slots) * rows['train']
             or caps['dev_forward_pairs'] != len(slots) * rows['dev']
             or caps['test_forward_pairs'] != len(slots) * rows['test']):
         raise ValueError('invalid work ledger recipe')
-    if not (caps['reference_r3_blocks'] == caps['resumed_r7_blocks']
-            == caps['frozen_predictor_endpoints']):
+    if state_pairing:
+        train, held_out = rows['train'], rows['dev'] + rows['test']
+        if (caps['frozen_predictor_endpoints'] != train
+                or caps['reference_r3_blocks'] != train + held_out
+                or caps['direct_r7_blocks'] != 0
+                or caps['resumed_r7_blocks'] != 2 * (len(slots) * train + held_out)):
+            raise ValueError('invalid state-pair work recipe')
+    elif not (caps['reference_r3_blocks'] == caps['resumed_r7_blocks']
+              == caps['frozen_predictor_endpoints']):
         raise ValueError('invalid screening work recipe')
     return caps
+
+
+def _check_slots(slots: tuple[str, ...], *, state_pairing: bool) -> None:
+    if state_pairing:
+        if slots != ('true', 'predicted'):
+            raise ValueError('exactly true and predicted arms are required')
+    elif slots != ('baseline', 'screened'):
+        raise ValueError('exactly baseline and screened arms are required')
 
 
 def _expected_counts(config: _Config, caps: Mapping[str, int]) -> dict[str, int]:
@@ -188,15 +202,18 @@ def run(
     load_predictor: Callable[[], Predictor],
     measure: Measure, score_test: ScoreTest, validate_metrics: ValidateMetrics,
     validate_test: ValidateTest, screening_error: type[BaseException] | None = None,
+    state_pairing: bool = False,
 ) -> None:
     """Own every fit, restore, DEV and deferred TEST transition in frozen order."""
     slots = tuple(config.SLOTS)
-    if slots != ('baseline', 'screened'):
-        raise ValueError('exactly baseline and screened arms are required')
+    _check_slots(slots, state_pairing=state_pairing)
+    first, second = slots
+    audit_key = 'state_pairing' if state_pairing else 'screening'
+    train_phase = 'STATE_PAIRING' if state_pairing else 'SCREEN'
     if set(work) != {f'{status}_{unit}' for status in ('attempted', 'completed')
                      for unit in _WORK_UNITS}:
         raise ValueError('invalid work ledger')
-    caps = _expected_work(config)
+    caps = _expected_work(config, state_pairing=state_pairing)
     expected_counts = _expected_counts(config, caps)
     settings = FitSettings(config.EPOCHS, config.BATCH_SIZE, config.CHECKPOINT_BYTES)
     arms: dict[str, dict[str, object]] = {}
@@ -221,14 +238,14 @@ def run(
         snapshot()
         meter.check()
 
-    def screening_call[T](call: Callable[[], T]) -> T:
+    def audited_call[T](call: Callable[[], T], *, failure_key: str = audit_key) -> T:
         try:
             return call()
         except BaseException as error:
             if screening_error is not None and isinstance(error, screening_error):
                 audit = getattr(error, 'audit', None)
                 if isinstance(audit, dict):
-                    summary['screening'] = audit
+                    summary[failure_key] = audit
                 store.write_snapshot({'summary': summary, 'counts': meter.snapshot()})
             raise
 
@@ -315,18 +332,20 @@ def run(
     if not callable(predictor):
         raise ValueError('load_predictor must return a callable')
     mark('PANELS')
-    panels = screening_call(lambda: make_panels(meter, work))
+    panels = audited_call(lambda: make_panels(meter, work))
     panel_audit = getattr(panels, 'audit', None)
     if not isinstance(panel_audit, dict):
         raise ValueError('panel audit must be a public mapping')
     summary['panel_audit'] = panel_audit
 
-    mark('SCREEN')
-    batch = screening_call(lambda: panels.train(predictor))
-    screening = getattr(batch, 'audit', None)
-    if not isinstance(screening, dict):
-        raise ValueError('screening audit must be a public mapping')
-    summary['screening'] = screening
+    mark(train_phase)
+    batch = audited_call(lambda: panels.train(predictor))
+    train_audit = getattr(batch, 'audit', None)
+    if not isinstance(train_audit, dict):
+        raise ValueError(f'{audit_key} audit must be a public mapping')
+    summary[audit_key] = train_audit
+    if state_pairing:
+        snapshot()
     raw_panels = getattr(batch, 'panels', None)
     if not isinstance(raw_panels, dict):
         raise ValueError('training batch must expose arm panels')
@@ -336,8 +355,7 @@ def run(
     train_rows = config.SPLIT_ROWS['train']
     for slot in slots:
         _validate_student(train_panels[slot], 'train', train_rows, config)
-    if not np.array_equal(train_panels['baseline'].labels,
-                          train_panels['screened'].labels):
+    if not np.array_equal(train_panels[first].labels, train_panels[second].labels):
         raise ValueError('training arms must share the original pair labels')
     mark('TRAIN_PANELS')
 
@@ -354,7 +372,8 @@ def run(
     def load_panel(split: str) -> StudentPanel:
         summary.update(active_slot=None, active_panel=split)
         mark(f'{split.upper()}_PANEL')
-        panel = screening_call(lambda: panels.panel(split))
+        failure_key = 'state_pairing_failure' if state_pairing else audit_key
+        panel = audited_call(lambda: panels.panel(split), failure_key=failure_key)
         _validate_student(panel, split, config.SPLIT_ROWS[split], config)
         return panel
 
@@ -402,25 +421,34 @@ def run(
         forward = _completed_delta(before, meter.snapshot(), 'forward_rows')
         if forward != test_rows:
             raise ValueError('incomplete TEST forward')
+    def verify_work() -> dict[str, object]:
+        counts = _checked_counts(meter, expected_counts)
+        if work != {f'{status}_{unit}': cap for status in ('attempted', 'completed')
+                    for unit, cap in caps.items()}:
+            raise ValueError('incomplete experiment counts')
+        return counts
+
     summary['active_slot'] = None
     summary['active_panel'] = None
+    if state_pairing:
+        mark('PRE_TEST_SCORE_VERIFY')
+        verify_models()
+        verify_work()
     mark('TEST_SCORE')
-    result = score_test(test_panel.labels, test_logits['baseline'],
-                        test_logits['screened'])
-    if validate_test(result, test_rows) is None:
+    result = score_test(test_panel.labels, test_logits[first], test_logits[second])
+    validated_test = validate_test(result, test_rows)
+    if validated_test is None:
         raise ValueError('incomplete TEST score')
 
     phase('FINALIZE')
     meter.check()
     assert_source(store)
     meter.check()
-    counts = _checked_counts(meter, expected_counts)
-    if work != {f'{status}_{unit}': cap for status in ('attempted', 'completed')
-                for unit, cap in caps.items()}:
-        raise ValueError('incomplete experiment counts')
+    counts = verify_work()
     snapshot()
     verify_models()
-    terminal = {**summary, 'phase': 'COMPLETE', 'test': result, 'work': dict(work)}
+    terminal = {**summary, 'phase': 'COMPLETE',
+                'test': validated_test if state_pairing else result, 'work': dict(work)}
     store.finalize({'status': 'SUCCEEDED', 'summary': terminal, 'counts': counts})
     summary.update(terminal)
 
