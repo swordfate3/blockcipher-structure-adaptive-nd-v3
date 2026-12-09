@@ -13,6 +13,7 @@ from .config import (
     CARD_METHOD,
     CHAM_RESNET_METHOD,
     FEISTEL_RESNET_METHOD,
+    PUBLIC_RELATIONS_METHOD,
     RESNET_METHOD,
     SPECK_CURRICULUM_METHOD,
     SPECK_RESNET_METHOD,
@@ -50,6 +51,7 @@ def _run(config: Config, root: Path, run_id: str) -> int:
         render_arx,
         render_card_m_pairs,
         render_lea_resnet_pairs,
+        render_public_relations,
         render_skinny_backstep_resnet,
         render_speck_curriculum,
         render_spn_resnet_pairs,
@@ -63,15 +65,17 @@ def _run(config: Config, root: Path, run_id: str) -> int:
     from .training import run
 
     curriculum = config.method == SPECK_CURRICULUM_METHOD
+    relations = config.method == PUBLIC_RELATIONS_METHOD
     backstep = config.method == BACKSTEP_RESNET_METHOD
     spn = config.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD, SPECK_RESNET_METHOD)
     feistel = config.method == FEISTEL_RESNET_METHOD
-    resnet = curriculum or spn or feistel or config.method in (RESNET_METHOD, CHAM_RESNET_METHOD)
+    spn_panels = spn or feistel or relations
+    resnet = curriculum or spn_panels or config.method in (RESNET_METHOD, CHAM_RESNET_METHOD)
     panels: SavedPanels | SpnSavedPanels | CurriculumPanels | None = None
     if curriculum:
         from .curriculum_panels import CurriculumPanels
         panels = CurriculumPanels.bind(config, root, run_id)
-    elif spn or feistel:
+    elif spn_panels:
         from .saved_spn import SpnSavedPanels
         panels = SpnSavedPanels.bind(config, root, run_id)
     elif resnet:
@@ -102,7 +106,7 @@ def _run(config: Config, root: Path, run_id: str) -> int:
     store = RunStore.claim(root, run_id, output_bytes=config.output_bytes, needs_models=True,
                            model_slots=slots,
                            source_supplier=(lambda: _source(curriculum_panels=True)) if curriculum
-                           else (lambda: _source(spn_panels=True)) if spn or feistel
+                           else (lambda: _source(spn_panels=True)) if spn_panels
                            else (lambda: _source(saved_panels=True)) if resnet
                            else _source)
     store.write_snapshot({'policy': policy.to_dict()})
@@ -116,9 +120,10 @@ def _run(config: Config, root: Path, run_id: str) -> int:
                          private_bytes=secrets.token_bytes)
         else:
             result = run(config, store, meter, device=config.device, saved_panels=panels)
-        render = (render_speck_curriculum if curriculum else
+        render = (render_public_relations if relations else
+                  render_speck_curriculum if curriculum else
                   render_skinny_backstep_resnet if backstep else
-                  render_spn_resnet_pairs if spn or feistel else render_lea_resnet_pairs)
+                  render_spn_resnet_pairs if spn_panels else render_lea_resnet_pairs)
     else:
         import secrets
 

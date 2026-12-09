@@ -13,6 +13,7 @@ CHAM_RESNET_METHOD = 'cham-resnet-pairs-src-v1'
 SPN_RESNET_METHOD = 'spn-resnet-pairs-src-v1'
 FEISTEL_RESNET_METHOD = 'feistel-resnet-pairs-src-v1'
 SPECK_RESNET_METHOD = 'speck-resnet-pairs-src-v1'
+PUBLIC_RELATIONS_METHOD = 'public-relations-resnet-src-v1'
 SPECK_CURRICULUM_METHOD = 'speck-resnet-curriculum-src-v1'
 BACKSTEP_RESNET_METHOD = 'skinny-backstep-resnet-pairs-src-v1'
 MODES: tuple[Literal['generic', 'wired'], ...] = ('generic', 'wired')
@@ -64,7 +65,10 @@ class Config:
     source_run_sha256: str | None = None
 
     @property
-    def modes(self) -> tuple[Literal['generic', 'wired', 'card', 'resnet'], ...]:
+    def modes(self) -> tuple[Literal['generic', 'wired', 'card', 'resnet',
+                                      'raw', 'relation', 'miswired'], ...]:
+        if self.method == PUBLIC_RELATIONS_METHOD:
+            return ('raw', 'relation', 'miswired')
         if self.method in (RESNET_METHOD, CHAM_RESNET_METHOD, SPN_RESNET_METHOD,
                            BACKSTEP_RESNET_METHOD, FEISTEL_RESNET_METHOD, SPECK_RESNET_METHOD,
                            SPECK_CURRICULUM_METHOD):
@@ -73,6 +77,8 @@ class Config:
 
     @property
     def tasks(self) -> tuple[Task, ...]:
+        if self.method == PUBLIC_RELATIONS_METHOD:
+            return (TASKS[0],)
         if self.method == SPECK_CURRICULUM_METHOD:
             return tuple(Task('SPECK', 'SPECK64/128', r, (0x80, 0x80000000), 32)
                          for r in range(4, 9))
@@ -118,7 +124,8 @@ def parse(value: object) -> Config:
     backstep = value.get('method') == BACKSTEP_RESNET_METHOD
     spn = value.get('method') == SPN_RESNET_METHOD or backstep
     feistel = value.get('method') == FEISTEL_RESNET_METHOD
-    speck = value.get('method') in (SPECK_RESNET_METHOD, SPECK_CURRICULUM_METHOD)
+    speck = value.get('method') in (SPECK_RESNET_METHOD, SPECK_CURRICULUM_METHOD,
+                                    PUBLIC_RELATIONS_METHOD)
     names = (('SPECK',) if speck else ('SIMON', 'SIMECK') if feistel else
              ('SKINNY',) if backstep else ('PRESENT', 'SKINNY') if spn else
              ('CHAM',) if cham else ('LEA',) if resnet else
@@ -173,7 +180,7 @@ def parse(value: object) -> Config:
             or config.method not in (METHOD, CARD_METHOD, RESNET_METHOD, SPN_RESNET_METHOD,
                                      BACKSTEP_RESNET_METHOD, FEISTEL_RESNET_METHOD,
                                      CHAM_RESNET_METHOD, SPECK_RESNET_METHOD,
-                                     SPECK_CURRICULUM_METHOD)
+                                     SPECK_CURRICULUM_METHOD, PUBLIC_RELATIONS_METHOD)
             or config.namespace != config.method
             or config.device not in ('cpu', 'cuda:0')):
         raise ValueError('INVALID_CONFIG')
@@ -182,5 +189,16 @@ def parse(value: object) -> Config:
         if type(v) not in (int, float) or not math.isfinite(v) or v <= 0:
             raise ValueError('INVALID_CONFIG')
     if config.lr > 1:
+        raise ValueError('INVALID_CONFIG')
+    if config.method == PUBLIC_RELATIONS_METHOD and (
+            config.ciphers != ('SPECK',)
+            or (config.train, config.dev, config.test) != (9_000_000, 1_000_000, 262_144)
+            or (config.epochs, config.batch, config.eval_batch) != (10, 5000, 512)
+            or (config.init_seed, config.sample_seed, config.shuffle_seed)
+                != (26111741, 26111742, 26111743)
+            or config.lr != .001
+            or (config.wall_seconds, config.cpu_seconds) != (10800, 21600)
+            or (config.rss_bytes, config.output_bytes, config.cuda_bytes)
+                != (8 * 1024**3, 2 * 1024**3, 20 * 1024**3)):
         raise ValueError('INVALID_CONFIG')
     return config

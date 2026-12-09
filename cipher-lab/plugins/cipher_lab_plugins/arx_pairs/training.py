@@ -21,10 +21,12 @@ from cipher_lab.execution import Meter, Stopped
 from cipher_lab.models import SharedM
 from cipher_lab.models.arx import ArxNet
 from cipher_lab.models.dedicated.speck_resnet import WordResNet
+from cipher_lab.models.public_relations_resnet import FIXED_RELATION_BUFFERS, RelationResNet
 from cipher_lab.representations.arx import build_wiring, wiring_identity
 from cipher_lab.representations.arx_input import encode_pairs
 from cipher_lab.representations.card_m import card_layout
 from cipher_lab.representations.input import public_backstep
+from cipher_lab.representations.public_relations import compile_relations, speck_program
 from cipher_lab.training.steps import (
     BestSelection,
     initialized_network,
@@ -39,6 +41,7 @@ from .config import (
     CHAM_RESNET_METHOD,
     FEISTEL_RESNET_METHOD,
     MODES,
+    PUBLIC_RELATIONS_METHOD,
     RESNET_METHOD,
     SPECK_CURRICULUM_METHOD,
     SPECK_RESNET_METHOD,
@@ -68,7 +71,8 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
     card = config.method == CARD_METHOD
     backstep = config.method == BACKSTEP_RESNET_METHOD
     curriculum = config.method == SPECK_CURRICULUM_METHOD
-    speck = config.method in (SPECK_RESNET_METHOD, SPECK_CURRICULUM_METHOD)
+    relations = config.method == PUBLIC_RELATIONS_METHOD
+    speck = relations or config.method in (SPECK_RESNET_METHOD, SPECK_CURRICULUM_METHOD)
     spn = config.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD)
     feistel = config.method == FEISTEL_RESNET_METHOD
     cham = config.method == CHAM_RESNET_METHOD
@@ -81,6 +85,18 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
         summary['models'] = {}
     if resnet and saved_panels is not None:
         summary['reuse'] = saved_panels.reuse
+    if relations:
+        summary['matched_policy'] = dict(modes=list(config.modes), fits_per_mode=1,
+            start='scratch, same constructor seed, backbone first',
+            init_seed=config.init_seed, sample_seed_identity=config.sample_seed,
+            shuffle_seed=config.shuffle_seed, order='shared full-pool shuffle per epoch',
+            epochs=config.epochs, batch=config.batch, eval_batch=config.eval_batch,
+            precision='FP32', tf32=False, optimizer=dict(name='Adam', betas=[.9, .999],
+                eps=1e-8, weight_decay=0., gradient_clip_norm=1.),
+            schedule=dict(name='update cosine', start=config.lr, stop=config.lr * .1),
+            selection='minimum full DEV BCE; earliest tie',
+            test='one pass per arm after all strict reloads and freezes',
+            new_cipher_blocks=0, new_null_words=0)
     models: list[Any] = []
     forwards: list[Callable[..., Any]] = []
     optimizers: list[Any] = []  # Retain all selected original objects through TEST.
@@ -193,7 +209,14 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                 model: Any
                 fixed_names: frozenset[str]
                 if resnet:
-                    if curriculum and models:
+                    relation_metadata = None
+                    if relations and mode in ('relation', 'miswired'):
+                        compiled = compile_relations(speck_program(), miswired=mode == 'miswired')
+                        with torch.device('cpu'):
+                            model = initialized_network(lambda: RelationResNet(compiled),
+                                                        config.init_seed)
+                        relation_metadata = model.metadata()
+                    elif curriculum and models:
                         model = models[0]  # Same Parameter and all 24 BN buffer objects.
                     else:
                         with torch.device('cpu'):
@@ -226,9 +249,13 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                         graph.update(input_view='public-backstep', skinny_backstep=True,
                                      backstep_rounds=task.rounds, pair_count=1,
                                      xor=False, column_gather=False)
+                    if relation_metadata is not None:
+                        graph.update(architecture=relation_metadata['schema'],
+                                     relation=relation_metadata)
                     graph['sha256'] = sha256(canonical(graph).encode()).hexdigest()
                     summary['models'][slot] = graph
-                    fixed_names = frozenset()  # All 24 BN buffers are mutable learned state.
+                    # All 24 backbone BN buffers follow the learned-state path.
+                    fixed_names = FIXED_RELATION_BUFFERS if relation_metadata else frozenset()
                 elif card:
                     layout = card_layout(task.cipher)
                     with torch.device('cpu'):
@@ -350,9 +377,9 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                 model.load_state_dict(state, strict=True)
                 check_fixed(model, trusted)
                 model.eval()
+                if curriculum or relations:
+                    fit['persisted_reload'] = dict(ref=ref, sha256=model_sha, epoch=best.epoch)
                 if curriculum:
-                    fit['persisted_reload'] = dict(ref=ref, sha256=model_sha,
-                                                  epoch=best.epoch)
                     upstream_sha = model_sha
                 if not curriculum or task == tasks[-1]:
                     model.requires_grad_(False)
@@ -369,7 +396,15 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
             test, test_labels, _ = panel(task, task_index, 2)
             index = len(models) - 1 if curriculum else len(config.modes) * selected_index
             logits = predict(models[index], test, forwards[index])
-            if card or resnet:
+            if relations:
+                b_logits = predict(models[index + 1], test, forwards[index + 1])
+                c_logits = predict(models[index + 2], test, forwards[index + 2])
+                ba = paired_scores(logits, b_logits, test_labels)
+                bc = paired_scores(c_logits, b_logits, test_labels)
+                summary['test'][task.cipher] = dict(
+                    modes=dict(raw=ba['generic'], relation=ba['wired'], miswired=bc['generic']),
+                    paired={'B-A': ba, 'B-C': bc})
+            elif card or resnet:
                 summary['test'][task.cipher] = score_logits(logits, test_labels)
             else:
                 wired = predict(models[index + 1], test, forwards[index + 1])

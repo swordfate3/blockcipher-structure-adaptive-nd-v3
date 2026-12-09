@@ -155,6 +155,41 @@ python -B -m cipher_lab check --plugin cipher_lab_plugins.arx_pairs.application 
 单seed/合成数据/缩减轮数不外推现实破解或跨key保证。人工fake验证不证明NN/cipher数值、
 GPU/RSS/Windows能力；不自动retry、扩采样、重算历史指标或 evaluate。
 
+### SPECK64/128 r7 公开关系三臂实验
+
+`public-relations-resnet-src-v1` 使用 `configs/public-relations-speck-r7.json`。
+固定 Δ(0x80,0x80000000)，每个样本为一对密文。A 是原始 WordResNet（85025 参数），
+B/C 分别加入正确和固定错接线的公开关系分支（各 86017 参数）。三臂各从头初始化一次，
+共用 seed、TRAIN/DEV/TEST 面板和每 epoch 全池洗牌行序。每臂 10 epochs，batch5000、
+eval512，Adam update-cosine .001→.0001。完整 DEV BCE 严格最小者入选，平局取最早；
+三个原模型各严格回读自有 checkpoint（含全部 24 个 BN 缓冲区）并冻结后才打开 TEST。
+
+`SpnSavedPanels` 绑定独立的 r7 diffalign 固定 owner JSON，按 split 校验原 bytes/SHA、
+schema1 元数据、C/y 形状和 digest。只有实际执行时才读取各 split，旧 TEST logits 原样
+保留为不解析的成员。TRAIN9M/DEV1M/TEST262144，正式预算 **54000 updates / 300786432
+forward rows / 0 new cipher blocks / 0 null words**。支持普通 G: 兄弟根，拒绝已知别名与
+reparse，任意 SUBST 别名仍超出覆盖范围。
+
+在 `cipher-lab` 目录执行静态检查：
+
+```sh
+PYTHONPATH=src:plugins python -B -m cipher_lab check --plugin cipher_lab_plugins.arx_pairs.application --config configs/public-relations-speck-r7.json
+```
+
+正式 `run` 由 parent 独立放行后在原生训练机通过同一 CLI 启动：
+
+```powershell
+python -B -m cipher_lab run --plugin cipher_lab_plugins.arx_pairs.application `
+  --config configs/public-relations-speck-r7.json `
+  --root 'G:\lxy\shared-m-cipher-nd-runs\20261209-public-relations-speck-r7-01' `
+  --id public-relations-resnet-src-v1-speck-r7-20261209-01
+```
+
+`render_public_relations` 从保存记录呈现三臂 TEST、B-A/B-C 配对指标和完整 DEV 曲线。
+历史 71.1319% 仅供非匹配背景参考。TEST 已观察，单 seed 的缩减轮合成实验仅供探索。
+当前完成的是本地人工数据和静态接线验证。正式数值、训练、GPU 与原生 Windows 路径实测
+留待 parent，运行入口没有自动重试或追加 evaluate。
+
 ### SIMON13 / SIMECK16 原始输入 ResNet（仅本地工程接线）
 
 显式入口仍为 `cipher_lab_plugins.arx_pairs.application`，method/namespace

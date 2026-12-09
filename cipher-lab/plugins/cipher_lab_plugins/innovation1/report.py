@@ -491,6 +491,20 @@ def render_spn_resnet_pairs(saved: dict[str, Any]) -> dict[str, bytes]:
             'source.json': json.dumps(source, sort_keys=True).encode()}
 
 
+def _saved_bce_points(fit: dict[str, Any], epoch_updates: int | None
+                      ) -> list[tuple[int, str, float]]:
+    points: list[tuple[int, str, float]] = []
+    for curve in fit.get('curves') or []:
+        if curve.get('dev'):
+            points.append((curve['epoch'], 'DEV BCE', curve['dev']['bce']))
+        online = curve.get('train') or {}
+        if (epoch_updates is not None and online.get('completed') == epoch_updates
+                and online.get('unknown_losses') == 0):
+            points.append((curve['epoch'], 'TRAIN online BCE',
+                           online['loss_sum']/online['completed']))
+    return points
+
+
 def render_speck_curriculum(saved: dict[str, Any]) -> dict[str, bytes]:
     """Finite five-stage renderer, exclusively from saved JSON; never select/recompute."""
     summary = saved.get('summary') or {}
@@ -511,14 +525,7 @@ def render_speck_curriculum(saved: dict[str, Any]) -> dict[str, bytes]:
         rows.append('|'+stage+'|'+'|'.join(cells)+'|')
         points = []
         series: dict[str, list[str]] = {'DEV BCE': [], 'TRAIN online BCE': []}
-        saved_points: list[tuple[int, str, float]] = []
-        for curve in fit.get('curves') or []:
-            values = [('DEV BCE', curve['dev']['bce'])] if curve.get('dev') else []
-            online = curve.get('train') or {}
-            if (epoch_updates is not None and online.get('completed') == epoch_updates
-                    and online.get('unknown_losses') == 0):
-                values.append(('TRAIN online BCE', online['loss_sum']/online['completed']))
-            saved_points.extend((curve['epoch'], label, value) for label, value in values)
+        saved_points = _saved_bce_points(fit, epoch_updates)
         axis_max = max((value for _, _, value in saved_points), default=0.) or 1.
         for epoch, label, value in saved_points:
             x, y = 40+epoch*35, 150-110*(value/axis_max)
@@ -581,6 +588,99 @@ def render_speck_curriculum(saved: dict[str, Any]) -> dict[str, bytes]:
         'fresh Adam/cosine per stage</text></svg>')
     page = ('<!doctype html><html lang="zh"><meta charset="utf-8">'
         '<title>SPECK curriculum saved report</title>'+flow+''.join(charts)+
+        '<pre>'+html.escape(markdown)+'</pre></html>')
+    source = {key: saved.get(key, 'UNKNOWN') for key in ('run_id', 'run_ref', 'run_sha256')}
+    return {'report.md': markdown.encode(), 'index.html': page.encode(),
+            'source.json': json.dumps(dict(schema=1, **source), sort_keys=True).encode()}
+
+
+def render_public_relations(saved: dict[str, Any]) -> dict[str, bytes]:
+    """Render the finite SPECK r7 A/B/C comparison from the saved record alone."""
+    summary = saved.get('summary') or {}
+    summary = summary.get('progress', summary) if 'fits' not in summary else summary
+    recipe = saved.get('recipe') or {}
+    train, batch = recipe.get('train'), recipe.get('batch')
+    epoch_updates = train // batch if (type(train) is int and type(batch) is int
+        and train > 0 and batch > 0 and train % batch == 0) else None
+    fits = {fit['id']: fit for fit in summary.get('fits') or []}
+    models = summary.get('models') or {}
+    test = (summary.get('test') or {}).get('SPECK') or {}
+    rows, point_sets = [], {}
+    for mode, arm in (('raw', 'A raw'), ('relation', 'B relation'), ('miswired', 'C miswired')):
+        slot = f'SPECK-{mode}-best'
+        model, fit = models.get(slot) or {}, fits.get(slot) or {}
+        relation = (model.get('relation') or {}).get('relations') or {}
+        score = (test.get('modes') or {}).get(mode)
+        accuracy, bce = ('UNKNOWN', 'UNKNOWN') if score is None else (
+            f'{100*score["accuracy"]:.10f}%', str(score['bce']))
+        rows.append('|'+ '|'.join(map(str, (arm, model.get('parameter_count', 'UNKNOWN'),
+            model.get('sha256', 'UNKNOWN'), relation.get('sha256',
+                'None (raw)' if mode == 'raw' else 'UNKNOWN'),
+            fit.get('best_epoch') or 'UNKNOWN', fit.get('best_bce', 'UNKNOWN'),
+            accuracy, bce)))+'|')
+        point_sets[arm] = _saved_bce_points(fit, epoch_updates)
+    axis_max = max((value for points in point_sets.values() for _, _, value in points),
+                   default=0.) or 1.
+    epoch_max = max((epoch for points in point_sets.values() for epoch, _, _ in points), default=1)
+    charts = []
+    for arm, points in point_sets.items():
+        marks = []
+        for label, color in (('DEV BCE', '#2463eb'), ('TRAIN online BCE', '#d97706')):
+            series = [(epoch, value, 40 + epoch*400/epoch_max, 150 - 110*(value/axis_max))
+                      for epoch, kind, value in points if kind == label]
+            if series:
+                marks.append(f'<polyline fill="none" stroke="{color}" points="'+
+                             ' '.join(f'{x},{y}' for _, _, x, y in series)+'"/>')
+            for epoch, value, x, y in series:
+                marks.append(f'<circle cx="{x}" cy="{y}" r="3" fill="{color}"><title>'
+                             f'{arm} epoch={epoch} {label}={value}</title></circle>')
+        charts.append(f'<svg viewBox="0 0 500 175" aria-label="{arm} saved curves">'
+            f'<text x="0" y="20">{arm} · DEV blue · TRAIN orange</text>'
+            f'<text x="0" y="168">BCE range 0..{axis_max} · epoch 1–{epoch_max}</text>'+
+            ''.join(marks)+'</svg>' if marks else f'<p>{arm} curves UNKNOWN</p>')
+    method = ('SPECK64/128 r7 Δ(0x80,0x80000000), one pair per decision. A uses raw '
+        'WordResNet. B and C add public relation messages after the stem using the correct '
+        'or fixed miswired ports. Each arm starts from scratch with the same constructor seed '
+        'and uses the same panels and epoch row order. Each complete DEV selects minimum BCE '
+        'with earliest ties. All three original models strictly reload their own selected '
+        'states, including 24 BN buffers each, and freeze before the shared late TEST. '
+        'The formal recipe has 85025/86017/86017 parameters and 30 complete DEV points, '
+        'with 54000 updates, 300786432 forward rows, 0 new cipher blocks and zero null words.')
+    limits = ('Historical TEST ACC 71.1319% is non-matched background. The matched comparisons '
+        'are B-A and B-C. TEST was previously observed. Single-seed reduced-round synthetic '
+        'results are exploratory, with no claim of seed stability, significance, full-round '
+        'breaks or generality. Relation messages add compute within the same row budget. '
+        'Incomplete TRAIN epochs and epochs with unknown losses are omitted from the charts. '
+        'The saved counts retain partial progress. Unflushed crash progress is UNKNOWN.')
+    raw, relation, miswired = ((fits.get(f'SPECK-{mode}-best') or {}).get('best_bce')
+                              for mode in ('raw', 'relation', 'miswired'))
+    dev_comparison = 'B-A = UNKNOWN, B-C = UNKNOWN.'
+    if (saved.get('status') == 'SUCCEEDED' and isinstance(raw, (int, float))
+            and isinstance(relation, (int, float)) and isinstance(miswired, (int, float))):
+        b_minus_a, b_minus_c = relation - raw, relation - miswired
+        both_negative = b_minus_a < 0 and b_minus_c < 0
+        direction = ('Both differences are negative.' if both_negative
+                     else 'The differences are not both negative.')
+        dev_comparison = f'B-A = {b_minus_a:.12g}, B-C = {b_minus_c:.12g}. {direction}'
+    paired = json.dumps(test.get('paired') or {}, sort_keys=True, allow_nan=False)
+    evidence = json.dumps({key: saved.get(key) for key in (
+        'status', 'recipe', 'counts', 'policy', 'source', 'artifacts')} | {'summary': summary},
+        ensure_ascii=False, indent=2, allow_nan=False)
+    markdown = ('# SPECK r7 public relations saved report\n\nStatus: '+
+        str(saved.get('status', 'UNKNOWN'))+'\n\n'+method+
+        '\n\n|arm|parameters|model SHA|relation SHA|selected epoch|DEV BCE|TEST ACC|TEST BCE|'
+        '\n|---|---:|---|---|---:|---:|---:|---:|\n'+'\n'.join(rows)+
+        '\n\n## Primary comparison: selected full DEV BCE\n\n'+dev_comparison+
+        '\n\nOnly two negative differences support continuing research. Single-seed results '
+        'do not establish statistical significance.\n\n'
+        '## Saved paired TEST metrics\n\nIn B-A and B-C, `wired` is B and `generic` is '
+        'A or C. `accuracy_gain` is B minus comparator. `bce_difference` is comparator minus B.\n\n'
+        '```json\n'+paired+'\n```\n\n## Limits\n\n'+limits+
+        '\n\n## Saved evidence\n\n```json\n'+evidence+'\n```\n')
+    page = ('<!doctype html><html lang="en"><meta charset="utf-8">'
+        '<title>SPECK r7 public relations</title><h1>SPECK r7 public relations</h1>'
+        '<p>Shared TRAIN / DEV → three minimum-DEV selections → three strict reloads and '
+        'freezes → shared TEST → saved comparison</p>'+''.join(charts)+
         '<pre>'+html.escape(markdown)+'</pre></html>')
     source = {key: saved.get(key, 'UNKNOWN') for key in ('run_id', 'run_ref', 'run_sha256')}
     return {'report.md': markdown.encode(), 'index.html': page.encode(),

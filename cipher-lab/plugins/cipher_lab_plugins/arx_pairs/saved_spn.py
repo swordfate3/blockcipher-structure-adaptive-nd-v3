@@ -13,7 +13,10 @@ from zipfile import ZipFile
 import numpy as np
 from cipher_lab_plugins.innovation1.checkpoint import canonical
 from cipher_lab_plugins.innovation1.contracts import MAX_CHECKPOINT
-from cipher_lab_plugins.innovation1.four_single.speck_config import SPECK_R8_DIFFALIGN
+from cipher_lab_plugins.innovation1.four_single.speck_config import (
+    SPECK_R7_DIFFALIGN,
+    SPECK_R8_DIFFALIGN,
+)
 from cipher_lab_plugins.innovation1.layout_probe.config import FilePin
 from cipher_lab_plugins.innovation1.layout_probe.reuse import MAX_METADATA, _array, _pinned
 from cipher_lab_plugins.innovation1.source import no_reparse
@@ -24,6 +27,7 @@ from cipher_lab.artifacts import _decode, _encode, _validate
 from .config import (
     BACKSTEP_RESNET_METHOD,
     FEISTEL_RESNET_METHOD,
+    PUBLIC_RELATIONS_METHOD,
     SPECK_RESNET_METHOD,
     SPN_RESNET_METHOD,
     Config,
@@ -58,6 +62,15 @@ SPECK_DEV = FilePin(
     17017418, 'b749d5bede9d52a739cadf5a0c63f882d95296482502451b98f2773b7076d7aa')
 SPECK_TEST = FilePin(
     6571720, '57564b9179c812b4864384de90a314ceafda7188a1bd7c0e55f9ca5d475d9efe')
+SPECK_R7_ID = 'innovation1-speck64-single-pair-r7-diffalign-20261201-01'
+SPECK_R7_ROOT = r'G:\lxy\shared-m-cipher-nd-runs\20261201-speck64-single-pair-r7-diffalign-01'
+SPECK_R7_PIN = FilePin(38948, '9c6e6c12395546998417061bb26e663092bff2db05e64c51611da22539fecf08')
+SPECK_R7_TRAIN = FilePin(
+    153017420, '5f905b55d583cc316d26ec6f111f08888a86e5595fa50ec1d7fd64bd5064e4ee')
+SPECK_R7_DEV = FilePin(
+    17017418, '3b7c5550b61737ea8440d4d2a4b41871811b2a71a4b7d0e53e6a263c429e8533')
+SPECK_R7_TEST = FilePin(
+    6571720, '686fd195e533770f53daf307579f4df31a810d3cd27fa71581b8138123575252')
 SPLITS = ('train', 'dev', 'test')
 RAW_ID = 'spn-resnet-pairs-src-v1-skinny-r8-20261207-01'
 RAW_PIN = FilePin(28524, 'aee90ae5f4f832a03bcd3f6dd75aaeb1951558ab6281607c90cd66acc6e6ed08')
@@ -162,7 +175,7 @@ class SpnSavedPanels:
 
     @classmethod
     def bind(cls, config: Config, destination_root: Path, destination_id: str) -> SpnSavedPanels:
-        if config.method == SPECK_RESNET_METHOD:
+        if config.method in (SPECK_RESNET_METHOD, PUBLIC_RELATIONS_METHOD):
             return cls._bind_speck(config, destination_root, destination_id)
         backstep = config.method == BACKSTEP_RESNET_METHOD
         feistel = config.method == FEISTEL_RESNET_METHOD
@@ -301,12 +314,21 @@ class SpnSavedPanels:
     def _bind_speck(cls, config: Config, destination_root: Path,
                     destination_id: str) -> SpnSavedPanels:
         """One fixed single-SPECK M JSON; no A/K, source model or logits access."""
-        _require(config.ciphers == ('SPECK',) and config.modes == ('resnet',)
-                 and config.source_run_id == SPECK_ID
-                 and config.source_run_sha256 == SPECK_PIN.sha256)
+        relations = config.method == PUBLIC_RELATIONS_METHOD
+        if relations:
+            source_id, source_root, owner_pin = SPECK_R7_ID, SPECK_R7_ROOT, SPECK_R7_PIN
+            source_recipe = SPECK_R7_DIFFALIGN
+            pins = SPECK_R7_TRAIN, SPECK_R7_DEV, SPECK_R7_TEST
+        else:
+            source_id, source_root, owner_pin = SPECK_ID, SPECK_ROOT, SPECK_PIN
+            source_recipe = SPECK_R8_DIFFALIGN
+            pins = SPECK_TRAIN, SPECK_DEV, SPECK_TEST
+        _require(config.ciphers == ('SPECK',)
+                 and config.source_run_id == source_id
+                 and config.source_run_sha256 == owner_pin.sha256)
         root, destination = _root(config.source_root), no_reparse(destination_root)
         if (root == destination or root in destination.parents or destination in root.parents
-                or destination_id.casefold() == SPECK_ID.casefold()):
+                or destination_id.casefold() == source_id.casefold()):
             raise ValueError('SOURCE_DESTINATION_ALIAS')
         outputs = tuple(no_reparse(destination / kind / destination_id)
                         for kind in ('data', 'models', 'result'))
@@ -323,53 +345,59 @@ class SpnSavedPanels:
                     continue  # Missing fresh output descendants are expected.
                 if alias:
                     raise ValueError('SOURCE_DESTINATION_ALIAS')
-        _require(root == _root(SPECK_ROOT))
-        base = root / 'data' / SPECK_ID
-        with _pinned(no_reparse(base / 'run.json'), SPECK_PIN, 1 << 20, _check) as stream:
+        _require(root == _root(source_root))
+        base = root / 'data' / source_id
+        with _pinned(no_reparse(base / 'run.json'), owner_pin, 1 << 20, _check) as stream:
             content = stream.read()
-        record = cast(dict[str, Any], _validate(_decode(content), SPECK_ID))
+        record = cast(dict[str, Any], _validate(_decode(content), source_id))
         recipe, summary = record['recipe'], record['summary']
         _require(content == _encode(record)
-                 and canonical(recipe) == canonical(SPECK_R8_DIFFALIGN.to_dict())
+                 and canonical(recipe) == canonical(source_recipe.to_dict())
                  and record['status'] == 'SUCCEEDED' and summary['reason'] == 'COMPLETE'
                  and summary['method'] == recipe['method']
                  and summary['backend_identity'] == 'ciphers' and summary['synthetic'] is False
                  and summary['scientific_validation'] is False and summary['pool_status'] == 'READY'
                  and set(summary['pools']) == set(summary['test']) == {'SPECK'}
-                 and set(summary['pools']['SPECK']) == {'train', 'dev'}
-                 and set(summary['models']) == {'M-best'}
-                 and type(summary['models']['M-best']['parameters']) is int
-                 and summary['models']['M-best']['parameters'] == 1087509)
+                 and set(summary['pools']['SPECK']) == {'train', 'dev'})
         training = recipe['training']
         _require((config.train, config.dev, config.test) == (
             training['batch_groups'] * training['batches_per_epoch'],
             training['dev_groups'], training['test_groups']))
-        best, curves = summary['best'], summary['curves']
-        model = record['artifacts']['model/M-best.pt']  # JSON identity only; never open file.
-        _require(canonical(best) == canonical(summary['persisted_reload'])
-                 and best['ref'] == 'model/M-best.pt' and model['kind'] == 'model'
-                 and best['sha256'] == model['sha256'] and 0 < model['bytes'] <= MAX_CHECKPOINT
-                 and type(best['epoch']) is int and len(curves) == training['epochs']
-                 and best['routes'] == {'SPECK': recipe['routing']['weights']}
-                 and best['read_tables'] == recipe['routing']['read_tables']
-                 and summary['training_termination'] == dict(
-                     completed_epochs=training['epochs'], reason='EPOCH_CEILING'))
-        for epoch, curve in enumerate(curves, 1):
-            score = curve['dev']['SPECK']
-            _require(curve['epoch'] == epoch and set(curve['dev']) == {'SPECK'}
-                     and score['groups'] == config.dev
-                     and type(curve['macro_dev_bce']) in (int, float)
-                     and math.isfinite(curve['macro_dev_bce']) and curve['macro_dev_bce'] >= 0
-                     and score['bce'] == curve['macro_dev_bce']
-                     and curve['routes'] == best['routes']
-                     and curve['read_tables'] == best['read_tables'])
-        selected = min(curves, key=lambda c: (c['macro_dev_bce'], c['epoch']))
-        _require(best['epoch'] == selected['epoch']
-                 and best['macro_dev_bce'] == selected['macro_dev_bce']
-                 and summary['test']['SPECK']['scores']['groups'] == config.test)
+        best = summary['persisted_reload']
+        _require(canonical(best) == canonical(summary['best']))
+        if not relations:
+            curves = summary['curves']
+            model = record['artifacts']['model/M-best.pt']  # JSON only.
+            _require(set(summary['models']) == {'M-best'}
+                     and type(summary['models']['M-best']['parameters']) is int
+                     and summary['models']['M-best']['parameters'] == 1087509
+                     and best['ref'] == 'model/M-best.pt' and model['kind'] == 'model'
+                     and best['sha256'] == model['sha256'] and 0 < model['bytes'] <= MAX_CHECKPOINT
+                     and type(best['epoch']) is int and len(curves) == training['epochs']
+                     and best['routes'] == {'SPECK': recipe['routing']['weights']}
+                     and best['read_tables'] == recipe['routing']['read_tables']
+                     and summary['training_termination'] == dict(
+                         completed_epochs=training['epochs'], reason='EPOCH_CEILING'))
+            for epoch, curve in enumerate(curves, 1):
+                score = curve['dev']['SPECK']
+                _require(curve['epoch'] == epoch and set(curve['dev']) == {'SPECK'}
+                         and score['groups'] == config.dev
+                         and type(curve['macro_dev_bce']) in (int, float)
+                         and math.isfinite(curve['macro_dev_bce']) and curve['macro_dev_bce'] >= 0
+                         and score['bce'] == curve['macro_dev_bce']
+                         and curve['routes'] == best['routes']
+                         and curve['read_tables'] == best['read_tables'])
+            selected = min(curves, key=lambda c: (c['macro_dev_bce'], c['epoch']))
+            _require(best['epoch'] == selected['epoch']
+                     and best['macro_dev_bce'] == selected['macro_dev_bce']
+                     and summary['test']['SPECK']['scores']['groups'] == config.test)
+            baseline = dict(id='M-best', best=best, curves=curves,
+                model=summary['models']['M-best'], test=summary['test']['SPECK']['scores'],
+                training_termination=summary['training_termination'], selection=recipe['selection'],
+                optimizer=recipe['optimizer'], tasks=recipe['tasks'])
         refs: list[tuple[Path, FilePin, int, str]] = []
         panels: dict[str, Any] = {}
-        for split, pin in zip(SPLITS, (SPECK_TRAIN, SPECK_DEV, SPECK_TEST), strict=True):
+        for split, pin in zip(SPLITS, pins, strict=True):
             rows = getattr(config, split)
             ref = f'dataset/{split}-SPECK.npz'
             info = (summary['test']['SPECK']['panel'] if split == 'test' else
@@ -377,24 +405,27 @@ class SpnSavedPanels:
             _artifact(record, info, ref, pin)
             _require(info['origin'] == 'fresh' and info['groups'] == rows
                      and info['namespace'] == recipe['namespace'])
-            expected = dict(schema=1, method=recipe['method'], run_id=SPECK_ID, recipe=recipe,
+            expected = dict(schema=1, method=recipe['method'], run_id=source_id, recipe=recipe,
                 backend='ciphers', source=record['source'], cipher='SPECK', split=split,
                 namespace=info['namespace'], digest=info['digest'], rows=rows,
                 encoding='packed-msb0-single-pair-v1')
             if split == 'test':
-                expected['best'] = summary['persisted_reload']
+                expected['best'] = best  # Private schema check only; never used to fit/score.
             refs.append((no_reparse(base / ref), pin, rows, canonical(expected)))
-            panels[split] = dict(root=str(root), run_id=SPECK_ID, **info)
-        reuse = dict(source_run_id=SPECK_ID, source_run_sha256=SPECK_PIN.sha256,
-            source_records=dict(M=dict(root=str(root), run_id=SPECK_ID, **asdict(SPECK_PIN))),
-            source_recipe=recipe, source=record['source'], task=asdict(config.tasks[0]),
-            panels=panels, baseline=dict(id='M-best', best=best, curves=curves,
-                model=summary['models']['M-best'], test=summary['test']['SPECK']['scores'],
-                training_termination=summary['training_termination'], selection=recipe['selection'],
-                optimizer=recipe['optimizer'], tasks=recipe['tasks']),
+            if relations:
+                fields = ('ref', 'bytes', 'sha256', 'digest', 'groups', 'namespace', 'origin')
+                info = {name: info[name] for name in fields}
+            panels[split] = dict(root=str(root), run_id=source_id, **info)
+        reuse = dict(source_run_id=source_id, source_run_sha256=owner_pin.sha256,
+            source_records=dict(M=dict(root=str(root), run_id=source_id, **asdict(owner_pin))),
+            source_recipe=recipe, task=asdict(config.tasks[0]), panels=panels,
             test_previously_observed=True,
-            comparison='matched-input, non-matched-budget exploratory, not blind')
-        return cls(((root, SPECK_ID),), tuple(refs), canonical(reuse))
+            comparison=('matched A/B/C, historical source is context only, exploratory'
+                        if relations else
+                        'matched-input, non-matched-budget exploratory, not blind'))
+        if not relations:
+            reuse.update(source=record['source'], baseline=baseline)
+        return cls(((root, source_id),), tuple(refs), canonical(reuse))
 
     def panel(self, split: str) -> tuple[bytes, NDArray[np.uint8], NDArray[np.uint8], str]:
         if split not in SPLITS:
