@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from struct import iter_unpack
 from threading import Lock
@@ -25,6 +26,17 @@ _SPLITS = ('train', 'dev', 'test')
 _MAX_REJECTIONS = 4_096
 Words = NDArray[np.uint64]
 Labels = NDArray[np.uint8]
+Key = tuple[int, int, int]
+
+
+@dataclass(frozen=True, slots=True)
+class R10Edge:
+    """Opt in to the R10 continuation with exact historical R3 input pins."""
+
+    resume: Callable[[Meter, dict[str, int], Words, Key], Words]
+    anchor_sha256: Mapping[str, str]
+    mask_sha256: Mapping[str, str]
+    state_pair_sha256: Mapping[str, Mapping[str, str]]
 
 
 class StatePairingError(screen.ScreeningError):
@@ -84,11 +96,23 @@ def _pair(anchors: Words, masks: Words, difference: int) -> tuple[Words, Labels]
     return states, labels
 
 
-def production(meter: Meter, work: dict[str, int]) -> screen.Panels:
+def production(meter: Meter, work: dict[str, int], *,
+               r10: R10Edge | None = None) -> screen.Panels:
     """Draw anchors and masks now. Realize states only on a one-shot split request."""
     screen._ledger(work)
     meter.check()
     sizes, seed, domain, difference = _recipe()
+    resume = screen._resume if r10 is None else r10.resume
+    output_round = 7 if r10 is None else 10
+    state_pins: dict[str, dict[str, str]] = {}
+    if r10 is not None:
+        anchor_pins = screen._pins(r10.anchor_sha256, _SPLITS, 'R3 anchor')
+        mask_pins = screen._pins(r10.mask_sha256, _SPLITS, 'R3 mask')
+        if set(r10.state_pair_sha256) != set(_SPLITS):
+            raise ValueError('invalid R3 state-pair split digest recipe')
+        state_pins = {s: screen._pins(r10.state_pair_sha256[s],
+                                     config.SLOTS if s == 'train' else ('true',),
+                                     f'{s} R3 state-pair') for s in _SPLITS}
     location = os.environ.get('PRESENT_R3_KEY_BATCH')
     if not location:
         raise ValueError('key batch unavailable')
@@ -110,20 +134,32 @@ def production(meter: Meter, work: dict[str, int]) -> screen.Panels:
     del seen, history
     meter.check()
 
+    anchor_digests = {s: screen._digest(p[0]) for s, p in parts.items()}
+    mask_digests = {s: screen._digest(p[1]) for s, p in parts.items()}
     state_digests: dict[str, dict[str, str]] = {}
     audit: dict[str, object] = {
         'split_rows': sizes.copy(),
-        'anchor_sha256': {s: screen._digest(p[0]) for s, p in parts.items()},
-        'mask_sha256': {s: screen._digest(p[1]) for s, p in parts.items()},
+        'anchor_sha256': anchor_digests.copy(),
+        'mask_sha256': mask_digests.copy(),
         'key_id': 'K01', 'key_batch_sha256': pin, 'history': history_audit,
         'split_seed': seed, 'split_domain': domain, 'difference': difference,
-        'label_boundary': 'r3-state', 'suffix_rounds': [4, 5, 6, 7],
+        'label_boundary': 'r3-state', 'suffix_rounds': list(range(4, output_round + 1)),
         'state_pair_sha256': state_digests,
     }
     train_audit: dict[str, object] = {}
     claimed: dict[str, dict[str, Words]] = {}
     attempted: set[str] = set()
     active = Lock()
+
+    def verify_digest(split: str, field: str, actual: str, expected: str,
+                      *, slot: str | None = None) -> None:
+        if actual != expected:
+            evidence = {'split': split, 'field': field,
+                        'expected_sha256': expected, 'actual_sha256': actual}
+            if slot is not None:
+                evidence['slot'] = slot
+            raise StatePairingError(f'{split} {field} digest mismatch',
+                                    {**train_audit, 'replay_digest_failure': evidence})
 
     @contextmanager
     def request(split: str) -> Iterator[None]:
@@ -134,6 +170,9 @@ def production(meter: Meter, work: dict[str, int]) -> screen.Panels:
                 raise ValueError(f'{split} R3 state-pair panel already requested')
             attempted.add(split)
             meter.check()
+            if r10 is not None:
+                verify_digest(split, 'anchor_sha256', anchor_digests[split], anchor_pins[split])
+                verify_digest(split, 'mask_sha256', mask_digests[split], mask_pins[split])
             yield
             meter.check()
         finally:
@@ -142,6 +181,8 @@ def production(meter: Meter, work: dict[str, int]) -> screen.Panels:
     def claim(split: str, slot: str, pairs: Words) -> None:
         meter.check()
         state_digests.setdefault(split, {})[slot] = digest = screen._digest(pairs)
+        if r10 is not None:
+            verify_digest(split, 'state_pair_sha256', digest, state_pins[split][slot], slot=slot)
         unique = np.unique(pairs)
         evidence: dict[str, object] = {
             'split': split, 'slot': slot, 'rows': len(pairs), 'state_pair_sha256': digest,
@@ -186,19 +227,20 @@ def production(meter: Meter, work: dict[str, int]) -> screen.Panels:
                 'positive_rows': positive, 'negative_rows': len(points) - positive,
             }
             try:
-                true7 = screen._resume(meter, work, true_pairs, key)
-                predicted7 = screen._resume(meter, work, predicted_pairs, key)
+                true_out = resume(meter, work, true_pairs, key)
+                predicted_out = resume(meter, work, predicted_pairs, key)
             except ValueError as error:
                 raise StatePairingError('TRAIN continuation failed', batch_audit) from error
-            endpoint_equal = (true7 == predicted7).reshape(-1, 2)
-            batch_audit['consistent_r7_pairs'] = int(np.count_nonzero(endpoint_equal.all(axis=1)))
+            endpoint_equal = (true_out == predicted_out).reshape(-1, 2)
+            batch_audit[f'consistent_r{output_round}_pairs'] = int(
+                np.count_nonzero(endpoint_equal.all(axis=1)))
             # The same fixed suffix is a permutation and the mask is shared by both arms.
             if not np.all(endpoint_equal == correct[:, None]):
                 raise StatePairingError('TRAIN continuation disagrees with R3 anchor equality',
                                         batch_audit)
             index = np.arange(len(points), dtype=np.intp)
             panels: dict[str, StudentPanel] = {}
-            for slot, cipher in (('true', true7), ('predicted', predicted7)):
+            for slot, cipher in (('true', true_out), ('predicted', predicted_out)):
                 meter.check()
                 panels[slot] = screen._student(index, cipher, labels)
             train_audit.update(batch_audit)
@@ -213,7 +255,7 @@ def production(meter: Meter, work: dict[str, int]) -> screen.Panels:
             true = screen._cipher(meter, work, 'reference_r3_blocks', points, key, (3,))[:, 0]
             pairs, labels = _pair(true, masks, difference)
             claim(split, 'true', pairs)
-            cipher = screen._resume(meter, work, pairs, key)
+            cipher = resume(meter, work, pairs, key)
             meter.check()
             return screen._student(np.arange(len(points), dtype=np.intp), cipher, labels)
 

@@ -54,14 +54,17 @@ def _optimizer(parameters: Iterable[nn.Parameter]) -> torch.optim.RMSprop:
 
 
 def _make_engine(device: torch.device, slot: str, arm: dict[str, object], *,
-                 recipe: _CardRecipe) -> ClassifierEngine:
+                 recipe: _CardRecipe, rounds: int | None = None) -> ClassifierEngine:
     """Build an independently seeded FP32 student and record its actual counts."""
     if slot not in recipe.SLOTS:
         raise ValueError('invalid classifier slot')
     if recipe.INPUT_BITS != 128:
         raise ValueError('invalid classifier input recipe')
 
-    network = model.build(seed=recipe.INIT_SEED)
+    if rounds is None:
+        network = model.build(seed=recipe.INIT_SEED)
+    else:
+        network = model.build(seed=recipe.INIT_SEED, rounds=rounds)
     named = tuple(network.named_parameters())
     parameters = sum(p.numel() for _, p in named)
     trainable = sum(p.numel() for _, p in named if p.requires_grad)

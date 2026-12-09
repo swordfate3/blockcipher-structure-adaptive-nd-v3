@@ -32,11 +32,18 @@ class CardM(SinglePairM):
 class Classifier(nn.Module):
     public: Tensor
 
-    def __init__(self, pair: CardM) -> None:
+    def __init__(self, pair: CardM, *, rounds: int = config.ROUNDS[0]) -> None:
         super().__init__()
+        if type(rounds) is not int or rounds not in (config.ROUNDS[0], 10):
+            raise ValueError('CARD_ROUNDS')
+        self._rounds = rounds
         self.pair = pair
         public = torch.tensor(public_features('PRESENT'), dtype=torch.float32)
         self.register_buffer('public', public)
+
+    @property
+    def rounds(self) -> int:
+        return self._rounds
 
     def forward(self, bits: Tensor) -> Tensor:
         if (not isinstance(bits, Tensor) or bits.layout != torch.strided
@@ -44,10 +51,10 @@ class Classifier(nn.Module):
                 or not len(bits) or len(bits) % 4 or bits.device != self.public.device
                 or bits.dtype != torch.float32 or not bool(((bits == 0) | (bits == 1)).all())):
             raise ValueError('CARD_INPUT_BITS')
-        return self.pair.forward(bits, self.public, rounds=config.ROUNDS[0])
+        return self.pair.forward(bits, self.public, rounds=self.rounds)
 
 
-def build(*, seed: int = config.INIT_SEED) -> Classifier:
+def build(*, seed: int = config.INIT_SEED, rounds: int = config.ROUNDS[0]) -> Classifier:
     require_fp32()
     with torch.device('cpu'):
         # Same scoped Seed/RNG/SharedM constructor as the reference builder.
@@ -57,7 +64,7 @@ def build(*, seed: int = config.INIT_SEED) -> Classifier:
         structure = verified_card(PRESENT_P_LAYER, NIBBLE_RULE,
                                   model_default=tuple(tuple(row) for row in indices.tolist()))
         indices.copy_(torch.tensor(structure, dtype=torch.long, device=indices.device))
-        net = Classifier(pair)
+        net = Classifier(pair, rounds=rounds)
     if sum(p.numel() for p in net.parameters()) != config.PARAMETERS:
         raise ValueError('MODEL_PARAMETERS')
     return net

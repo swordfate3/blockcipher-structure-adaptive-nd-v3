@@ -4,9 +4,10 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 from html import escape
 from math import isfinite
-from typing import cast
+from typing import Literal, cast
 
 from ..present_r3_r7_screen.report import (
     _flow_svg,
@@ -25,14 +26,12 @@ _LABELS = {'true': '真状态训练', 'predicted': '预测状态训练'}
 _COLORS = {'true': '#245d99', 'predicted': '#a44a20', 'paired': '#175e93'}
 _EPOCHS = config.EPOCHS
 _STEPS = config.steps_per_fit() // _EPOCHS
-_SUFFIX = [4, 5, 6, 7]
 _DOMAIN = re.compile(r'[A-Za-z0-9][A-Za-z0-9_./:-]{0,127}')
 _WORK_LABELS = {
     'fits': '拟合', 'train_presentations': 'TRAIN 呈现',
     'dev_forward_pairs': 'DEV 前向对', 'test_forward_pairs': 'TEST 前向对',
     'frozen_predictor_endpoints': '冻结预测器锚点',
-    'reference_r3_blocks': '真实 R3 前缀块', 'direct_r7_blocks': '直接七轮块',
-    'resumed_r7_blocks': '第 4–7 轮续算块', 'kat_blocks': '公开 KAT 块',
+    'reference_r3_blocks': '真实 R3 前缀块', 'kat_blocks': '公开 KAT 块',
 }
 _COUNT_LABELS = {
     'real_blocks': '密码处理块（含 KAT）', 'null_words': '空标签',
@@ -42,16 +41,24 @@ _WORK_CAPS = config.work_caps()
 _COUNT_CAPS = cast(dict[str, int], dict(config.CAPS))
 _FIT_CAPS = {'forward_rows': _EPOCHS * _SPLIT_ROWS['train'],
              'optimizer_updates': _EPOCHS * _STEPS}
-_PAIR_FIELDS = ('rows', 'correct_anchors', 'consistent_r7_pairs', 'positive_rows', 'negative_rows')
 _DIGEST_FIELDS = ('anchor_sha256', 'mask_sha256')
-_FLOW = (
-    '固定合成钥 K01。公开 KAT 核对真实第三轮状态续算至第七轮。',
-    'TRAIN 两臂按行共享明文锚点、掩码、标签与批序。预测臂用冻结三轮残差 LSTM。',
-    '从含末白化的第三轮锚状态及其 XOR 配对状态续算第 4–7 轮。错误锚同样保留。',
-    'Shared-M 单对结构卡只接收完整七轮密文对，卡内计算 XOR，每对输出一个 logit。',
-    '两臂从头拟合，使用 FP32 RMSprop、初值 73、批序 20261201、batch 256、固定 e20。',
-    'DEV 和 TEST 都来自真实状态配对。两份 e20 严格回读且 DEV 有效后才领取共享 TEST。',
-)
+
+
+def _flow(output_round: int, round_name: str) -> tuple[str, ...]:
+    return (
+        f'固定合成钥 K01。公开 KAT 核对真实第三轮状态续算至第{round_name}轮。',
+        'TRAIN 两臂按行共享明文锚点、掩码、标签与批序。预测臂用冻结三轮残差 LSTM。',
+        f'从含末白化的第三轮锚状态及其 XOR 配对状态续算第 4–{output_round} 轮。错误锚同样保留。',
+        f'Shared-M 单对结构卡只接收完整{round_name}轮密文对，卡内计算 XOR，每对输出一个 logit。',
+        '两臂从头拟合，使用 FP32 RMSprop、初值 73、批序 20261201、batch 256、固定 e20。',
+        'DEV 和 TEST 都来自真实状态配对。两份 e20 严格回读且 DEV 有效后才领取共享 TEST。',
+    )
+
+
+@dataclass(frozen=True)
+class _R7Reference:
+    binding: Sequence[Row]
+    arms: dict[str, dict[str, object]]
 
 
 def _bce(value: object) -> float | None:
@@ -74,9 +81,9 @@ def _curve(arm: dict[str, object]) -> dict[int, float]:
     return dict(sorted(points.items()))
 
 
-def _pairing(value: object) -> dict[str, int] | None:
+def _pairing(value: object, pair_fields: tuple[str, ...]) -> dict[str, int] | None:
     audit = _record(value)
-    counts = {key: _integer(audit.get(key)) for key in _PAIR_FIELDS}
+    counts = {key: _integer(audit.get(key)) for key in pair_fields}
     if any(item is None for item in counts.values()):
         return None
     rows, correct, consistent, pos, neg = cast(tuple[int, ...], tuple(counts.values()))
@@ -103,13 +110,14 @@ def _difference(value: object) -> bool:
              and value[2:].replace('_', '').lower().lstrip('0') == f'{config.DIFFERENCE:x}'))
 
 
-def _panel_ok(audit: dict[str, object], recipe: dict[str, object]) -> bool:
+def _panel_ok(audit: dict[str, object], recipe: dict[str, object],
+              suffix: list[int], *, require_state_digests: bool) -> bool:
     rounds = audit.get('suffix_rounds')
     if (not _split_rows_ok(audit.get('split_rows')) or audit.get('key_id') != 'K01'
             or _integer(audit.get('split_seed')) is None
             or _domain(audit.get('split_domain')) is None
             or not _difference(audit.get('difference')) or audit.get('label_boundary') != 'r3-state'
-            or type(rounds) is not list or rounds != _SUFFIX
+            or type(rounds) is not list or rounds != suffix
             or any(type(item) is not int for item in rounds)):
         return False
     for field in ('key_id', 'split_seed', 'split_domain'):
@@ -126,7 +134,7 @@ def _panel_ok(audit: dict[str, object], recipe: dict[str, object]) -> bool:
                 _public_digest(item) is None for item in digests.values()):
             return False
     if 'state_pair_sha256' not in audit:
-        return True
+        return not require_state_digests
     state_digests = _record(audit['state_pair_sha256'])
     if set(state_digests) != set(_SPLIT_ROWS):
         return False
@@ -138,15 +146,22 @@ def _panel_ok(audit: dict[str, object], recipe: dict[str, object]) -> bool:
     return True
 
 
-def _recipe_ok(recipe: dict[str, object]) -> bool:
+def _recipe_ok(recipe: dict[str, object], run_id: str, method: str,
+               output_round: Literal[7, 10]) -> bool:
     expected: dict[str, object] = {
-        'method': config.METHOD, 'batch_size': config.BATCH_SIZE, 'epochs': _EPOCHS,
-        'dtype': 'FP32', 'init_seed': config.INIT_SEED, 'order_seed': config.ORDER_SEED,
+        'batch_size': config.BATCH_SIZE, 'epochs': _EPOCHS, 'dtype': 'FP32',
+        'init_seed': config.INIT_SEED, 'order_seed': config.ORDER_SEED,
         'count_caps': _COUNT_CAPS, 'work_caps': _WORK_CAPS,
     }
+    if output_round == 10:
+        if (_integer(recipe.get('rounds')) != output_round
+                or any(type(recipe.get(key)) is not type(value) for key, value in expected.items())
+                or any(type(cap) is not int for key in ('count_caps', 'work_caps')
+                       for cap in _record(recipe[key]).values())):
+            return False
     optimizer = _record(recipe.get('optimizer'))
     return (_split_rows_ok(recipe.get('split_rows'))
-            and recipe.get('run_id') == config.RUN_ID and recipe.get('method') == config.METHOD
+            and recipe.get('run_id') == run_id and recipe.get('method') == method
             and recipe.get('slots') == list(ARMS)
             and _integer(recipe.get('parameters')) == config.PARAMETERS
             and all(recipe.get(key, value) == value for key, value in expected.items())
@@ -160,7 +175,7 @@ def _complete_ledger(actual: object, caps: dict[str, int]) -> bool:
 
 
 def _arm_ok(name: str, arm: dict[str, object], curve: dict[int, float],
-            artifacts: dict[str, object]) -> bool:
+            artifacts: dict[str, object], method: str) -> bool:
     params = _integer(arm.get('parameters'))
     trainable = _integer(arm.get('trainable_parameters'))
     raw = arm.get('train')
@@ -169,7 +184,7 @@ def _arm_ok(name: str, arm: dict[str, object], curve: dict[int, float],
     metadata = _record(artifacts.get(ref))
     size, digest = _integer(metadata.get('bytes')), _public_digest(metadata.get('sha256'))
     return (arm.get('slot') == name and _integer(arm.get('input_bits')) == config.INPUT_BITS
-            and arm.get('checkpoint_identity') == f'{config.METHOD}/{name}/e{_EPOCHS}'
+            and arm.get('checkpoint_identity') == f'{method}/{name}/e{_EPOCHS}'
             and all(arm.get(key) is True for key in ('fit_attempted', 'fit_completed',
                                                      'best_reloaded'))
             and _integer(arm.get('epochs_completed')) == _EPOCHS
@@ -261,9 +276,26 @@ def _result_svg(result: dict[str, object]) -> str:
 
 def report_files(saved: dict[str, object]) -> dict[str, bytes]:
     """Bind reports to the saved run and present only verifiable aggregate evidence."""
+    return _report_files(saved, run_id=config.RUN_ID, method=config.METHOD, output_round=7)
+
+
+def _report_files(saved: dict[str, object], *, run_id: str, method: str,
+                  output_round: Literal[7, 10],
+                  r7_reference: _R7Reference | None = None) -> dict[str, bytes]:
+    is_r10 = output_round == 10
+    suffix = list(range(4, output_round + 1))
+    round_name = '十' if is_r10 else '七'
+    pairing_key = f'consistent_r{output_round}_pairs'
+    pair_fields = ('rows', 'correct_anchors', pairing_key, 'positive_rows', 'negative_rows')
+    title = 'PRESENT-80 第三轮状态配对与十轮输出区分' if is_r10 else _TITLE
+    flow = _flow(output_round, round_name)
+    work_labels = {**_WORK_LABELS, 'direct_r7_blocks': f'直接{round_name}轮块',
+                   'resumed_r7_blocks': f'第 4–{output_round} 轮续算块'}
     if not {'run_id', 'run_ref', 'run_sha256'} <= saved.keys():
         raise ValueError('missing public report provenance')
     source = _source(saved)
+    if is_r10 and source['run_id'] != run_id:
+        raise ValueError('invalid public R10 report provenance')
     status = saved.get('status')
     if status not in ('SUCCEEDED', 'FAILED', 'STOPPED', 'ALARM'):
         raise ValueError('invalid terminal report status')
@@ -272,28 +304,30 @@ def report_files(saved: dict[str, object]) -> dict[str, bytes]:
     audit, arm_records = _record(summary.get('panel_audit')), _record(summary.get('arms'))
     arms = {name: _record(arm_records.get(name)) for name in ARMS}
     curves = {name: _curve(arm) for name, arm in arms.items()}
-    pairing = _pairing(summary.get('state_pairing'))
+    pairing = _pairing(summary.get('state_pairing'), pair_fields)
     result = valid_test(summary.get('test'), _SPLIT_ROWS['test']) if success else None
     artifacts = _record(saved.get('artifacts'))
     if success and (summary.get('phase') != 'COMPLETE' or summary.get('public_kat') != 'PASSED'
                     or summary.get('test_admitted') is not True or result is None
-                    or source['run_id'] != config.RUN_ID or summary.get('run_id') != config.RUN_ID
-                    or summary.get('method') != config.METHOD
-                    or not _recipe_ok(recipe) or not _panel_ok(audit, recipe)
+                    or source['run_id'] != run_id or summary.get('run_id') != run_id
+                    or summary.get('method') != method or (is_r10 and r7_reference is None)
+                    or not _recipe_ok(recipe, run_id, method, output_round)
+                    or not _panel_ok(audit, recipe, suffix, require_state_digests=is_r10)
                     or pairing is None or pairing['rows'] != _SPLIT_ROWS['train']
                     or set(arm_records) != set(ARMS)
-                    or not all(_arm_ok(name, arms[name], curves[name], artifacts) for name in ARMS)
+                    or not all(_arm_ok(name, arms[name], curves[name], artifacts, method)
+                               for name in ARMS)
                     or not _complete_ledger(summary.get('work'), _WORK_CAPS)
                     or not _complete_ledger(saved.get('counts'), _COUNT_CAPS)):
         raise ValueError('complete PRESENT R3 state-pair evidence required')
 
     state = ' / '.join([str(status), *filter(None, (
         _public_token(summary.get(key)) for key in ('phase', 'reason', 'public_kat')))])
-    md = [f'# {_TITLE}', '', state, '']
+    md = [f'# {title}', '', state, '']
     page = ['<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">',
             '<meta name="viewport" content="width=device-width,initial-scale=1">',
-            f'<title>{_TITLE}</title><style>{_CSS}</style></head><body><main>',
-            f'<h1>{_TITLE}</h1><p>{escape(state)}</p>']
+            f'<title>{title}</title><style>{_CSS}</style></head><body><main>',
+            f'<h1>{title}</h1><p>{escape(state)}</p>']
 
     def paragraph(text: str) -> None:
         md.extend((text, ''))
@@ -313,12 +347,13 @@ def report_files(saved: dict[str, object]) -> dict[str, bytes]:
         page.append(f'<figure class="scroll">{svg}</figure>')
 
     heading('方法与预定判据')
-    paragraph(f'方法标识 {config.METHOD}。状态层正类掩码 Δ3 = 0x0000_0000_00D0_0000。'
+    paragraph(f'方法标识 {method}。状态层正类掩码 Δ3 = 0x0000_0000_00D0_0000。'
               '负类掩码均匀采样并排除零和 Δ3。各划分正负各半，明文锚点与完整状态端点跨划分隔离，'
-              '并排除冻结预测器已知明文。按序拼接两个 64 位输出为 128 位 C7 ‖ C7′。')
-    md.extend((*(f'{i}. {step}' for i, step in enumerate(_FLOW, 1)), ''))
-    page.append('<ol>' + ''.join(f'<li>{escape(step)}</li>' for step in _FLOW) + '</ol>')
-    figure('method-flow', '方法与门禁流程图', _flow_svg(_FLOW))
+              f'并排除冻结预测器已知明文。按序拼接两个 64 位输出为 128 位 C{output_round} ‖ '
+              f'C{output_round}′。')
+    md.extend((*(f'{i}. {step}' for i, step in enumerate(flow, 1)), ''))
+    page.append('<ol>' + ''.join(f'<li>{escape(step)}</li>' for step in flow) + '</ol>')
+    figure('method-flow', '方法与门禁流程图', _flow_svg(flow))
     paragraph('两项绝对准确率和一项配对差使用三个同时双侧 95% Hoeffding 参考区间。'
               '准确率半径 √(ln 120 / (2N))，配对差半径为其两倍。'
               '只有准确率下界高于 50% 才支持分类优势，'
@@ -335,7 +370,7 @@ def report_files(saved: dict[str, object]) -> dict[str, bytes]:
         ('split_domain', _domain(audit.get('split_domain'))),
         ('difference', '0x0000_0000_00D0_0000' if _difference(audit.get('difference')) else None),
         ('label_boundary', 'r3-state' if audit.get('label_boundary') == 'r3-state' else None),
-        ('suffix_rounds', '[4, 5, 6, 7]' if audit.get('suffix_rounds') == _SUFFIX else None),
+        ('suffix_rounds', str(suffix) if audit.get('suffix_rounds') == suffix else None),
     ):
         if checked is not None:
             binding.append((key, str(checked)))
@@ -356,22 +391,38 @@ def report_files(saved: dict[str, object]) -> dict[str, bytes]:
         table(('面板', '保存行数', '锚点 SHA-256', '掩码 SHA-256', '真状态对 SHA-256',
                '预测状态对 SHA-256'), panel_rows)
     if pairing is not None:
-        table(('TRAIN 配对行', '正类', '负类', '预测锚正确', '锚准确率', '七轮一致对'), [(
-            _count(pairing['rows']), _count(pairing['positive_rows']),
-            _count(pairing['negative_rows']), _count(pairing['correct_anchors']),
-            _pct(pairing['correct_anchors'] / pairing['rows']),
-            _count(pairing['consistent_r7_pairs']),
-        )])
+        table(('TRAIN 配对行', '正类', '负类', '预测锚正确', '锚准确率', f'{round_name}轮一致对'),
+              [(_count(pairing['rows']), _count(pairing['positive_rows']),
+                _count(pairing['negative_rows']), _count(pairing['correct_anchors']),
+                _pct(pairing['correct_anchors'] / pairing['rows']), _count(pairing[pairing_key]))])
     else:
         paragraph('尚无完整 TRAIN 状态配对审计。')
         partial = _record(summary.get('state_pairing'))
-        pairing_rows = [(key, _count(partial[key])) for key in _PAIR_FIELDS
+        pairing_rows = [(key, _count(partial[key])) for key in pair_fields
                         if _integer(partial.get(key)) is not None]
         if pairing_rows:
             table(('TRAIN 审计项', '已保存数值'), pairing_rows)
+    pair_audit = _record(summary.get('state_pairing'))
     failure = _record(summary.get('state_pairing_failure'))
     endpoint = _record(failure.get('state_endpoint_failure')) or _record(
-        _record(summary.get('state_pairing')).get('state_endpoint_failure'))
+        pair_audit.get('state_endpoint_failure'))
+    if is_r10 and not success:
+        mismatch = _record(failure.get('replay_digest_failure')) or _record(
+            pair_audit.get('replay_digest_failure'))
+        split, field = _public_token(mismatch.get('split')), _public_token(mismatch.get('field'))
+        expected = _public_digest(mismatch.get('expected_sha256'))
+        actual = _public_digest(mismatch.get('actual_sha256'))
+        if (split is not None and split in _SPLIT_ROWS
+                and field is not None and field in (*_DIGEST_FIELDS, 'state_pair_sha256')
+                and expected is not None and actual is not None and expected != actual):
+            mismatch_rows: list[Row] = [
+                ('split', split), ('field', field), ('expected_sha256', expected),
+                ('actual_sha256', actual),
+            ]
+            slot = _public_token(mismatch.get('slot'))
+            if slot is not None and slot in ARMS:
+                mismatch_rows.append(('slot', slot))
+            table(('R3 面板重放摘要不符', '已保存值'), mismatch_rows)
     if not success and endpoint:
         conflict: list[Row] = []
         for key, choices in (('split', _SPLIT_ROWS), ('prior_split', _SPLIT_ROWS),
@@ -455,6 +506,22 @@ def report_files(saved: dict[str, object]) -> dict[str, bytes]:
             '支持' if decision['predicted_benefit_supported'] is True else '未达判据',
         )])
         figure('test-results', '共享 TEST 结果图', _result_svg(result))
+        if r7_reference is not None:
+            heading('C7 与 C10 的 TEST 点估计比较')
+            paragraph('C7 与 C10 的共享 TEST 使用相同的有序真 R3 状态对。下表仅比较保存的点估计，'
+                      '属于已观察 C7 面板上的探索比较。三项参考区间仅适用于 C10 的 TEST 结果。')
+            table(('R7 参考绑定项', '保存值'), r7_reference.binding)
+            comparison_rows: list[Row] = []
+            for name in ARMS:
+                old, current = r7_reference.arms[name], _record(metrics[name])
+                old_acc, new_acc = cast(float, old['accuracy']), cast(float, current['accuracy'])
+                old_bce, new_bce = cast(float, old['bce']), cast(float, current['bce'])
+                comparison_rows.append((
+                    _LABELS[name], _pct(old_acc), _pct(new_acc), _points(new_acc - old_acc),
+                    f'{old_bce:.8g}', f'{new_bce:.8g}', f'{new_bce - old_bce:+.8g}',
+                ))
+            table(('臂', 'C7 准确率', 'C10 准确率', 'C10 − C7 准确率（百分点）',
+                   'C7 BCE', 'C10 BCE', 'C10 − C7 BCE'), comparison_rows)
 
     heading('执行计量')
     work = _record(summary.get('work'))
@@ -462,7 +529,7 @@ def report_files(saved: dict[str, object]) -> dict[str, bytes]:
     table(('单位', '尝试', '完成', '配方固定'), [
         (label, _count(ledger.get(f'attempted_{unit}')), _count(ledger.get(f'completed_{unit}')),
          _count(expected))
-        for ledger, caps, labels in ((work, _WORK_CAPS, _WORK_LABELS),
+        for ledger, caps, labels in ((work, _WORK_CAPS, work_labels),
                                      (counts, _COUNT_CAPS, _COUNT_LABELS))
         for unit, expected in caps.items() for label in (labels[unit],)
     ])
