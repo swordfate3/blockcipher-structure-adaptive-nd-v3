@@ -1,0 +1,96 @@
+{
+  "accuracy_interval": {
+    "alpha": 0.05,
+    "family": 8,
+    "sides": 2,
+    "unit": "plaintext row"
+  },
+  "amp": false,
+  "architecture": "lightweight MLP with public AES byte wiring",
+  "batch_size": 256,
+  "checkpoint_bytes": 1048576,
+  "chunk_rows": 65536,
+  "cipher": "AES-128",
+  "constant": "TRAIN bitwise majority and Jeffreys-smoothed per-bit BCE baseline",
+  "count_caps": {
+    "forward_rows": 21561344,
+    "null_words": 0,
+    "optimizer_updates": 81920,
+    "real_blocks": 1638400
+  },
+  "dev_selections": 0,
+  "domain": "cipher-lab/aes128-prediction-frontier/v1",
+  "dtype": "FP32",
+  "epochs": 20,
+  "gpu_device": "cuda:0",
+  "init_seed": 73,
+  "input_bits": 128,
+  "kat_accounting": "separate public block allowance outside prediction caps",
+  "kat_blocks": 1,
+  "key_policy": "two distinct synthetic AES-128 keys in a private 32-byte keys.bin archive; AES128_KEY_ARCHIVE absolute path and AES128_KEY_ARCHIVE_SHA256 lowercase SHA-256 pin; label-only keys retained privately until later state-pair work ends; no key content in snapshots",
+  "keys": [
+    1,
+    2
+  ],
+  "label": "uint8 MSB0 state after each full non-final round, including MixColumns",
+  "loss": "mean BCE with logits",
+  "method": "direct-block-aes128-prediction-frontier-v1",
+  "model_input": "FP32 MSB0 plaintext bits",
+  "near_random": {
+    "accuracy_lower": 0.49,
+    "accuracy_upper": 0.51,
+    "max_bce_gain": 0.005
+  },
+  "optimizer": {
+    "alpha": 0.9,
+    "centered": false,
+    "eps": 1e-07,
+    "foreach": false,
+    "lr": 0.001,
+    "momentum": 0.0,
+    "name": "RMSprop",
+    "weight_decay": 0.0
+  },
+  "order": "shared SeedSequence([order_seed, zero_based_epoch])",
+  "order_seed": 20261201,
+  "panel_digest": "SHA-256 of ordered plaintext blocks in canonical AES byte order",
+  "physical_gpu_index": 1,
+  "retry_count": 0,
+  "rounds": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "run_id": "innovation2-aes128-prediction-frontier-20261209",
+  "sampling": "SHAKE256 over ASCII domain, decimal seed, key slot kNN and split joined by NUL. Distinct plaintext blocks are shared across rounds.",
+  "selection": "fixed e20",
+  "slots": [
+    "r1-k01",
+    "r1-k02",
+    "r2-k01",
+    "r2-k02",
+    "r3-k01",
+    "r3-k02",
+    "r4-k01",
+    "r4-k02"
+  ],
+  "source_pin_env": "AES128_PREDICTION_FRONTIER_SOURCE_SHA256",
+  "split_rows": {
+    "dev": 8192,
+    "test": 65536,
+    "train": 131072
+  },
+  "split_seed": 20261209,
+  "test_admission": "per slot after durable e20 checkpoint restore and valid DEV",
+  "tf32": false,
+  "updates_per_fit": 10240,
+  "wall_seconds": 10800,
+  "work_caps": {
+    "dev_forward_rows": 65536,
+    "fits": 8,
+    "label_blocks": 1638400,
+    "test_forward_rows": 524288,
+    "train_presentations": 20971520
+  }
+}

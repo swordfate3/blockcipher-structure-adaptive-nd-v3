@@ -1,4 +1,15 @@
 {
+  "aes128_prediction_frontier": {
+    "specification": "https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.197-upd1.pdf",
+    "known_answer_sources": [
+      "https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Standards-and-Guidelines/documents/examples/AES_Core128.pdf",
+      "https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.197.pdf"
+    ],
+    "destination": "cipher-lab/src/cipher_lab/ciphers/aes128.py",
+    "scope": "Locally implemented AES-128 using public FIPS 197 transformations and published intermediate values. R1-R4 are complete non-final round outputs with MixColumns; R10 matches standard AES-128. No reference attack repository imports.",
+    "validation": "NIST byte ordering, two published R0-R4 and R10 fixtures, immutable input, batch/scalar parity, exact block versus bit scoring, strict model-only reload and late TEST lifecycle.",
+    "key_handling": "Two artificial run keys are generated into a separate private 32-byte archive. Public aggregates and model archives expose only K01/K02 identifiers and the batch SHA-256; raw keys remain on the label side."
+  },
   "cross_structure_state_pair_cham64": {
     "source_commit": "d1b9a3a1907302814aefe6430bc4a2ea861d2616",
     "original_path": "cipher-lab/src/cipher_lab/ciphers/cham.py",
