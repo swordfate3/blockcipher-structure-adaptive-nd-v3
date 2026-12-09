@@ -85,9 +85,9 @@ def _predict(panel: Panel, engine: Engine, batch_size: int, meter: Meter) -> Flo
 def run(meter: Meter, store: RunStore, summary: dict[str, object], *,
         gate: Callable[[Meter], None], make_panels: Callable[[Meter], Panels],
         make: Callable[[str, dict[str, object]], Engine], measure: Measure = score.measure,
-        require_key_audit: bool = False) -> None:
+        require_key_audit: bool = False, checkpoint_bytes: int = config.CHECKPOINT_BYTES) -> None:
     """Commit a cell only when its restored checkpoint and both scores verify."""
-    settings = FitSettings(config.EPOCHS, config.BATCH_SIZE, config.CHECKPOINT_BYTES)
+    settings = FitSettings(config.EPOCHS, config.BATCH_SIZE, checkpoint_bytes)
     train_rows = config.SPLIT_ROWS['train']
     if train_rows % settings.batch_size:
         raise ValueError('TRAIN must contain complete batches')

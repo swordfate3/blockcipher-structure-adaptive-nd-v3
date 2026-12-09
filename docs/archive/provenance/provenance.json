@@ -1,4 +1,13 @@
 {
+  "aes128_routed_lstm": {
+    "source_commit": "f2b29baea374e3763f00619b6c5fbcf610958207",
+    "original_path": "cipher-lab/plugins/cipher_lab_plugins/direct_block/routed_lstm/model.py",
+    "sha256": "48a885c4acee534a6463ebecba6ecbb0c8e5ed98afdaec240a2a3ec409fce36e",
+    "destination": "cipher-lab/plugins/cipher_lab_plugins/direct_block/aes128_routed_lstm/model.py",
+    "scope": "Reuse the existing _lstm constructor and successful PRESENT three-block residual forward structure; adapt 16 to 32 four-bit tokens and 64 to 128 output logits, replacing PRESENT permutation bridges with parameter-free AES public bit-dependency averages. No historical weights are loaded.",
+    "public_bridge": "NIST AES ShiftRows then MixColumns binary dependencies, MSB0, row-normalized real hidden-feature sums. This is not GF(2) XOR on true cipher states.",
+    "validation_scope": "Handcrafted tensors, public dependency basis and rank tests, exactly two artificial CPU RMSprop updates and strict model-only reload; no new AES scientific fit, GPU or remote execution."
+  },
   "aes128_prediction_frontier": {
     "specification": "https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.197-upd1.pdf",
     "known_answer_sources": [

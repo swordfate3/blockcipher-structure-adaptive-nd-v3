@@ -100,13 +100,18 @@ def _model_ref(slot: str) -> str:
     return f'model/{slot}.pt'
 
 
-def _model_sha(slot: str, artifacts: dict[str, object],
-               arms: dict[str, object]) -> str | None:
+def _model_sha(slot: str, artifacts: dict[str, object], arms: dict[str, object], *,
+               checkpoint_bytes: int = config.CHECKPOINT_BYTES,
+               expected_method: str | None = None) -> str | None:
     ref = _model_ref(slot)
     meta = _record(artifacts.get(ref))
     size, sha = meta.get('bytes'), meta.get('sha256')
     if (meta.get('kind') != 'model' or type(size) is not int
-            or not 0 < size <= config.CHECKPOINT_BYTES or not _digest(sha)):
+            or not 0 < size <= checkpoint_bytes or not _digest(sha)):
+        return None
+    if expected_method is not None and _record(arms.get(slot)).get(
+        'checkpoint_identity'
+    ) != f'{expected_method}/{slot}/e20':
         return None
     # RunStore may preserve committed cells but drop arms on an artifact failure.
     if arms:
@@ -153,17 +158,34 @@ def _key_audit(summary: dict[str, object]) -> dict[str, object] | None:
     return audit
 
 
-def validate_complete(saved: dict[str, object]) -> None:
+def _identity(summary: dict[str, object], expected_method: str | None,
+              expected_model_identity: str | None) -> None:
+    if expected_method is None and expected_model_identity is None:
+        if (summary.get('model_identity') is not None
+                or 'method' in summary and summary['method'] != config.METHOD):
+            raise ValueError('invalid AES-128 model identity')
+    if (expected_method is not None and summary.get('method') != expected_method
+            or expected_model_identity is not None
+            and summary.get('model_identity') != expected_model_identity):
+        raise ValueError('invalid AES-128 model identity')
+
+
+def validate_complete(saved: dict[str, object], *, expected_method: str | None = None,
+                      expected_model_identity: str | None = None,
+                      checkpoint_bytes: int = config.CHECKPOINT_BYTES) -> None:
     """Require complete persisted cells, fixed-final checkpoints, and exact work.
 
     Used before the owner finalizes success as well as by the saved-only renderer.
     No scientific computation or checkpoint decoding occurs here.
     """
     summary = _record(saved.get('summary'))
+    _identity(summary, expected_method, expected_model_identity)
     cells, arms = (_record(summary.get(field)) for field in ('cells', 'arms'))
     artifacts = _record(saved.get('artifacts'))
     if set(cells) != set(config.SLOTS) or any(
-        _cell(cells[slot], _model_sha(slot, artifacts, arms)) is None for slot in config.SLOTS
+        _cell(cells[slot], _model_sha(slot, artifacts, arms, checkpoint_bytes=checkpoint_bytes,
+                                    expected_method=expected_method)) is None
+        for slot in config.SLOTS
     ):
         raise ValueError('successful AES-128 report requires eight valid saved cells')
     if (set(arms) != set(config.SLOTS) or summary.get('phase') != 'COMPLETE'
@@ -187,6 +209,11 @@ def validate_complete(saved: dict[str, object]) -> None:
                 or arm['epochs_completed'] != config.EPOCHS):
             raise ValueError('successful AES-128 report requires complete e20 fits')
     recipe, policy, counts = (_record(saved.get(field)) for field in ('recipe', 'policy', 'counts'))
+    if (expected_model_identity is not None or expected_method is not None) and (
+        type(recipe.get('checkpoint_bytes')) is not int
+        or recipe['checkpoint_bytes'] != checkpoint_bytes
+    ):
+        raise ValueError('invalid AES-128 checkpoint byte limit')
     caps = config.count_caps(kat_blocks=config.KAT_BLOCKS)
     if (recipe.get('count_caps') != config.count_caps()
             or type(recipe.get('kat_blocks')) is not int
@@ -264,10 +291,14 @@ def _plot(cells: dict[str, _Cell]) -> str:
             f'横轴范围 {left:.4%}–{right:.4%}。阴影标出 49%–51%。</figcaption></figure>')
 
 
-def report_files(saved: dict[str, object]) -> dict[str, bytes]:
+def report_files(saved: dict[str, object], *, expected_method: str | None = None,
+                 expected_model_identity: str | None = None, title: str = _TITLE,
+                 flow: str = _FLOW, model_description: str = '相同轻量字节接线 MLP',
+                 checkpoint_bytes: int = config.CHECKPOINT_BYTES) -> dict[str, bytes]:
     """Validate and render only committed evidence, with RunStore schema-1 binding."""
     source = _source(saved)
     summary = _record(saved.get('summary'))
+    _identity(summary, expected_method, expected_model_identity)
     status = saved.get('status')
     status = status if type(status) is str and status in _STATUSES else 'UNKNOWN'
     raw_cells = _record(summary.get('cells'))
@@ -279,17 +310,21 @@ def report_files(saved: dict[str, object]) -> dict[str, bytes]:
     for slot in config.SLOTS:
         if slot not in raw_cells:
             continue
-        cell = _cell(raw_cells[slot], _model_sha(slot, artifacts, arms))
+        cell = _cell(raw_cells[slot], _model_sha(slot, artifacts, arms,
+                     checkpoint_bytes=checkpoint_bytes, expected_method=expected_method))
         if cell is not None:
             cells[slot] = cell
     if status == 'SUCCEEDED':
-        validate_complete(saved)
+        validate_complete(saved, expected_method=expected_method,
+                          expected_model_identity=expected_model_identity,
+                          checkpoint_bytes=checkpoint_bytes)
     key_audit = _key_audit(summary)
 
-    md = [f'# {_TITLE}', '']
+    md = [f'# {title}', '']
     page = ['<!doctype html>', '<html lang="zh-CN"><head><meta charset="utf-8">',
             '<meta name="viewport" content="width=device-width,initial-scale=1">',
-            f'<title>{_TITLE}</title><style>{_CSS}</style></head><body><main><h1>{_TITLE}</h1>']
+            f'<title>{escape(title)}</title><style>{_CSS}</style></head><body><main>'
+            f'<h1>{escape(title)}</h1>']
 
     def paragraph(text: str) -> None:
         md.extend((text, ''))
@@ -318,13 +353,13 @@ def report_files(saved: dict[str, object]) -> dict[str, bytes]:
         paragraph('执行记录 · ' + ' · '.join(details))
     paragraph(_boundary(cells))
     heading('方法')
-    md.extend(('```text', _FLOW, '```', ''))
-    page.append(f'<figure id="method-flow"><pre>{escape(_FLOW)}</pre></figure>')
+    md.extend(('```text', flow, '```', ''))
+    page.append(f'<figure id="method-flow"><pre>{escape(flow)}</pre></figure>')
     sizes = config.SPLIT_ROWS
     paragraph(f"每槽使用 {sizes['train']:,} 条 TRAIN、{sizes['dev']:,} 条 DEV、"
               f"{sizes['test']:,} 条 TEST。字节采用 NIST 顺序，字节内为 MSB0。"
               '每个输出位按 logit ≥ 0 判为 1，128 位均正确才计一次整块全对。')
-    paragraph(f'所有槽采用相同轻量字节接线 MLP、FP32 RMSprop、batch {config.BATCH_SIZE}、'
+    paragraph(f'所有槽采用{model_description}、FP32 RMSprop、batch {config.BATCH_SIZE}、'
               f'初始化 {config.INIT_SEED}、批序 {config.ORDER_SEED} 与固定 e{config.EPOCHS}。'
               'DEV 用于核查固定末轮权重的表现。TRAIN 逐位多数作为准确率基线（平票取 0），'
               'Jeffreys 平滑的 TRAIN 逐位频率作为 BCE 基线。BCE 单位为纳特，改善量为基线减模型。')
@@ -392,6 +427,14 @@ def report_files(saved: dict[str, object]) -> dict[str, bytes]:
     if key_audit is not None:
         paragraph('私有归档的公开身份：K01、K02 · key_batch_sha256 '
                   f"{key_audit['key_batch_sha256']}。原始钥及归档文件内容不进入报告。")
+    if expected_model_identity is not None:
+        paragraph(f'模型身份 {expected_model_identity}')
+        paragraph(f'模型工件大小上限 {checkpoint_bytes:,} bytes；不是实际模型大小。')
+        if cells:
+            table(('槽', '模型工件实际 bytes', '上限 bytes'), [
+                (slot, f"{_record(artifacts[_model_ref(slot)])['bytes']:,}",
+                 f'{checkpoint_bytes:,}') for slot in cells
+            ])
     paragraph(f"保存记录 {source['run_ref']} · SHA-256 {source['run_sha256']}")
     release = summary.get('source_sha256')
     if _digest(release):

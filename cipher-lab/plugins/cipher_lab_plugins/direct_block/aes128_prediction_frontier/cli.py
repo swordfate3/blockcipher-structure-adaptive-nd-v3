@@ -5,7 +5,7 @@ import json
 import os
 import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from hashlib import sha256
 from importlib.machinery import ModuleSpec
 from pathlib import Path
@@ -83,7 +83,7 @@ def _verify_modules(modules: set[str]) -> None:
         raise ArtifactError('SOURCE_CHANGED') from None
 
 
-def source_identity() -> dict[str, str]:
+def source_identity(*, required_modules: tuple[str, ...] = ()) -> dict[str, str]:
     # Hash closure and import resolution are separate obligations. In particular,
     # recursive hashing alone cannot detect sys.modules or meta_path shadowing.
     _verify_modules({
@@ -91,11 +91,13 @@ def source_identity() -> dict[str, str]:
         'cipher_lab/ciphers/aes128.py', 'cipher_lab_plugins/__init__.py',
         'cipher_lab_plugins/direct_block/__init__.py',
         *(f'cipher_lab_plugins/direct_block/{_FOLDER.name}/{stem}.py' for stem in _REQUIRED),
+        *required_modules,
     })
     # Only after parent resolution is verified may the inherited scanner import
     # from those parents to locate its recursive source roots.
     identity = shared_source.source_identity()
     required = {f'cipher_lab_plugins/direct_block/{_FOLDER.name}/{name}.py' for name in _REQUIRED}
+    required.update(required_modules)
     if not required | {'cipher_lab/ciphers/aes128.py'} <= identity.keys():
         raise ArtifactError('SOURCE_UNAVAILABLE')
     try:
@@ -152,17 +154,37 @@ def _report(saved: dict[str, object]) -> dict[str, bytes]:
     return report_files(saved)
 
 
+def _validate(saved: dict[str, object]) -> None:
+    from .report import validate_complete
+
+    validate_complete(saved)
+
+
 def _run(root: Path, run_id: str, recipe: dict[str, object], policy: Policy, clocks: Clocks) -> int:
-    if run_id != config.RUN_ID:
+    return _run_owned(root, run_id, recipe, policy, clocks, expected_run_id=config.RUN_ID,
+                      method=config.METHOD, source_pin_env=config.SOURCE_PIN_ENV,
+                      identity=source_identity, execute=_execute, validate=_validate,
+                      report=_report)
+
+
+def _run_owned(root: Path, run_id: str, recipe: dict[str, object], policy: Policy,
+               clocks: Clocks, *,
+               expected_run_id: str, method: str, source_pin_env: str,
+               identity: Callable[[], dict[str, str]],
+               execute: Callable[[Meter, RunStore, dict[str, object]], None],
+               validate: Callable[[dict[str, object]], None],
+               report: Callable[[dict[str, object]], dict[str, bytes]],
+               model_identity: str | None = None) -> int:
+    if run_id != expected_run_id:
         return _emit('FAILED', 'INVALID_RUN_ID', 2)
-    pin = os.environ.get(config.SOURCE_PIN_ENV)
+    pin = os.environ.get(source_pin_env)
     if pin is None:
         return _emit('FAILED', 'SOURCE_PIN_MISSING', 4)
     if re.fullmatch(r'[0-9a-f]{64}', pin) is None:
         return _emit('FAILED', 'SOURCE_PIN_INVALID', 4)
 
     def source() -> dict[str, str]:
-        current = source_identity()
+        current = identity()
         if release_source_sha256(current) != pin:
             raise ArtifactError('SOURCE_CHANGED')
         return current
@@ -179,9 +201,11 @@ def _run(root: Path, run_id: str, recipe: dict[str, object], policy: Policy, clo
         return _emit('FAILED', 'CLAIM_FAILED', 4)
 
     summary: dict[str, object] = {
-        'method': config.METHOD, 'phase': 'ADMISSION', 'retry_count': 0, 'dev_selections': 0,
+        'method': method, 'phase': 'ADMISSION', 'retry_count': 0, 'dev_selections': 0,
         'source_sha256': pin, 'active_slot': None, 'arms': {}, 'cells': {},
     }
+    if model_identity is not None:
+        summary['model_identity'] = model_identity
     store._failure_evidence_key = 'cells'
     store._failure_counts_supplier = meter.snapshot
     status, reason, code = 'FAILED', 'RUN_FAILED', 4
@@ -195,13 +219,11 @@ def _run(root: Path, run_id: str, recipe: dict[str, object], policy: Policy, clo
         meter.check()
         source()
         summary['phase'] = 'RUNTIME'
-        _execute(meter, store, summary)
+        execute(meter, store, summary)
         source()
         meter.check()
-        from .report import validate_complete
-
-        validate_complete({**read_saved(root, run_id), 'summary': summary,
-                           'counts': meter.snapshot()})
+        validate({**read_saved(root, run_id), 'summary': summary,
+                  'counts': meter.snapshot()})
         source()
         meter.check()
         status, reason, code = 'SUCCEEDED', 'COMPLETE', 0
@@ -231,7 +253,7 @@ def _run(root: Path, run_id: str, recipe: dict[str, object], policy: Policy, clo
                 meter.check()
             saved = read_saved(root, run_id)
             source()
-            files = _report(saved)
+            files = report(saved)
             source()
             if not code:
                 meter.check()
