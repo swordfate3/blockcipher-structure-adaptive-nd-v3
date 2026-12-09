@@ -190,6 +190,46 @@ python -B -m cipher_lab run --plugin cipher_lab_plugins.arx_pairs.application `
 当前完成的是本地人工数据和静态接线验证。正式数值、训练、GPU 与原生 Windows 路径实测
 留待 parent，运行入口没有自动重试或追加 evaluate。
 
+### SPECK r7 / PRESENT r7 / SKINNY r8 typed public relations（v2）
+
+`public-relations-resnet-src-v2` 使用三份独立配置 `configs/typed-relations-speck-r7.json`、
+`configs/typed-relations-present-r7.json`、`configs/typed-relations-skinny-r8.json`。每份配置
+运行一个算法的 A（raw WordResNet，85025 参数）、B（正确公开关系）和 C（在 64 位块上
+反转有效源位置）。B/C 各 86401 参数。三臂各自从头初始化，算法内共用 seed、面板和每
+epoch 行序。选最低完整 DEV BCE，平局取最早。三个原实例严格回读各自入选状态（各 24 个
+可变 BN 缓冲区，B/C 各校验 6 个固定缓冲区）并冻结后，才显式读取一次 TEST 面板。
+
+每次命令的配方为 TRAIN9M/DEV1M/TEST262144、10 epochs、batch5000/eval512、FP32/TF32off，
+Adam update-cosine .001→.0001。预算 **54000 updates / 300786432 forward rows / 0 new cipher
+blocks / 0 null words**。claim 前固定绑定 owner JSON。SPECK 三 split 都来自 S（r7 diffalign）。
+PRESENT 校验 M 的 K 指针，打开 M/A JSON，三 split 都来自 A。SKINNY 打开 M/A/K JSON，
+TRAIN/DEV 取 K 的 schema3，TEST 取 A 的 schema1。原 NPZ 仅在各 split 请求时读取并核 SHA，
+TEST 旧 logits 成员只核对成员名。旧权重不读取。支持普通 G: 兄弟根，拒绝已知别名和
+reparse。任意 SUBST 别名超出覆盖范围。
+
+在 `cipher-lab` 中做静态检查（将文件名替换为对应的单算法配置）：
+
+```sh
+PYTHONPATH=src:plugins python -B -m cipher_lab check --plugin cipher_lab_plugins.arx_pairs.application --config configs/typed-relations-speck-r7.json
+```
+
+正式 `run` 由 parent 独立放行，按 SPECK → PRESENT → SKINNY 的顺序启动，每次使用对应
+的新 root/id。以 SPECK 为例：
+
+```powershell
+python -B -m cipher_lab run --plugin cipher_lab_plugins.arx_pairs.application `
+  --config configs/typed-relations-speck-r7.json `
+  --root 'G:\lxy\shared-m-cipher-nd-runs\20261209-typed-relations-speck-r7-01' `
+  --id public-relations-resnet-src-v2-speck-r7-20261209-01
+```
+
+另两项将 config、root、id 中的 `speck-r7` 分别替换为 `present-r7`、`skinny-r8`。
+前一次失败、停止或状态未知即停后续，无自动重试或追加 evaluate。`render_public_relations`
+按算法呈现 30 个完整 DEV 点（中断时仅显示已保存点）、同一 BCE 入选 epoch 的 ACC/BCE、
+B−A/B−C 和已保存的 TEST 配对指标。探索性保持容差为 0.5 个百分点／0.005 BCE，
+实用门槛为 B ACC≥52% 且 BCE<ln2。TEST 已观察，仅供描述。开发验证覆盖人工数据接线和
+公开 JSON 绑定，正式数值、GPU 与原生 Windows 路径尚待实测。
+
 ### SIMON13 / SIMECK16 原始输入 ResNet（仅本地工程接线）
 
 显式入口仍为 `cipher_lab_plugins.arx_pairs.application`，method/namespace

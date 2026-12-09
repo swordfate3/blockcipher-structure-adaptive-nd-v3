@@ -30,11 +30,13 @@ from .config import (
     PUBLIC_RELATIONS_METHOD,
     SPECK_RESNET_METHOD,
     SPN_RESNET_METHOD,
+    TYPED_RELATIONS_METHOD,
     Config,
 )
 
 # Exact public records, not a generic registry. A/K roots come only from pinned M JSON.
 M_ID = 'innovation1-four-task-card-10m-20261127-01'
+M_ROOT = r'G:\lxy\shared-m-cipher-nd-runs\20261127-four-task-card-10m-01'
 A_ID = 'innovation1-four-task-single-pair-20261122-01'
 K_ID = 'innovation1-skinny-fixed-mse-20261121-01'
 M_PIN = FilePin(135468, 'c6dc5c505530a8621cbf7b97dc780d62810d75b0f642309db2bbe4ecdb9f85f7')
@@ -91,6 +93,26 @@ def _root(value: Any) -> Path:
     path = Path(value)
     _require(path.is_absolute())  # Native absolute paths only; never reinterpret drive paths.
     return no_reparse(path)
+
+
+def _protect_destination(root: Path, destination: Path, source_id: str,
+                         destination_id: str) -> None:
+    if (root == destination or root in destination.parents or destination in root.parents
+            or destination_id.casefold() == source_id.casefold()):
+        raise ValueError('SOURCE_DESTINATION_ALIAS')
+    outputs = tuple(no_reparse(destination / kind / destination_id)
+                    for kind in ('data', 'models', 'result'))
+    # Compare physical endpoints to ancestors, allowing siblings with a shared parent.
+    for target in (destination, *outputs):
+        pairs = [(root, ancestor) for ancestor in (target, *target.parents)]
+        pairs.extend((ancestor, target) for ancestor in root.parents)
+        for left, right in pairs:
+            try:
+                alias = left.samefile(right)
+            except FileNotFoundError:
+                continue  # Missing fresh output descendants are expected.
+            if alias:
+                raise ValueError('SOURCE_DESTINATION_ALIAS')
 
 
 def _record(root: Path, run_id: str, pin: FilePin, method: str, status: str) -> dict[str, Any]:
@@ -175,19 +197,25 @@ class SpnSavedPanels:
 
     @classmethod
     def bind(cls, config: Config, destination_root: Path, destination_id: str) -> SpnSavedPanels:
-        if config.method in (SPECK_RESNET_METHOD, PUBLIC_RELATIONS_METHOD):
+        typed = config.method == TYPED_RELATIONS_METHOD
+        if (config.method in (SPECK_RESNET_METHOD, PUBLIC_RELATIONS_METHOD)
+                or (typed and config.ciphers == ('SPECK',))):
             return cls._bind_speck(config, destination_root, destination_id)
         backstep = config.method == BACKSTEP_RESNET_METHOD
         feistel = config.method == FEISTEL_RESNET_METHOD
         _require(config.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD,
-                                   FEISTEL_RESNET_METHOD)
+                                   FEISTEL_RESNET_METHOD, TYPED_RELATIONS_METHOD)
                  and (not backstep or config.ciphers == ('SKINNY',)) and len(config.tasks) == 1
                  and config.ciphers in ((('SIMON',), ('SIMECK',)) if feistel else
                                         (('PRESENT',), ('SKINNY',)))
                  and config.source_run_id == M_ID and config.source_run_sha256 == M_PIN.sha256
                  and config.source_root is not None)
-        mroot = no_reparse(Path(cast(str, config.source_root)))
+        mroot = (_root(config.source_root) if typed else
+                 no_reparse(Path(cast(str, config.source_root))))
         destination = no_reparse(destination_root)
+        if typed:
+            _require(mroot == _root(M_ROOT))
+            _protect_destination(mroot, destination, M_ID, destination_id)
         rawroot = _root(RAW_ROOT) if backstep else None
         if (destination == mroot or destination_id in (M_ID, A_ID, K_ID)
                 or (backstep and (destination == rawroot or destination_id == RAW_ID))):
@@ -212,6 +240,9 @@ class SpnSavedPanels:
         if (destination in roots or len(set(roots)) != len(roots)
                 or (backstep and rawroot in roots)):
             raise ValueError('SOURCE_DESTINATION_ALIAS')
+        if typed:
+            for root, run_id in zip(roots[1:], (A_ID, K_ID), strict=True):
+                _protect_destination(root, destination, run_id, destination_id)
         a = _record(aroot, A_ID, A_PIN, 'innovation1-four-task-single-pair-v1', 'SUCCEEDED')
         mr, ms, ar, ass = m['recipe'], m['summary'], a['recipe'], a['summary']
         task = config.tasks[0]
@@ -293,17 +324,24 @@ class SpnSavedPanels:
             refs.append((path, pin, rows, canonical(expected)))
             panels[split] = dict(root=str(root), run_id=run_id, ref=ref, **asdict(pin),
                                  digest=info['digest'], groups=rows)
+            if typed:
+                panels[split].update(namespace=info.get('namespace', record['recipe']['namespace']),
+                                     origin=info.get('origin', 'fresh'))
         reuse = dict(source_run_id=M_ID, source_run_sha256=M_PIN.sha256,
             source_records=dict(M=dict(root=str(mroot), run_id=M_ID, **asdict(M_PIN)),
                                 A=dict(root=str(aroot), run_id=A_ID, **asdict(A_PIN)),
                                 **({'K': dict(root=str(roots[2]), run_id=K_ID, **asdict(K_PIN))}
                                    if skinny else {})),
-            task=asdict(task), panels=panels, baseline=dict(id='M-best', best=ms['best'],
+            task=asdict(task), panels=panels, test_previously_observed=True,
+            comparison='matched-input, non-matched-budget exploratory, not blind')
+        if typed:
+            reuse.update(source_recipe=dict(M=mr, A=ar, **({'K': k['recipe']} if k else {})),
+                         comparison='matched A/B/C, historical source is context only, exploratory')
+        else:
+            reuse['baseline'] = dict(id='M-best', best=ms['best'],
                 test=ms['test'][task.cipher]['scores'],
                 training_termination=ms['training_termination'],
-                selection=mr['selection'], optimizer=mr['optimizer'], tasks=mr['tasks']),
-            test_previously_observed=True,
-            comparison='matched-input, non-matched-budget exploratory, not blind')
+                selection=mr['selection'], optimizer=mr['optimizer'], tasks=mr['tasks'])
         if backstep:
             assert rawroot is not None
             reuse['raw_baseline'] = _raw_baseline(config, rawroot, reuse)
@@ -314,7 +352,8 @@ class SpnSavedPanels:
     def _bind_speck(cls, config: Config, destination_root: Path,
                     destination_id: str) -> SpnSavedPanels:
         """One fixed single-SPECK M JSON; no A/K, source model or logits access."""
-        relations = config.method == PUBLIC_RELATIONS_METHOD
+        typed = config.method == TYPED_RELATIONS_METHOD
+        relations = config.method == PUBLIC_RELATIONS_METHOD or typed
         if relations:
             source_id, source_root, owner_pin = SPECK_R7_ID, SPECK_R7_ROOT, SPECK_R7_PIN
             source_recipe = SPECK_R7_DIFFALIGN
@@ -327,24 +366,7 @@ class SpnSavedPanels:
                  and config.source_run_id == source_id
                  and config.source_run_sha256 == owner_pin.sha256)
         root, destination = _root(config.source_root), no_reparse(destination_root)
-        if (root == destination or root in destination.parents or destination in root.parents
-                or destination_id.casefold() == source_id.casefold()):
-            raise ValueError('SOURCE_DESTINATION_ALIAS')
-        outputs = tuple(no_reparse(destination / kind / destination_id)
-                        for kind in ('data', 'models', 'result'))
-        # Keep reparse rejection ahead of stat-based physical identity checks.
-        # Compare endpoints to ancestors, not all ancestors to one another:
-        # sibling roots sharing a volume/parent remain valid fresh destinations.
-        for target in (destination, *outputs):
-            pairs = [(root, ancestor) for ancestor in (target, *target.parents)]
-            pairs.extend((ancestor, target) for ancestor in root.parents)
-            for left, right in pairs:
-                try:
-                    alias = left.samefile(right)
-                except FileNotFoundError:
-                    continue  # Missing fresh output descendants are expected.
-                if alias:
-                    raise ValueError('SOURCE_DESTINATION_ALIAS')
+        _protect_destination(root, destination, source_id, destination_id)
         _require(root == _root(source_root))
         base = root / 'data' / source_id
         with _pinned(no_reparse(base / 'run.json'), owner_pin, 1 << 20, _check) as stream:
@@ -417,8 +439,10 @@ class SpnSavedPanels:
                 info = {name: info[name] for name in fields}
             panels[split] = dict(root=str(root), run_id=source_id, **info)
         reuse = dict(source_run_id=source_id, source_run_sha256=owner_pin.sha256,
-            source_records=dict(M=dict(root=str(root), run_id=source_id, **asdict(owner_pin))),
-            source_recipe=recipe, task=asdict(config.tasks[0]), panels=panels,
+            source_records={'S' if typed else 'M':
+                            dict(root=str(root), run_id=source_id, **asdict(owner_pin))},
+            source_recipe={'S': recipe} if typed else recipe, task=asdict(config.tasks[0]),
+            panels=panels,
             test_previously_observed=True,
             comparison=('matched A/B/C, historical source is context only, exploratory'
                         if relations else

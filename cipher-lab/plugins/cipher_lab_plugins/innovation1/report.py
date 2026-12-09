@@ -3,7 +3,15 @@ from __future__ import annotations
 
 import html
 import json
+import math
+import re
+from decimal import Decimal
 from typing import Any
+
+# Saved report identities are local so the shared innovation1 closure is self-contained.
+PUBLIC_RELATIONS_METHOD = 'public-relations-resnet-src-v1'
+TYPED_RELATIONS_METHOD = 'public-relations-resnet-src-v2'
+TYPED_TASKS = (('SPECK', 7), ('PRESENT', 7), ('SKINNY', 8))
 
 
 def render_arx(saved: dict[str, Any]) -> dict[str, bytes]:
@@ -594,30 +602,123 @@ def render_speck_curriculum(saved: dict[str, Any]) -> dict[str, bytes]:
             'source.json': json.dumps(dict(schema=1, **source), sort_keys=True).encode()}
 
 
+def _selected_dev(fit: dict[str, Any], groups: object) -> dict[str, Any]:
+    for curve in fit.get('curves') or []:
+        score = curve.get('dev') or {}
+        if curve['epoch'] == fit.get('best_epoch') and score.get('groups') == groups:
+            return dict(score)
+    return {}
+
+
+def _typed_dev_screen(scores: list[dict[str, Any]], *, complete: bool) -> str:
+    if not complete or any('bce' not in score or 'accuracy' not in score for score in scores):
+        return 'B-A = UNKNOWN, B-C = UNKNOWN. Exploratory screen UNKNOWN.'
+    raw, relation, miswired = scores
+    ba, bc = relation['bce'] - raw['bce'], relation['bce'] - miswired['bce']
+    acc_delta = 100 * (relation['accuracy'] - raw['accuracy'])
+    acc_loss = Decimal(str(raw['accuracy'])) - Decimal(str(relation['accuracy']))
+    bce_gain = Decimal(str(relation['bce'])) - Decimal(str(raw['bce']))
+    retained = acc_loss <= Decimal('0.005') and bce_gain <= Decimal('0.005')
+    useful = relation['accuracy'] >= .52 and relation['bce'] < math.log(2)
+    if not useful:
+        screen = 'Useful-signal threshold not met.'
+        if retained and raw['accuracy'] < .52:
+            screen += ' Preserved a weak baseline.'
+    elif raw['accuracy'] < .52:
+        screen = 'Useful signal from a weak baseline.'
+    else:
+        screen = ('Preserved a useful baseline within the exploratory tolerances.' if retained
+                  else 'Outside baseline-preservation tolerances.')
+    direction = ('BCE directional improvement.' if ba < 0 and bc < 0
+                 else 'B does not have lower BCE than both comparators.')
+    if ba < 0 and bc < 0 and useful:
+        direction += ' Useful exploratory structural gain in this setting.'
+    tolerance = 'met' if retained else 'not met'
+    return (f'B-A = {ba:.12g}, B-C = {bc:.12g}. B-A ACC = {acc_delta:.12g} pp. '
+            f'Baseline-preservation tolerances {tolerance}. {screen} {direction}')
+
+
+def _public_relations_method(run_id: object, *hints: object) -> str | None:
+    known = (PUBLIC_RELATIONS_METHOD, TYPED_RELATIONS_METHOD)
+    evidence = {hint for hint in hints if isinstance(hint, str) and hint}
+    if isinstance(run_id, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', run_id):
+        for method in known:
+            prefix = method + '-'
+            if run_id.startswith(prefix) and len(run_id) > len(prefix):
+                evidence.add(method)
+    return next((method for method in known if evidence == {method}), None)
+
+
+def _typed_report_task(recipe: dict[str, Any]) -> dict[str, Any]:
+    tasks = recipe.get('tasks')
+    if isinstance(tasks, list) and len(tasks) == 1 and isinstance(tasks[0], dict):
+        task = tasks[0]
+        cipher, rounds = task.get('cipher'), task.get('rounds')
+        if type(rounds) is int and (cipher, rounds) in TYPED_TASKS:
+            return dict(task)
+    return {}
+
+
 def render_public_relations(saved: dict[str, Any]) -> dict[str, bytes]:
-    """Render the finite SPECK r7 A/B/C comparison from the saved record alone."""
-    summary = saved.get('summary') or {}
-    summary = summary.get('progress', summary) if 'fits' not in summary else summary
+    """Render one finite A/B/C comparison from its saved record alone."""
+    saved_summary = saved.get('summary') or {}
+    summary = saved_summary
+    if 'fits' not in summary:
+        summary = saved_summary.get('progress', saved_summary)
     recipe = saved.get('recipe') or {}
+    version = _public_relations_method(saved.get('run_id'), recipe.get('method'),
+                                       saved_summary.get('method'), summary.get('method'))
+    typed = version == TYPED_RELATIONS_METHOD
+    task = _typed_report_task(recipe) if typed else {}
+    if version == PUBLIC_RELATIONS_METHOD:
+        task = dict(cipher='SPECK', rounds=7)
+    cipher, rounds = task.get('cipher'), task.get('rounds')
+    title = 'Public relations' if version is None else 'Typed public relations (v2)'
+    if task:
+        label = 'typed public relations (v2)' if typed else 'public relations'
+        title = f'{cipher} r{rounds} {label}'
     train, batch = recipe.get('train'), recipe.get('batch')
     epoch_updates = train // batch if (type(train) is int and type(batch) is int
         and train > 0 and batch > 0 and train % batch == 0) else None
     fits = {fit['id']: fit for fit in summary.get('fits') or []}
     models = summary.get('models') or {}
-    test = (summary.get('test') or {}).get('SPECK') or {}
+    test = ((summary.get('test') or {}).get(cipher) or {}) if task else {}
     rows, point_sets = [], {}
-    for mode, arm in (('raw', 'A raw'), ('relation', 'B relation'), ('miswired', 'C miswired')):
-        slot = f'SPECK-{mode}-best'
-        model, fit = models.get(slot) or {}, fits.get(slot) or {}
+    selected: list[dict[str, Any]] = []
+    complete = saved.get('status') == 'SUCCEEDED'
+    test_bars = []
+    for index, (mode, arm) in enumerate((('raw', 'A raw'), ('relation', 'B relation'),
+                                        ('miswired', 'C miswired'))):
+        slot = f'{cipher}-{mode}-best'
+        model, fit = (models.get(slot) or {}, fits.get(slot) or {}) if task else ({}, {})
         relation = (model.get('relation') or {}).get('relations') or {}
         score = (test.get('modes') or {}).get(mode)
         accuracy, bce = ('UNKNOWN', 'UNKNOWN') if score is None else (
             f'{100*score["accuracy"]:.10f}%', str(score['bce']))
+        identities: tuple[Any, ...]
+        dev_values: tuple[Any, ...]
+        if typed:
+            selected.append(_selected_dev(fit, recipe.get('dev')))
+            curves = fit.get('curves') or []
+            complete = (complete and len(curves) == recipe.get('epochs') and all(
+                (curve.get('dev') or {}).get('groups') == recipe.get('dev') for curve in curves))
+            identities = tuple(relation.get(key, 'None (raw)' if mode == 'raw' else 'UNKNOWN')
+                               for key in ('program_sha256', 'records_sha256'))
+            dev_score = selected[-1]
+            dev_acc = (f'{100*dev_score["accuracy"]:.10f}%' if 'accuracy' in dev_score else
+                       'UNKNOWN')
+            dev_values = dev_score.get('bce', 'UNKNOWN'), dev_acc
+            if score is not None:
+                test_bars.append(f'<text x="0" y="{30+index*30}">{arm} {accuracy}</text>'
+                                 f'<rect x="240" y="{18+index*30}" '
+                                 f'width="{240*score["accuracy"]:.3f}" '
+                                 'height="12" fill="#2463eb"/>')
+        else:
+            identities = (relation.get('sha256', 'None (raw)' if mode == 'raw' else 'UNKNOWN'),)
+            dev_values = (fit.get('best_bce', 'UNKNOWN'),)
         rows.append('|'+ '|'.join(map(str, (arm, model.get('parameter_count', 'UNKNOWN'),
-            model.get('sha256', 'UNKNOWN'), relation.get('sha256',
-                'None (raw)' if mode == 'raw' else 'UNKNOWN'),
-            fit.get('best_epoch') or 'UNKNOWN', fit.get('best_bce', 'UNKNOWN'),
-            accuracy, bce)))+'|')
+            model.get('sha256', 'UNKNOWN'), *identities, fit.get('best_epoch') or 'UNKNOWN',
+            *dev_values, accuracy, bce)))+'|')
         point_sets[arm] = _saved_bce_points(fit, epoch_updates)
     axis_max = max((value for points in point_sets.values() for _, _, value in points),
                    default=0.) or 1.
@@ -652,33 +753,72 @@ def render_public_relations(saved: dict[str, Any]) -> dict[str, bytes]:
         'breaks or generality. Relation messages add compute within the same row budget. '
         'Incomplete TRAIN epochs and epochs with unknown losses are omitted from the charts. '
         'The saved counts retain partial progress. Unflushed crash progress is UNKNOWN.')
-    raw, relation, miswired = ((fits.get(f'SPECK-{mode}-best') or {}).get('best_bce')
+    raw, relation, miswired = ((fits.get(f'{cipher}-{mode}-best') or {}).get('best_bce')
                               for mode in ('raw', 'relation', 'miswired'))
     dev_comparison = 'B-A = UNKNOWN, B-C = UNKNOWN.'
-    if (saved.get('status') == 'SUCCEEDED' and isinstance(raw, (int, float))
+    if (version == PUBLIC_RELATIONS_METHOD and saved.get('status') == 'SUCCEEDED'
+            and isinstance(raw, (int, float))
             and isinstance(relation, (int, float)) and isinstance(miswired, (int, float))):
         b_minus_a, b_minus_c = relation - raw, relation - miswired
         both_negative = b_minus_a < 0 and b_minus_c < 0
         direction = ('Both differences are negative.' if both_negative
                      else 'The differences are not both negative.')
         dev_comparison = f'B-A = {b_minus_a:.12g}, B-C = {b_minus_c:.12g}. {direction}'
-    paired = json.dumps(test.get('paired') or {}, sort_keys=True, allow_nan=False)
+    header = ('|arm|parameters|model SHA|relation SHA|selected epoch|DEV BCE|TEST ACC|TEST BCE|'
+              '\n|---|---:|---|---|---:|---:|---:|---:|')
+    interpretation = ('Only two negative differences support continuing research. Single-seed '
+                      'results do not establish statistical significance.')
+    if typed:
+        task_description = (f'{task.get("variant", "UNKNOWN")} r{rounds} '
+                            f'Δ{task.get("difference", "UNKNOWN")}, one pair per decision.' if task
+                            else 'Cipher and rounds: UNKNOWN. One pair per decision.')
+        method = (f'{task_description} A uses raw WordResNet. '
+            'B and C add typed public relation '
+            'messages after the stem with four ports, six opcodes and 16 payload entries. '
+            'C reverses valid source positions across the 64-bit block. All three arms start '
+            'from scratch with the same constructor seed, panels and epoch row order. Each '
+            'arm selects its minimum full DEV BCE, with earliest ties. The original models '
+            'strictly reload all state including 24 mutable BN buffers each. B and C also '
+            'validate six fixed buffers. All arms freeze before the shared late TEST. The '
+            'formal recipe has 85025/86401/86401 parameters and 30 complete DEV points, '
+            'with 54000 updates, 300786432 forward rows, 0 new cipher blocks and zero null words.')
+        limits = ('TEST was previously observed and is descriptive. Single-seed reduced-round '
+            'synthetic results are exploratory. Similar B and C scores leave the raw backbone '
+            'contribution as an alternative explanation. A lack of gain does not establish '
+            'infeasibility. Incomplete TRAIN epochs and epochs with unknown losses are omitted '
+            'from the charts. Saved counts retain partial progress. Unflushed crash progress '
+            'is UNKNOWN.')
+        dev_comparison = _typed_dev_screen(selected, complete=complete)
+        interpretation = ('The exploratory preservation screen allows an ACC loss of at most '
+            '0.5 percentage points and a BCE increase of at most 0.005 versus A. Useful '
+            'signal requires B ACC ≥52% and BCE < ln(2). ACC and BCE come from the same '
+            'selected epoch per arm. This screen does not establish statistical non-inferiority.')
+        header = ('|arm|parameters|model SHA|program SHA|records SHA|selected epoch|DEV BCE|'
+                  'DEV ACC|TEST ACC|TEST BCE|\n|---|---:|---|---|---|---:|---:|---:|---:|---:|')
+        charts.append('<svg viewBox="0 0 500 120" aria-label="saved TEST accuracy">'+
+                      ''.join(test_bars)+'</svg>' if test_bars else '<p>TEST UNKNOWN</p>')
+    if version is None:
+        method = 'Method and task identity UNKNOWN.'
+        limits = 'The report shows saved evidence. Unflushed crash progress is UNKNOWN.'
+        interpretation = 'The DEV comparison requires an identified task and method.'
+    paired_data = test.get('paired') or {}
+    paired_unknown = version != PUBLIC_RELATIONS_METHOD and not paired_data
+    paired = ('TEST paired metrics UNKNOWN' if paired_unknown else
+              '```json\n'+json.dumps(paired_data, sort_keys=True, allow_nan=False)+'\n```')
     evidence = json.dumps({key: saved.get(key) for key in (
         'status', 'recipe', 'counts', 'policy', 'source', 'artifacts')} | {'summary': summary},
         ensure_ascii=False, indent=2, allow_nan=False)
-    markdown = ('# SPECK r7 public relations saved report\n\nStatus: '+
+    markdown = (f'# {title} saved report\n\nStatus: '+
         str(saved.get('status', 'UNKNOWN'))+'\n\n'+method+
-        '\n\n|arm|parameters|model SHA|relation SHA|selected epoch|DEV BCE|TEST ACC|TEST BCE|'
-        '\n|---|---:|---|---|---:|---:|---:|---:|\n'+'\n'.join(rows)+
+        '\n\n'+header+'\n'+'\n'.join(rows)+
         '\n\n## Primary comparison: selected full DEV BCE\n\n'+dev_comparison+
-        '\n\nOnly two negative differences support continuing research. Single-seed results '
-        'do not establish statistical significance.\n\n'
+        '\n\n'+interpretation+'\n\n'
         '## Saved paired TEST metrics\n\nIn B-A and B-C, `wired` is B and `generic` is '
         'A or C. `accuracy_gain` is B minus comparator. `bce_difference` is comparator minus B.\n\n'
-        '```json\n'+paired+'\n```\n\n## Limits\n\n'+limits+
+        +paired+'\n\n## Limits\n\n'+limits+
         '\n\n## Saved evidence\n\n```json\n'+evidence+'\n```\n')
     page = ('<!doctype html><html lang="en"><meta charset="utf-8">'
-        '<title>SPECK r7 public relations</title><h1>SPECK r7 public relations</h1>'
+        f'<title>{html.escape(title)}</title><h1>{html.escape(title)}</h1>'
         '<p>Shared TRAIN / DEV → three minimum-DEV selections → three strict reloads and '
         'freezes → shared TEST → saved comparison</p>'+''.join(charts)+
         '<pre>'+html.escape(markdown)+'</pre></html>')

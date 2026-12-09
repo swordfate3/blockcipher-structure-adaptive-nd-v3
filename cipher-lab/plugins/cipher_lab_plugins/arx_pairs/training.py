@@ -22,6 +22,11 @@ from cipher_lab.models import SharedM
 from cipher_lab.models.arx import ArxNet
 from cipher_lab.models.dedicated.speck_resnet import WordResNet
 from cipher_lab.models.public_relations_resnet import FIXED_RELATION_BUFFERS, RelationResNet
+from cipher_lab.models.public_relations_resnet_v2 import (
+    FIXED_RELATION_BUFFERS as TYPED_FIXED_RELATION_BUFFERS,
+)
+from cipher_lab.models.public_relations_resnet_v2 import RelationResNetV2
+from cipher_lab.representations import public_relations_v2
 from cipher_lab.representations.arx import build_wiring, wiring_identity
 from cipher_lab.representations.arx_input import encode_pairs
 from cipher_lab.representations.card_m import card_layout
@@ -47,6 +52,7 @@ from .config import (
     SPECK_RESNET_METHOD,
     SPN_RESNET_METHOD,
     TASKS,
+    TYPED_RELATIONS_METHOD,
     Config,
     Task,
 )
@@ -71,9 +77,13 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
     card = config.method == CARD_METHOD
     backstep = config.method == BACKSTEP_RESNET_METHOD
     curriculum = config.method == SPECK_CURRICULUM_METHOD
-    relations = config.method == PUBLIC_RELATIONS_METHOD
-    speck = relations or config.method in (SPECK_RESNET_METHOD, SPECK_CURRICULUM_METHOD)
-    spn = config.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD)
+    v1_relations = config.method == PUBLIC_RELATIONS_METHOD
+    typed = config.method == TYPED_RELATIONS_METHOD
+    relations = v1_relations or typed
+    speck = (v1_relations or config.method in (SPECK_RESNET_METHOD, SPECK_CURRICULUM_METHOD)
+             or (typed and config.ciphers == ('SPECK',)))
+    spn = (config.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD)
+           or (typed and config.ciphers in (('PRESENT',), ('SKINNY',))))
     feistel = config.method == FEISTEL_RESNET_METHOD
     cham = config.method == CHAM_RESNET_METHOD
     resnet = spn or feistel or cham or speck or config.method == RESNET_METHOD
@@ -210,11 +220,25 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                 fixed_names: frozenset[str]
                 if resnet:
                     relation_metadata = None
+                    fixed_names = frozenset()
                     if relations and mode in ('relation', 'miswired'):
-                        compiled = compile_relations(speck_program(), miswired=mode == 'miswired')
-                        with torch.device('cpu'):
-                            model = initialized_network(lambda: RelationResNet(compiled),
-                                                        config.init_seed)
+                        if typed:
+                            program = {'SPECK': public_relations_v2.speck_program,
+                                       'PRESENT': public_relations_v2.present_program,
+                                       'SKINNY': public_relations_v2.skinny_program}[task.cipher]()
+                            compiled_v2 = public_relations_v2.compile_relations(
+                                program, miswired=mode == 'miswired')
+                            with torch.device('cpu'):
+                                model = initialized_network(lambda: RelationResNetV2(compiled_v2),
+                                                            config.init_seed)
+                            fixed_names = TYPED_FIXED_RELATION_BUFFERS
+                        else:
+                            compiled = compile_relations(
+                                speck_program(), miswired=mode == 'miswired')
+                            with torch.device('cpu'):
+                                model = initialized_network(lambda: RelationResNet(compiled),
+                                                            config.init_seed)
+                            fixed_names = FIXED_RELATION_BUFFERS
                         relation_metadata = model.metadata()
                     elif curriculum and models:
                         model = models[0]  # Same Parameter and all 24 BN buffer objects.
@@ -242,7 +266,7 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                     if spn or feistel or cham or speck:
                         graph.update(cipher=task.cipher, variant=task.variant, input_view='raw',
                                      xor=False, permutation=False, skinny_backstep=False)
-                    if speck:
+                    if speck or typed:
                         graph.update(pair_count=1, column_gather=False, backstep=False,
                                      teacher=False, secret_features=False, old_weights=False)
                     if backstep:
@@ -254,8 +278,6 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                                      relation=relation_metadata)
                     graph['sha256'] = sha256(canonical(graph).encode()).hexdigest()
                     summary['models'][slot] = graph
-                    # All 24 backbone BN buffers follow the learned-state path.
-                    fixed_names = FIXED_RELATION_BUFFERS if relation_metadata else frozenset()
                 elif card:
                     layout = card_layout(task.cipher)
                     with torch.device('cpu'):
@@ -280,6 +302,7 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                     with torch.device('cpu'):
                         model = initialized_network(lambda: ArxNet(wiring), config.init_seed)
                     fixed_names = model.fixed_state_names
+                # All 24 backbone BN buffers follow the learned-state path.
                 # Learned template carries only shape/dtype; fixed clones are independent trust.
                 trusted = {k: v.detach().cpu().clone() for k, v in model.named_buffers()
                            if k in fixed_names}

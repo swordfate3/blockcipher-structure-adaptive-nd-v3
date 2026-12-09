@@ -14,6 +14,7 @@ SPN_RESNET_METHOD = 'spn-resnet-pairs-src-v1'
 FEISTEL_RESNET_METHOD = 'feistel-resnet-pairs-src-v1'
 SPECK_RESNET_METHOD = 'speck-resnet-pairs-src-v1'
 PUBLIC_RELATIONS_METHOD = 'public-relations-resnet-src-v1'
+TYPED_RELATIONS_METHOD = 'public-relations-resnet-src-v2'
 SPECK_CURRICULUM_METHOD = 'speck-resnet-curriculum-src-v1'
 BACKSTEP_RESNET_METHOD = 'skinny-backstep-resnet-pairs-src-v1'
 MODES: tuple[Literal['generic', 'wired'], ...] = ('generic', 'wired')
@@ -33,6 +34,11 @@ TASKS = (
     Task('LEA', 'LEA128/128', 10, (0x80000000, 0x80000000, 0x80000000, 0x80000004), 32),
     Task('CHAM', 'CHAM64/128-80', 25, (0x8000, 0x4000, 0, 0), 16),
 )
+
+
+PRESENT_TASK = Task('PRESENT', 'PRESENT64/80', 7, (0, 0xD00000), 32)
+SKINNY_TASK = Task('SKINNY', 'SKINNY64/64', 8, (0, 0x2000), 32)
+TYPED_TASKS = (TASKS[0], PRESENT_TASK, SKINNY_TASK)
 
 
 @dataclass(frozen=True)
@@ -67,7 +73,7 @@ class Config:
     @property
     def modes(self) -> tuple[Literal['generic', 'wired', 'card', 'resnet',
                                       'raw', 'relation', 'miswired'], ...]:
-        if self.method == PUBLIC_RELATIONS_METHOD:
+        if self.method in (PUBLIC_RELATIONS_METHOD, TYPED_RELATIONS_METHOD):
             return ('raw', 'relation', 'miswired')
         if self.method in (RESNET_METHOD, CHAM_RESNET_METHOD, SPN_RESNET_METHOD,
                            BACKSTEP_RESNET_METHOD, FEISTEL_RESNET_METHOD, SPECK_RESNET_METHOD,
@@ -79,6 +85,11 @@ class Config:
     def tasks(self) -> tuple[Task, ...]:
         if self.method == PUBLIC_RELATIONS_METHOD:
             return (TASKS[0],)
+        if self.method == TYPED_RELATIONS_METHOD:
+            for task in TYPED_TASKS:
+                if self.ciphers == (task.cipher,):
+                    return (task,)
+            raise ValueError('INVALID_CONFIG')
         if self.method == SPECK_CURRICULUM_METHOD:
             return tuple(Task('SPECK', 'SPECK64/128', r, (0x80, 0x80000000), 32)
                          for r in range(4, 9))
@@ -89,9 +100,7 @@ class Config:
                 self.ciphers == ('SIMON',)) else (
                     Task('SIMECK', 'SIMECK64/128', 16, (0, 0x40), 32),)
         if self.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD):
-            return (Task('PRESENT', 'PRESENT64/80', 7, (0, 0xD00000), 32),) if (
-                self.ciphers == ('PRESENT',)) else (
-                    Task('SKINNY', 'SKINNY64/64', 8, (0, 0x2000), 32),)
+            return (PRESENT_TASK if self.ciphers == ('PRESENT',) else SKINNY_TASK,)
         if self.method in (CARD_METHOD, RESNET_METHOD):
             lea = TASKS[1]
             tasks = [Task(lea.cipher, lea.variant,
@@ -126,19 +135,22 @@ def parse(value: object) -> Config:
     feistel = value.get('method') == FEISTEL_RESNET_METHOD
     speck = value.get('method') in (SPECK_RESNET_METHOD, SPECK_CURRICULUM_METHOD,
                                     PUBLIC_RELATIONS_METHOD)
-    names = (('SPECK',) if speck else ('SIMON', 'SIMECK') if feistel else
+    typed = value.get('method') == TYPED_RELATIONS_METHOD
+    names = (tuple(t.cipher for t in TYPED_TASKS) if typed else
+             ('SPECK',) if speck else ('SIMON', 'SIMECK') if feistel else
              ('SKINNY',) if backstep else ('PRESENT', 'SKINNY') if spn else
              ('CHAM',) if cham else ('LEA',) if resnet else
              ('LEA', 'LED') if card else tuple(t.cipher for t in TASKS))
     ciphers = value.get('ciphers', None if card or resnet or cham or spn or feistel or speck
-                        else names)
-    if ((spn and ciphers not in (['PRESENT'], ['SKINNY'], ('PRESENT',), ('SKINNY',)))
+                        or typed else names)
+    if (typed and (not isinstance(ciphers, (list, tuple)) or len(ciphers) != 1)
+            or (spn and ciphers not in (['PRESENT'], ['SKINNY'], ('PRESENT',), ('SKINNY',)))
             or (feistel and ciphers not in (['SIMON'], ['SIMECK'], ('SIMON',), ('SIMECK',)))):
         raise ValueError('INVALID_CONFIG')
-    if (cham or speck) and {'lea_rounds', 'led_rounds', 'led_difference'} & value.keys():
+    if (cham or speck or typed) and {'lea_rounds', 'led_rounds', 'led_difference'} & value.keys():
         raise ValueError('INVALID_CONFIG')
     sources = tuple(value.get(k) for k in ('source_root', 'source_run_id', 'source_run_sha256'))
-    if resnet or cham or spn or feistel or speck:
+    if resnet or cham or spn or feistel or speck or typed:
         root, run_id, digest = sources
         if (not isinstance(root, str) or not root.strip()
                 or not isinstance(run_id, str)
@@ -180,7 +192,8 @@ def parse(value: object) -> Config:
             or config.method not in (METHOD, CARD_METHOD, RESNET_METHOD, SPN_RESNET_METHOD,
                                      BACKSTEP_RESNET_METHOD, FEISTEL_RESNET_METHOD,
                                      CHAM_RESNET_METHOD, SPECK_RESNET_METHOD,
-                                     SPECK_CURRICULUM_METHOD, PUBLIC_RELATIONS_METHOD)
+                                     SPECK_CURRICULUM_METHOD, PUBLIC_RELATIONS_METHOD,
+                                     TYPED_RELATIONS_METHOD)
             or config.namespace != config.method
             or config.device not in ('cpu', 'cuda:0')):
         raise ValueError('INVALID_CONFIG')
@@ -190,8 +203,9 @@ def parse(value: object) -> Config:
             raise ValueError('INVALID_CONFIG')
     if config.lr > 1:
         raise ValueError('INVALID_CONFIG')
-    if config.method == PUBLIC_RELATIONS_METHOD and (
-            config.ciphers != ('SPECK',)
+    if config.method in (PUBLIC_RELATIONS_METHOD, TYPED_RELATIONS_METHOD) and (
+            (typed and config.device != 'cuda:0')
+            or (not typed and config.ciphers != ('SPECK',))
             or (config.train, config.dev, config.test) != (9_000_000, 1_000_000, 262_144)
             or (config.epochs, config.batch, config.eval_batch) != (10, 5000, 512)
             or (config.init_seed, config.sample_seed, config.shuffle_seed)
