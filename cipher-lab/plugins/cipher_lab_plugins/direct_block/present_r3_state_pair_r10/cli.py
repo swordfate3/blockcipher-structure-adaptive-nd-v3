@@ -6,8 +6,10 @@ import re
 import sys
 from functools import partial
 from importlib import import_module
+from importlib.machinery import ModuleSpec
 from importlib.util import find_spec
 from pathlib import Path
+from types import ModuleType
 from typing import cast
 
 import cipher_lab
@@ -41,9 +43,32 @@ def _verify_core(core: Path) -> None:
             origin = spec.origin if spec else None
             locations = spec.submodule_search_locations if spec else None
         ciphers = core / 'ciphers'
-        if (origin is not None and locations is not None
-                and Path(origin).resolve(strict=True) == ciphers / '__init__.py'
-                and [Path(path).resolve(strict=True) for path in locations] == [ciphers]):
+        if (origin is None or locations is None
+                or Path(origin).resolve(strict=True) != ciphers / '__init__.py'
+                or [Path(path).resolve(strict=True) for path in locations] != [ciphers]):
+            raise ArtifactError('SOURCE_CHANGED')
+
+        leaf = f'{name}.present_resume10'
+        resume = ciphers / 'present_resume10.py'
+        leaf_spec = None
+        if leaf in sys.modules:
+            module = sys.modules[leaf]
+            if (not isinstance(module, ModuleType) or module.__file__ is None
+                    or Path(module.__file__).resolve(strict=True) != resume):
+                raise ArtifactError('SOURCE_CHANGED')
+            leaf_spec = module.__spec__
+        else:
+            # Dotted util.find_spec would import the parent. Ask the same
+            # finders directly using the verified package search path.
+            for finder in tuple(sys.meta_path):
+                find = getattr(finder, 'find_spec', None)
+                if find is not None:
+                    leaf_spec = find(leaf, locations)
+                    if leaf_spec is not None:
+                        break
+        if (isinstance(leaf_spec, ModuleSpec) and leaf_spec.name == leaf
+                and leaf_spec.loader is not None and leaf_spec.origin is not None
+                and Path(leaf_spec.origin).resolve(strict=True) == resume):
             return
     except (AttributeError, ImportError, OSError, RuntimeError, TypeError, ValueError):
         pass

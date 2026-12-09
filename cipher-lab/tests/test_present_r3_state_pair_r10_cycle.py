@@ -86,7 +86,10 @@ def test_check_is_stdlib_only(tmp_path: Path) -> None:
         'import sys\n'
         'from cipher_lab.plugin_cli import dispatch\n'
         'assert dispatch(sys.argv[1:]) == 0\n'
-        "assert not {'numpy', 'torch'}.intersection(sys.modules)\n"
+        f'from {_PACKAGE} import cli\n'
+        'assert cli.source_identity()\n'
+        "assert not {'numpy', 'torch', 'cipher_lab.ciphers.present_resume10'}.intersection(\n"
+        '    sys.modules)\n'
         f"assert not any('{_PACKAGE}.' + name in sys.modules for name in "
         "('replay', 'data', 'runtime', 'report'))\n"
     )
@@ -117,26 +120,56 @@ def test_source_closure() -> None:
     assert cli.source_identity() == inherited | added
 
 
-@pytest.mark.parametrize('shadow', ['core', 'ciphers', 'loaded-ciphers'])
+@pytest.mark.parametrize('shadow', [
+    'core', 'ciphers', 'loaded-ciphers', 'leaf-finder', 'loaded-leaf', 'invalid-leaf-file',
+    'invalid-leaf-spec', 'missing-leaf',
+])
 def test_run_rejects_shadowed_core_before_science(tmp_path: Path, shadow: str) -> None:
     package = tmp_path / 'ciphers'
     package.mkdir()
-    (package / '__init__.py').write_text('raise AssertionError("shadow imported")\n')
+    for filename in ('__init__.py', 'present_resume10.py'):
+        (package / filename).write_text('raise AssertionError("shadow imported")\n')
     script = f'''
 import os
 import sys
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import cipher_lab
 from {_PACKAGE} import cli, config
 os.environ[config.SOURCE_PIN_ENV] = cli.release_source_sha256(cli.source_identity())
+leaf = 'cipher_lab.ciphers.present_resume10'
+assert leaf not in sys.modules
 shadow = sys.argv[1]
 if shadow == 'core':
     cipher_lab.__file__ = str(Path.cwd() / 'ciphers/__init__.py')
 elif shadow == 'ciphers':
     cipher_lab.__path__.insert(0, str(Path.cwd()))
-else:
+elif shadow == 'loaded-ciphers':
     import cipher_lab.ciphers
     cipher_lab.ciphers.__path__.insert(0, str(Path.cwd() / 'ciphers'))
+else:
+    wrong = spec_from_file_location(leaf, Path.cwd() / 'ciphers/present_resume10.py')
+    expected = Path(cipher_lab.__file__).parent / 'ciphers/present_resume10.py'
+    correct = spec_from_file_location(leaf, expected)
+    if shadow == 'leaf-finder':
+        class ShadowLeaf:
+            def find_spec(self, name, path=None, target=None):
+                return wrong if name == leaf else None
+
+        sys.meta_path.insert(0, ShadowLeaf())
+    elif shadow == 'loaded-leaf':
+        sys.modules[leaf] = module_from_spec(wrong)
+    elif shadow == 'invalid-leaf-file':
+        module = module_from_spec(correct)
+        module.__file__ = object()
+        sys.modules[leaf] = module
+    elif shadow == 'invalid-leaf-spec':
+        module = module_from_spec(correct)
+        module.__spec__ = None
+        sys.modules[leaf] = module
+    else:
+        assert shadow == 'missing-leaf'
+        sys.modules[leaf] = None
 assert cli.main(['run']) == 4
 assert not {{'numpy', 'torch', '{_PACKAGE}.replay'}}.intersection(sys.modules)
 '''
