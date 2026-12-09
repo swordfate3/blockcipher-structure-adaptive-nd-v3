@@ -8,6 +8,8 @@ from typing import cast
 import torch
 from torch import nn
 
+from cipher_lab.representations.public_views import _apply_validated_view
+from cipher_lab.representations.structural_layout import skinny_view
 from cipher_lab.representations.tasks import validate_public, validate_rounds
 
 
@@ -110,24 +112,4 @@ def public_backstep(bits: torch.Tensor, rounds: int, *, pair_count: int = 4) -> 
     validate_bits(bits, pair_count=pair_count)
     if type(rounds) is not int or not 1 <= rounds <= 32:
         raise ValueError("SKINNY public rounds must be in 1..32")
-    weights = torch.tensor([8, 4, 2, 1], device=bits.device)
-    cells = (bits.reshape(bits.shape[0], pair_count, 2, 16, 4).long() * weights).sum(-1)
-    c = cells.long()
-    # Invert MC: output rows were (a^c^d, a, b^c, a^c).
-    a = c[..., 4:8]
-    third = c[..., 12:16] ^ a
-    b = c[..., 8:12] ^ third
-    d = c[..., :4] ^ c[..., 12:16]
-    before_sr = torch.cat((a, b, third, d), dim=-1)
-    s = before_sr[..., [0, 1, 2, 3, 5, 6, 7, 4, 10, 11, 8, 9, 15, 12, 13, 14]].clone()
-    constant = 1
-    for _ in range(rounds - 1):
-        constant = ((constant << 1) & 63) ^ ((constant >> 5) & 1) ^ ((constant >> 4) & 1) ^ 1
-    s[..., 0] ^= constant & 15
-    s[..., 4] ^= constant >> 4
-    s[..., 8] ^= 2
-    inverse = torch.tensor([3, 4, 6, 8, 12, 10, 1, 14, 9, 2, 5, 7, 0, 11, 13, 15], device=s.device)
-    # Last-round key injection affects only the top half. Do NOT undo its S-boxes.
-    s[..., 8:] = inverse[s[..., 8:]]
-    shifts = torch.arange(3, -1, -1, device=bits.device)
-    return (((s[..., None] >> shifts) & 1).reshape(bits.shape)).to(bits.dtype)
+    return _apply_validated_view(bits, skinny_view(rounds), pair_count=pair_count)

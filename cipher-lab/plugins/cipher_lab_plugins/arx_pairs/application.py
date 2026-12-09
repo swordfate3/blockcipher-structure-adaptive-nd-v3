@@ -13,6 +13,7 @@ from .config import (
     CARD_METHOD,
     CHAM_RESNET_METHOD,
     FEISTEL_RESNET_METHOD,
+    LOCAL_STRUCTURAL_METHOD,
     PUBLIC_RELATIONS_METHOD,
     RESNET_METHOD,
     SPECK_CURRICULUM_METHOD,
@@ -30,7 +31,7 @@ if TYPE_CHECKING:
 
 
 def _source(*, saved_panels: bool = False, spn_panels: bool = False,
-            curriculum_panels: bool = False) -> dict[str, str]:
+            curriculum_panels: bool = False, local_structural: bool = False) -> dict[str, str]:
     from hashlib import sha256
 
     from cipher_lab_plugins.innovation1.source import no_reparse, source_identity
@@ -38,6 +39,10 @@ def _source(*, saved_panels: bool = False, spn_panels: bool = False,
     names = ('config', 'application', 'training') + (
         ('saved_spn', 'curriculum_panels') if curriculum_panels else
         ('saved_spn',) if spn_panels else ('saved',) if saved_panels else ())
+    if local_structural:
+        if not spn_panels or saved_panels or curriculum_panels:
+            raise ValueError('INVALID_SOURCE_CLOSURE')
+        names += ('local_structural', 'structural_report')
     for name in names:
         path = no_reparse(Path(__file__).absolute().parent / f'{name}.py')
         result[f'cipher_lab_plugins/arx_pairs/{name}.py'] = sha256(path.read_bytes()).hexdigest()
@@ -67,10 +72,11 @@ def _run(config: Config, root: Path, run_id: str) -> int:
 
     curriculum = config.method == SPECK_CURRICULUM_METHOD
     relations = config.method in (PUBLIC_RELATIONS_METHOD, TYPED_RELATIONS_METHOD)
+    local = config.method == LOCAL_STRUCTURAL_METHOD
     backstep = config.method == BACKSTEP_RESNET_METHOD
     spn = config.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD, SPECK_RESNET_METHOD)
     feistel = config.method == FEISTEL_RESNET_METHOD
-    spn_panels = spn or feistel or relations
+    spn_panels = spn or feistel or relations or local
     resnet = curriculum or spn_panels or config.method in (RESNET_METHOD, CHAM_RESNET_METHOD)
     panels: SavedPanels | SpnSavedPanels | CurriculumPanels | None = None
     if curriculum:
@@ -106,7 +112,8 @@ def _run(config: Config, root: Path, run_id: str) -> int:
     meter = Meter(policy, Clocks(), production_rss_bytes)
     store = RunStore.claim(root, run_id, output_bytes=config.output_bytes, needs_models=True,
                            model_slots=slots,
-                           source_supplier=(lambda: _source(curriculum_panels=True)) if curriculum
+                           source_supplier=(lambda: _source(spn_panels=True, local_structural=True))
+                           if local else (lambda: _source(curriculum_panels=True)) if curriculum
                            else (lambda: _source(spn_panels=True)) if spn_panels
                            else (lambda: _source(saved_panels=True)) if resnet
                            else _source)
@@ -121,10 +128,14 @@ def _run(config: Config, root: Path, run_id: str) -> int:
                          private_bytes=secrets.token_bytes)
         else:
             result = run(config, store, meter, device=config.device, saved_panels=panels)
-        render = (render_public_relations if relations else
-                  render_speck_curriculum if curriculum else
-                  render_skinny_backstep_resnet if backstep else
-                  render_spn_resnet_pairs if spn_panels else render_lea_resnet_pairs)
+        if local:
+            from .structural_report import render_local_structural
+            render = render_local_structural
+        else:
+            render = (render_public_relations if relations else
+                      render_speck_curriculum if curriculum else
+                      render_skinny_backstep_resnet if backstep else
+                      render_spn_resnet_pairs if spn_panels else render_lea_resnet_pairs)
     else:
         import secrets
 

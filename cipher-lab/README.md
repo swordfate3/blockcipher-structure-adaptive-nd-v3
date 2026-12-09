@@ -230,6 +230,27 @@ B−A/B−C 和已保存的 TEST 配对指标。探索性保持容差为 0.5 个
 实用门槛为 B ACC≥52% 且 BCE<ln2。TEST 已观察，仅供描述。开发验证覆盖人工数据接线和
 公开 JSON 绑定，正式数值、GPU 与原生 Windows 路径尚待实测。
 
+### PRESENT7 / SKINNY8 局部＋逐层结构网络
+
+`local-structural-spn-src-v1` 每份配置固定一个密码。先运行静态检查：
+
+```bash
+python -B -m cipher_lab check --plugin cipher_lab_plugins.arx_pairs.application --config configs/local-structural-present-r7.json
+python -B -m cipher_lab check --plugin cipher_lab_plugins.arx_pairs.application --config configs/local-structural-skinny-r8.json
+```
+
+显式 `run` 使用同一插件和配置，要求新 `--root` 和以 `local-structural-spn-src-v1-` 开头的
+`--id`。这些配置描述固定能力，执行权限按独立流程确认。每个密码依次训练原单对
+StructureCardM 对照 L、正确结构模型 B、仅错接 structure 表的 C。B/C 保留相同 word 表、视图和
+学习图，训练时只对结构支路做激活重算。每臂从头训练 20 epochs，复用同一 9M TRAIN、1M DEV、
+262144 TEST 面板，batch 5000，eval batch 512。PRESENT 面板均来自 A，SKINNY 的 TRAIN/DEV
+来自 K、TEST 来自 A。新密码块为 0。
+
+DEV 以最低完整 BCE 选模，平局取最早 epoch。三个原实例全部严格回读、冻结后才打开 TEST。
+保存报告把历史强参考、同期 L/B/C、各自选中 DEV 点和配对 TEST 并列。能力筛查阈值用于探索性
+晋级判断，正常完成时固定六臂矩阵照常进行。每臂活动上限为墙钟 8h / CPU 16h，任务内部上限为
+24h / 48h。协作检查与整段 native 计时分别记录。
+
 ### SIMON13 / SIMECK16 原始输入 ResNet（仅本地工程接线）
 
 显式入口仍为 `cipher_lab_plugins.arx_pairs.application`，method/namespace

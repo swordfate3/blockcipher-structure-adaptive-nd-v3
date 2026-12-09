@@ -1,0 +1,26 @@
+{
+  "method": "local-structural-spn-src-v1",
+  "namespace": "local-structural-spn-src-v1",
+  "ciphers": [
+    "SKINNY"
+  ],
+  "train": 9000000,
+  "dev": 1000000,
+  "test": 262144,
+  "epochs": 20,
+  "batch": 5000,
+  "eval_batch": 512,
+  "init_seed": 26111741,
+  "sample_seed": 26111742,
+  "shuffle_seed": 26111743,
+  "lr": 0.001,
+  "device": "cuda:0",
+  "wall_seconds": 86400,
+  "cpu_seconds": 172800,
+  "rss_bytes": 8589934592,
+  "output_bytes": 2147483648,
+  "cuda_bytes": 21474836480,
+  "source_root": "G:\\lxy\\shared-m-cipher-nd-runs\\20261127-four-task-card-10m-01",
+  "source_run_id": "innovation1-four-task-card-10m-20261127-01",
+  "source_run_sha256": "c6dc5c505530a8621cbf7b97dc780d62810d75b0f642309db2bbe4ecdb9f85f7"
+}

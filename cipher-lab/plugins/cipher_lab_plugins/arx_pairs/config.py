@@ -15,6 +15,10 @@ FEISTEL_RESNET_METHOD = 'feistel-resnet-pairs-src-v1'
 SPECK_RESNET_METHOD = 'speck-resnet-pairs-src-v1'
 PUBLIC_RELATIONS_METHOD = 'public-relations-resnet-src-v1'
 TYPED_RELATIONS_METHOD = 'public-relations-resnet-src-v2'
+LOCAL_STRUCTURAL_METHOD = 'local-structural-spn-src-v1'
+LOCAL_STRUCTURAL_MODES: tuple[Literal['legacy', 'structural', 'miswired'], ...] = (
+    'legacy', 'structural', 'miswired')
+LOCAL_FIT_WALL_SECONDS, LOCAL_FIT_CPU_SECONDS = 28800, 57600
 SPECK_CURRICULUM_METHOD = 'speck-resnet-curriculum-src-v1'
 BACKSTEP_RESNET_METHOD = 'skinny-backstep-resnet-pairs-src-v1'
 MODES: tuple[Literal['generic', 'wired'], ...] = ('generic', 'wired')
@@ -72,7 +76,9 @@ class Config:
 
     @property
     def modes(self) -> tuple[Literal['generic', 'wired', 'card', 'resnet',
-                                      'raw', 'relation', 'miswired'], ...]:
+                                      'raw', 'relation', 'miswired', 'legacy', 'structural'], ...]:
+        if self.method == LOCAL_STRUCTURAL_METHOD:
+            return LOCAL_STRUCTURAL_MODES
         if self.method in (PUBLIC_RELATIONS_METHOD, TYPED_RELATIONS_METHOD):
             return ('raw', 'relation', 'miswired')
         if self.method in (RESNET_METHOD, CHAM_RESNET_METHOD, SPN_RESNET_METHOD,
@@ -85,8 +91,10 @@ class Config:
     def tasks(self) -> tuple[Task, ...]:
         if self.method == PUBLIC_RELATIONS_METHOD:
             return (TASKS[0],)
-        if self.method == TYPED_RELATIONS_METHOD:
-            for task in TYPED_TASKS:
+        if self.method in (TYPED_RELATIONS_METHOD, LOCAL_STRUCTURAL_METHOD):
+            allowed = TYPED_TASKS if self.method == TYPED_RELATIONS_METHOD else (
+                PRESENT_TASK, SKINNY_TASK)
+            for task in allowed:
                 if self.ciphers == (task.cipher,):
                     return (task,)
             raise ValueError('INVALID_CONFIG')
@@ -125,13 +133,17 @@ class Config:
 
 
 def parse(value: object) -> Config:
-    if not isinstance(value, dict) or set(value) - {f.name for f in fields(Config)}:
+    config_fields = {f.name for f in fields(Config)}
+    if not isinstance(value, dict) or set(value) - config_fields:
+        raise ValueError('INVALID_CONFIG')
+    local = value.get('method') == LOCAL_STRUCTURAL_METHOD
+    if local and set(value) != config_fields - {'lea_rounds', 'led_rounds', 'led_difference'}:
         raise ValueError('INVALID_CONFIG')
     card = value.get('method') == CARD_METHOD
     resnet = value.get('method') == RESNET_METHOD
     cham = value.get('method') == CHAM_RESNET_METHOD
     backstep = value.get('method') == BACKSTEP_RESNET_METHOD
-    spn = value.get('method') == SPN_RESNET_METHOD or backstep
+    spn = value.get('method') == SPN_RESNET_METHOD or backstep or local
     feistel = value.get('method') == FEISTEL_RESNET_METHOD
     speck = value.get('method') in (SPECK_RESNET_METHOD, SPECK_CURRICULUM_METHOD,
                                     PUBLIC_RELATIONS_METHOD)
@@ -193,7 +205,7 @@ def parse(value: object) -> Config:
                                      BACKSTEP_RESNET_METHOD, FEISTEL_RESNET_METHOD,
                                      CHAM_RESNET_METHOD, SPECK_RESNET_METHOD,
                                      SPECK_CURRICULUM_METHOD, PUBLIC_RELATIONS_METHOD,
-                                     TYPED_RELATIONS_METHOD)
+                                     TYPED_RELATIONS_METHOD, LOCAL_STRUCTURAL_METHOD)
             or config.namespace != config.method
             or config.device not in ('cpu', 'cuda:0')):
         raise ValueError('INVALID_CONFIG')
@@ -212,6 +224,17 @@ def parse(value: object) -> Config:
                 != (26111741, 26111742, 26111743)
             or config.lr != .001
             or (config.wall_seconds, config.cpu_seconds) != (10800, 21600)
+            or (config.rss_bytes, config.output_bytes, config.cuda_bytes)
+                != (8 * 1024**3, 2 * 1024**3, 20 * 1024**3)):
+        raise ValueError('INVALID_CONFIG')
+    if local and (
+            config.device != 'cuda:0'
+            or (config.train, config.dev, config.test) != (9_000_000, 1_000_000, 262_144)
+            or (config.epochs, config.batch, config.eval_batch) != (20, 5000, 512)
+            or (config.init_seed, config.sample_seed, config.shuffle_seed)
+                != (26111741, 26111742, 26111743)
+            or config.lr != .001
+            or (config.wall_seconds, config.cpu_seconds) != (86400, 172800)
             or (config.rss_bytes, config.output_bytes, config.cuda_bytes)
                 != (8 * 1024**3, 2 * 1024**3, 20 * 1024**3)):
         raise ValueError('INVALID_CONFIG')

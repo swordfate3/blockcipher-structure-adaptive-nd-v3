@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import math
 from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from dataclasses import asdict
 from hashlib import sha256
 from typing import TYPE_CHECKING, Any, cast
@@ -45,6 +46,9 @@ from .config import (
     CARD_METHOD,
     CHAM_RESNET_METHOD,
     FEISTEL_RESNET_METHOD,
+    LOCAL_FIT_CPU_SECONDS,
+    LOCAL_FIT_WALL_SECONDS,
+    LOCAL_STRUCTURAL_METHOD,
     MODES,
     PUBLIC_RELATIONS_METHOD,
     RESNET_METHOD,
@@ -79,6 +83,10 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
     curriculum = config.method == SPECK_CURRICULUM_METHOD
     v1_relations = config.method == PUBLIC_RELATIONS_METHOD
     typed = config.method == TYPED_RELATIONS_METHOD
+    local = config.method == LOCAL_STRUCTURAL_METHOD
+    if local:
+        from .local_structural import fixed_names as structural_fixed_names
+        from .local_structural import initialize_arm, public_layout
     relations = v1_relations or typed
     speck = (v1_relations or config.method in (SPECK_RESNET_METHOD, SPECK_CURRICULUM_METHOD)
              or (typed and config.ciphers == ('SPECK',)))
@@ -86,7 +94,7 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
            or (typed and config.ciphers in (('PRESENT',), ('SKINNY',))))
     feistel = config.method == FEISTEL_RESNET_METHOD
     cham = config.method == CHAM_RESNET_METHOD
-    resnet = spn or feistel or cham or speck or config.method == RESNET_METHOD
+    resnet = spn or feistel or cham or speck or local or config.method == RESNET_METHOD
     recipe, source = config.to_dict(), store.source_snapshot()
     frozen = canonical(recipe)
     summary: dict[str, Any] = dict(method=config.method, fits=[], test={}, wiring={}, reason='',
@@ -107,6 +115,20 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
             selection='minimum full DEV BCE; earliest tie',
             test='one pass per arm after all strict reloads and freezes',
             new_cipher_blocks=0, new_null_words=0)
+    if local:
+        summary['matched_policy'] = dict(modes=list(config.modes), fits_per_mode=1,
+            start='scratch, shared constructor seed, B/C same learned initialization',
+            init_seed=config.init_seed, sample_seed_identity=config.sample_seed,
+            shuffle_seed=config.shuffle_seed, order='shared full-pool shuffle per epoch',
+            epochs=config.epochs, batch=config.batch, eval_batch=config.eval_batch,
+            precision='FP32', tf32=False, optimizer=dict(name='Adam', betas=[.9, .999],
+                eps=1e-8, weight_decay=0., amsgrad=False, gradient_clip_norm=1.),
+            schedule=dict(name='update cosine', start=config.lr, stop=config.lr * .1),
+            selection='minimum full DEV BCE; earliest tie',
+            fit_active_limits=dict(wall_seconds=LOCAL_FIT_WALL_SECONDS,
+                                   cpu_seconds=LOCAL_FIT_CPU_SECONDS),
+            test='one pass per arm after all strict reloads and freezes',
+            new_cipher_blocks=0, new_null_words=0, retry=0)
     models: list[Any] = []
     forwards: list[Callable[..., Any]] = []
     optimizers: list[Any] = []  # Retain all selected original objects through TEST.
@@ -169,6 +191,8 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
             return TASKS.index(task)
         if feistel:
             return ('SIMON', 'SIMECK').index(task.cipher)
+        if local:
+            return 1 if task.cipher == 'PRESENT' else 3
         if spn:
             return ('PRESENT', 'SKINNY').index(task.cipher)
         return ('LEA', 'LED').index(task.cipher) if card or resnet else TASKS.index(task)
@@ -195,7 +219,9 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
 
     def check_fixed(model: Any, trusted: dict[str, Any]) -> None:
         state = dict(model.named_buffers())
-        if any(name not in state or not torch.equal(state[name].detach().cpu(), value)
+        if any(name not in state or (local and (state[name].shape != value.shape
+                                                 or state[name].dtype != value.dtype))
+               or not torch.equal(state[name].detach().cpu(), value)
                for name, value in trusted.items()):
             raise ValueError('FIXED_BUFFER_CHANGED')
 
@@ -209,204 +235,225 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
         guard()
         snapshot()
         for task in tasks:
+            if local:
+                for mode in config.modes:
+                    public_layout(mode, task)
             task_index = domain(task)
             # Stable public sampling/shuffle domains, independent of subset selection.
             train, labels, train_digest = panel(task, task_index, 0)
             dev, dev_labels, dev_digest = panel(task, task_index, 1)
             for mode in config.modes:
-                slot = (f'{task.cipher}-r{task.rounds}-{mode}-best' if curriculum else
-                        f'{task.cipher}-{mode}-best')
-                model: Any
-                fixed_names: frozenset[str]
-                if resnet:
-                    relation_metadata = None
-                    fixed_names = frozenset()
-                    if relations and mode in ('relation', 'miswired'):
-                        if typed:
-                            program = {'SPECK': public_relations_v2.speck_program,
-                                       'PRESENT': public_relations_v2.present_program,
-                                       'SKINNY': public_relations_v2.skinny_program}[task.cipher]()
-                            compiled_v2 = public_relations_v2.compile_relations(
-                                program, miswired=mode == 'miswired')
-                            with torch.device('cpu'):
-                                model = initialized_network(lambda: RelationResNetV2(compiled_v2),
-                                                            config.init_seed)
-                            fixed_names = TYPED_FIXED_RELATION_BUFFERS
-                        else:
-                            compiled = compile_relations(
-                                speck_program(), miswired=mode == 'miswired')
-                            with torch.device('cpu'):
-                                model = initialized_network(lambda: RelationResNet(compiled),
-                                                            config.init_seed)
-                            fixed_names = FIXED_RELATION_BUFFERS
-                        relation_metadata = model.metadata()
-                    elif curriculum and models:
-                        model = models[0]  # Same Parameter and all 24 BN buffer objects.
-                    else:
-                        with torch.device('cpu'):
-                            model = initialized_network(lambda: WordResNet(
-                                block_words=2 if spn or feistel or cham or speck else 4),
-                                                        config.init_seed)
-                    graph = dict(architecture=('author-resnet-connected-speck-v1' if speck else
-                                               'author-resnet-connected-cham-v1' if cham else
-                                               'author-resnet-connected-feistel-v1' if feistel
-                                               else 'author-resnet-connected-spn-v1' if spn else
-                                               'author-resnet-connected-lea-v1'),
-                        block_words=2 if spn or feistel or cham or speck else 4,
-                        input_channels=4 if spn or feistel or cham or speck else 8,
-                        word_bits=32, filters=32,
-                        depth=3, kernel_size=3, stem_kernel_size=1,
-                        batch_norm=dict(eps=.001, momentum=.01, affine=True,
-                                        track_running_stats=True),
-                        flatten='position-major/channel-minor', hidden=64,
-                        parameter_count=sum(p.numel() for p in model.parameters()))
-                    if cham:
-                        graph.update(source_word_bits=task.word_bits,
-                                     source_words=len(task.difference))
-                    if spn or feistel or cham or speck:
-                        graph.update(cipher=task.cipher, variant=task.variant, input_view='raw',
-                                     xor=False, permutation=False, skinny_backstep=False)
-                    if speck or typed:
-                        graph.update(pair_count=1, column_gather=False, backstep=False,
-                                     teacher=False, secret_features=False, old_weights=False)
-                    if backstep:
-                        graph.update(input_view='public-backstep', skinny_backstep=True,
-                                     backstep_rounds=task.rounds, pair_count=1,
-                                     xor=False, column_gather=False)
-                    if relation_metadata is not None:
-                        graph.update(architecture=relation_metadata['schema'],
-                                     relation=relation_metadata)
-                    graph['sha256'] = sha256(canonical(graph).encode()).hexdigest()
-                    summary['models'][slot] = graph
-                elif card:
-                    layout = card_layout(task.cipher)
-                    with torch.device('cpu'):
-                        model = initialized_network(lambda: SharedM(SPEC,
-                            block_bits=layout.block_bits, pair_count=1, input_view='raw',
-                            tables=layout.tables), config.init_seed)
-                    graph = dict(architecture='structure-card-M-v1', spec=SPEC.to_dict(),
-                        public13=layout.card, block_bits=layout.block_bits, pair_count=1,
-                        input_view='raw', tables=layout.tables,
-                        index_sha256=sha256(canonical(layout.tables).encode()).hexdigest(),
-                        parameter_count=sum(p.numel() for p in model.parameters()))
-                    graph['sha256'] = sha256(canonical(graph).encode()).hexdigest()
-                    summary['models'][slot] = graph
-                    fixed_names = frozenset(f'stems.{name}.indices' for name, _ in layout.tables)
-                else:
-                    if task.cipher not in ('SPECK', 'LEA', 'CHAM') or mode not in (
-                            'generic', 'wired'):
-                        raise ValueError('INVALID_CONFIG')
-                    wiring = build_wiring(task.cipher, task.rounds, mode)
-                    graph = wiring_identity(wiring)
-                    summary['wiring'][slot] = graph
-                    with torch.device('cpu'):
-                        model = initialized_network(lambda: ArxNet(wiring), config.init_seed)
-                    fixed_names = model.fixed_state_names
-                # All 24 backbone BN buffers follow the learned-state path.
-                # Learned template carries only shape/dtype; fixed clones are independent trust.
-                trusted = {k: v.detach().cpu().clone() for k, v in model.named_buffers()
-                           if k in fixed_names}
-                if set(trusted) != set(fixed_names):
-                    raise ValueError('FIXED_BUFFER_MISSING')
-                template = {k: torch.empty(v.shape, dtype=v.dtype, device='meta')
-                            for k, v in model.state_dict().items() if k not in trusted}
-                template.update(trusted)
-                if not curriculum or not models:
-                    model.to(device=device, dtype=torch.float32)
-                if curriculum:
-                    model.train()  # Previous best reload leaves eval, never frozen mid-chain.
-                forward: Callable[..., Any] = model
-                if backstep:
-                    def backstepped(bits: Any, _model: Any = model,
-                                    _rounds: int = task.rounds) -> Any:
-                        return _model(public_backstep(bits, _rounds, pair_count=1))
-
-                    forward = backstepped
-                if card:
-                    public = tensor(layout.card)
-
-                    def bound(bits: Any, _model: Any = model, _public: Any = public,
-                              _rounds: int = task.rounds) -> Any:
-                        return _model(bits, _public, rounds=_rounds)
-
-                    forward = bound
-                forwards.append(forward)
-                optimizer = make_optimizer(model, rates[0])
-                models.append(model)
-                optimizers.append(optimizer)
-                fixed_states.append(trusted)
-                fit: dict[str, Any] = dict(id=slot, curves=[], best_epoch=None)
-                if curriculum:
-                    fit.update(stage=f'r{task.rounds}', task=asdict(task),
-                               upstream_selected_sha256=upstream_sha, persisted_reload=None)
-                summary['fits'].append(fit)
-                best = BestSelection()
-                metadata: dict[str, Any] = {}
-                ref, model_sha = '', ''
-                fit_completed = 0
-                for epoch in range(1, config.epochs + 1):
-                    shuffle = np.random.default_rng(np.random.SeedSequence(
-                        [config.shuffle_seed, task.rounds if curriculum else task_index, epoch]))
-                    order = shuffle.permutation(np.arange(len(train)))
-                    online: dict[str, Any] = dict(completed=0, loss_sum=0., unknown_losses=0)
-                    curve: dict[str, Any] = dict(epoch=epoch, train=online, dev=None)
-                    fit['curves'].append(curve)
-                    for start in range(0, len(order), config.batch):
-                        indices = order[start:start + config.batch]
-                        for group in optimizer.param_groups:
-                            group['lr'] = rates[fit_completed]
-                        before = cast(int, meter.snapshot()['completed_optimizer_updates'])
-                        try:
-                            loss = train_step(model, tensor(train[indices]),
-                                tensor(labels[indices]), task, optimizer, meter, device=device,
-                                **({'forward': forward} if card or backstep else {}))
-                        except BaseException:
-                            after = cast(int, meter.snapshot()['completed_optimizer_updates'])
-                            delta = after - before
-                            online['completed'] += delta
-                            online['unknown_losses'] += delta
-                            raise
-                        fit_completed += 1
-                        online['completed'] += 1
-                        online['loss_sum'] += loss
+                timing = (meter.cumulative_budget(wall_seconds=LOCAL_FIT_WALL_SECONDS,
+                                                  cpu_seconds=LOCAL_FIT_CPU_SECONDS)
+                          if local else None)
+                with timing if timing is not None else nullcontext():
+                    slot = (f'{task.cipher}-r{task.rounds}-{mode}-best' if curriculum else
+                            f'{task.cipher}-{mode}-best')
+                    model: Any
+                    fixed_names: frozenset[str]
+                    if local:
+                        model, bound_forward, graph = initialize_arm(mode, task, config.init_seed)
+                        fixed_names = structural_fixed_names(mode)
+                        summary['models'][slot] = graph
                         meter.check()
-                    curve['dev'] = score_logits(predict(model, dev, forward), dev_labels)
-                    guard()  # End of epoch, never inside its batch loop.
-                    if best.consider(epoch, curve['dev']['bce']):
-                        check_fixed(model, trusted)
-                        metadata = dict(method=config.method, task=asdict(task), mode=mode,
-                            **({'model': graph['sha256']} if card or resnet
-                               else {'wiring': graph['sha256']}),
-                            encoding=('uint8-single-pair-raw-MSB0-v1' if card or resnet
-                                      else ENCODING),
-                            config=recipe,
-                            panels=dict(train=train_digest, dev=dev_digest), source=source,
-                            epoch=epoch, bce=best.dev_bce)
-                        if curriculum:
-                            metadata.update(stage=f'r{task.rounds}',
-                                            upstream_selected_sha256=upstream_sha)
-                        content = encode(metadata, model.state_dict())
-                        guard()
-                        ref = store.write_model(slot, content, replace=bool(ref))
-                        model_sha = sha256(content).hexdigest()
-                        fit.update(best_epoch=epoch, best_bce=best.dev_bce,
-                                   ref=ref, sha256=model_sha)
-                        guard()
+                    elif resnet:
+                        relation_metadata = None
+                        fixed_names = frozenset()
+                        if relations and mode in ('relation', 'miswired'):
+                            if typed:
+                                program = {
+                                    'SPECK': public_relations_v2.speck_program,
+                                    'PRESENT': public_relations_v2.present_program,
+                                    'SKINNY': public_relations_v2.skinny_program,
+                                }[task.cipher]()
+                                compiled_v2 = public_relations_v2.compile_relations(
+                                    program, miswired=mode == 'miswired')
+                                with torch.device('cpu'):
+                                    model = initialized_network(
+                                        lambda: RelationResNetV2(compiled_v2), config.init_seed)
+                                fixed_names = TYPED_FIXED_RELATION_BUFFERS
+                            else:
+                                compiled = compile_relations(
+                                    speck_program(), miswired=mode == 'miswired')
+                                with torch.device('cpu'):
+                                    model = initialized_network(lambda: RelationResNet(compiled),
+                                                                config.init_seed)
+                                fixed_names = FIXED_RELATION_BUFFERS
+                            relation_metadata = model.metadata()
+                        elif curriculum and models:
+                            model = models[0]  # Same Parameter and all 24 BN buffer objects.
+                        else:
+                            with torch.device('cpu'):
+                                model = initialized_network(lambda: WordResNet(
+                                    block_words=2 if spn or feistel or cham or speck else 4),
+                                                            config.init_seed)
+                        graph = dict(architecture=('author-resnet-connected-speck-v1' if speck else
+                                                   'author-resnet-connected-cham-v1' if cham else
+                                                   'author-resnet-connected-feistel-v1' if feistel
+                                                   else 'author-resnet-connected-spn-v1' if spn else
+                                                   'author-resnet-connected-lea-v1'),
+                            block_words=2 if spn or feistel or cham or speck else 4,
+                            input_channels=4 if spn or feistel or cham or speck else 8,
+                            word_bits=32, filters=32,
+                            depth=3, kernel_size=3, stem_kernel_size=1,
+                            batch_norm=dict(eps=.001, momentum=.01, affine=True,
+                                            track_running_stats=True),
+                            flatten='position-major/channel-minor', hidden=64,
+                            parameter_count=sum(p.numel() for p in model.parameters()))
+                        if cham:
+                            graph.update(source_word_bits=task.word_bits,
+                                         source_words=len(task.difference))
+                        if spn or feistel or cham or speck:
+                            graph.update(cipher=task.cipher, variant=task.variant, input_view='raw',
+                                         xor=False, permutation=False, skinny_backstep=False)
+                        if speck or typed:
+                            graph.update(pair_count=1, column_gather=False, backstep=False,
+                                         teacher=False, secret_features=False, old_weights=False)
+                        if backstep:
+                            graph.update(input_view='public-backstep', skinny_backstep=True,
+                                         backstep_rounds=task.rounds, pair_count=1,
+                                         xor=False, column_gather=False)
+                        if relation_metadata is not None:
+                            graph.update(architecture=relation_metadata['schema'],
+                                         relation=relation_metadata)
+                        graph['sha256'] = sha256(canonical(graph).encode()).hexdigest()
+                        summary['models'][slot] = graph
+                    elif card:
+                        layout = card_layout(task.cipher)
+                        with torch.device('cpu'):
+                            model = initialized_network(lambda: SharedM(SPEC,
+                                block_bits=layout.block_bits, pair_count=1, input_view='raw',
+                                tables=layout.tables), config.init_seed)
+                        graph = dict(architecture='structure-card-M-v1', spec=SPEC.to_dict(),
+                            public13=layout.card, block_bits=layout.block_bits, pair_count=1,
+                            input_view='raw', tables=layout.tables,
+                            index_sha256=sha256(canonical(layout.tables).encode()).hexdigest(),
+                            parameter_count=sum(p.numel() for p in model.parameters()))
+                        graph['sha256'] = sha256(canonical(graph).encode()).hexdigest()
+                        summary['models'][slot] = graph
+                        fixed_names = frozenset(f'stems.{name}.indices'
+                                                for name, _ in layout.tables)
+                    else:
+                        if task.cipher not in ('SPECK', 'LEA', 'CHAM') or mode not in (
+                                'generic', 'wired'):
+                            raise ValueError('INVALID_CONFIG')
+                        wiring = build_wiring(task.cipher, task.rounds, mode)
+                        graph = wiring_identity(wiring)
+                        summary['wiring'][slot] = graph
+                        with torch.device('cpu'):
+                            model = initialized_network(lambda: ArxNet(wiring), config.init_seed)
+                        fixed_names = model.fixed_state_names
+                    # All 24 backbone BN buffers follow the learned-state path.
+                    # Learned template carries only shape/dtype; fixed clones are independent trust.
+                    trusted = {k: v.detach().cpu().clone() for k, v in model.named_buffers()
+                               if k in fixed_names}
+                    if set(trusted) != set(fixed_names):
+                        raise ValueError('FIXED_BUFFER_MISSING')
+                    template = {k: torch.empty(v.shape, dtype=v.dtype, device='meta')
+                                for k, v in model.state_dict().items() if k not in trusted}
+                    template.update(trusted)
+                    if not curriculum or not models:
+                        model.to(device=device, dtype=torch.float32)
+                    if curriculum:
+                        model.train()  # Previous best reload leaves eval, never frozen mid-chain.
+                    forward: Callable[..., Any] = bound_forward if local else model
+                    if backstep:
+                        def backstepped(bits: Any, _model: Any = model,
+                                        _rounds: int = task.rounds) -> Any:
+                            return _model(public_backstep(bits, _rounds, pair_count=1))
+
+                        forward = backstepped
+                    if card:
+                        public = tensor(layout.card)
+
+                        def bound(bits: Any, _model: Any = model, _public: Any = public,
+                                  _rounds: int = task.rounds) -> Any:
+                            return _model(bits, _public, rounds=_rounds)
+
+                        forward = bound
+                    forwards.append(forward)
+                    optimizer = make_optimizer(model, rates[0])
+                    models.append(model)
+                    optimizers.append(optimizer)
+                    fixed_states.append(trusted)
+                    fit: dict[str, Any] = dict(id=slot, curves=[], best_epoch=None)
+                    if local:
+                        fit.update(mode=mode, graph_sha256=graph['sha256'], persisted_reload=None)
+                    if curriculum:
+                        fit.update(stage=f'r{task.rounds}', task=asdict(task),
+                                   upstream_selected_sha256=upstream_sha, persisted_reload=None)
+                    summary['fits'].append(fit)
+                    best = BestSelection()
+                    metadata: dict[str, Any] = {}
+                    ref, model_sha = '', ''
+                    fit_completed = 0
+                    for epoch in range(1, config.epochs + 1):
+                        shuffle = np.random.default_rng(np.random.SeedSequence(
+                            [config.shuffle_seed, task.rounds if curriculum else task_index,
+                             epoch]))
+                        order = shuffle.permutation(np.arange(len(train)))
+                        online: dict[str, Any] = dict(completed=0, loss_sum=0., unknown_losses=0)
+                        curve: dict[str, Any] = dict(epoch=epoch, train=online, dev=None)
+                        fit['curves'].append(curve)
+                        for start in range(0, len(order), config.batch):
+                            indices = order[start:start + config.batch]
+                            for group in optimizer.param_groups:
+                                group['lr'] = rates[fit_completed]
+                            before = cast(int, meter.snapshot()['completed_optimizer_updates'])
+                            try:
+                                loss = train_step(model, tensor(train[indices]),
+                                    tensor(labels[indices]), task, optimizer, meter, device=device,
+                                    **({'forward': forward} if card or backstep or local else {}))
+                            except BaseException:
+                                after = cast(int, meter.snapshot()['completed_optimizer_updates'])
+                                delta = after - before
+                                online['completed'] += delta
+                                online['unknown_losses'] += delta
+                                raise
+                            fit_completed += 1
+                            online['completed'] += 1
+                            online['loss_sum'] += loss
+                            meter.check()
+                        curve['dev'] = score_logits(predict(model, dev, forward), dev_labels)
+                        guard()  # End of epoch, never inside its batch loop.
+                        if best.consider(epoch, curve['dev']['bce']):
+                            check_fixed(model, trusted)
+                            metadata = dict(method=config.method, task=asdict(task), mode=mode,
+                                **({'model': graph['sha256']} if card or resnet
+                                   else {'wiring': graph['sha256']}),
+                                encoding=('uint8-single-pair-raw-MSB0-v1' if card or resnet
+                                          else ENCODING),
+                                config=recipe,
+                                panels=dict(train=train_digest, dev=dev_digest), source=source,
+                                epoch=epoch, bce=best.dev_bce)
+                            if curriculum:
+                                metadata.update(stage=f'r{task.rounds}',
+                                                upstream_selected_sha256=upstream_sha)
+                            content = encode(metadata, model.state_dict())
+                            guard()
+                            ref = store.write_model(slot, content, replace=bool(ref))
+                            model_sha = sha256(content).hexdigest()
+                            fit.update(best_epoch=epoch, best_bce=best.dev_bce,
+                                       ref=ref, sha256=model_sha)
+                            guard()
+                        snapshot()
+                    guard()
+                    check_fixed(model, trusted)
+                    state = decode_state(store.read_model(ref, model_sha, MAX_CHECKPOINT),
+                                         lambda: metadata, template, trusted.keys())
+                    model.load_state_dict(state, strict=True)
+                    check_fixed(model, trusted)
+                    model.eval()
+                    if curriculum or relations or local:
+                        fit['persisted_reload'] = dict(ref=ref, sha256=model_sha, epoch=best.epoch)
+                    if curriculum:
+                        upstream_sha = model_sha
+                    if not curriculum or task == tasks[-1]:
+                        model.requires_grad_(False)
+                    guard()
+                if timing is not None:
+                    fit['active_time'] = timing.snapshot()
                     snapshot()
-                guard()
-                check_fixed(model, trusted)
-                state = decode_state(store.read_model(ref, model_sha, MAX_CHECKPOINT),
-                                     lambda: metadata, template, trusted.keys())
-                model.load_state_dict(state, strict=True)
-                check_fixed(model, trusted)
-                model.eval()
-                if curriculum or relations:
-                    fit['persisted_reload'] = dict(ref=ref, sha256=model_sha, epoch=best.epoch)
-                if curriculum:
-                    upstream_sha = model_sha
-                if not curriculum or task == tasks[-1]:
-                    model.requires_grad_(False)
-                guard()
             del train, labels, dev, dev_labels
         guard()
         for model, trusted in zip(models, fixed_states, strict=True):
@@ -419,14 +466,19 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
             test, test_labels, _ = panel(task, task_index, 2)
             index = len(models) - 1 if curriculum else len(config.modes) * selected_index
             logits = predict(models[index], test, forwards[index])
-            if relations:
+            if relations or local:
                 b_logits = predict(models[index + 1], test, forwards[index + 1])
                 c_logits = predict(models[index + 2], test, forwards[index + 2])
                 ba = paired_scores(logits, b_logits, test_labels)
                 bc = paired_scores(c_logits, b_logits, test_labels)
-                summary['test'][task.cipher] = dict(
-                    modes=dict(raw=ba['generic'], relation=ba['wired'], miswired=bc['generic']),
-                    paired={'B-A': ba, 'B-C': bc})
+                if local:
+                    summary['test'][task.cipher] = dict(
+                        modes=dict(legacy=ba['generic'], structural=ba['wired'],
+                                   miswired=bc['generic']), paired={'B-L': ba, 'B-C': bc})
+                else:
+                    summary['test'][task.cipher] = dict(
+                        modes=dict(raw=ba['generic'], relation=ba['wired'], miswired=bc['generic']),
+                        paired={'B-A': ba, 'B-C': bc})
             elif card or resnet:
                 summary['test'][task.cipher] = score_logits(logits, test_labels)
             else:

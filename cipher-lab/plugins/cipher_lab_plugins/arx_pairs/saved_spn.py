@@ -27,6 +27,7 @@ from cipher_lab.artifacts import _decode, _encode, _validate
 from .config import (
     BACKSTEP_RESNET_METHOD,
     FEISTEL_RESNET_METHOD,
+    LOCAL_STRUCTURAL_METHOD,
     PUBLIC_RELATIONS_METHOD,
     SPECK_RESNET_METHOD,
     SPN_RESNET_METHOD,
@@ -201,19 +202,22 @@ class SpnSavedPanels:
         if (config.method in (SPECK_RESNET_METHOD, PUBLIC_RELATIONS_METHOD)
                 or (typed and config.ciphers == ('SPECK',))):
             return cls._bind_speck(config, destination_root, destination_id)
+        local = config.method == LOCAL_STRUCTURAL_METHOD
+        strict = typed or local
         backstep = config.method == BACKSTEP_RESNET_METHOD
         feistel = config.method == FEISTEL_RESNET_METHOD
         _require(config.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD,
-                                   FEISTEL_RESNET_METHOD, TYPED_RELATIONS_METHOD)
+                                   FEISTEL_RESNET_METHOD, TYPED_RELATIONS_METHOD,
+                                   LOCAL_STRUCTURAL_METHOD)
                  and (not backstep or config.ciphers == ('SKINNY',)) and len(config.tasks) == 1
                  and config.ciphers in ((('SIMON',), ('SIMECK',)) if feistel else
                                         (('PRESENT',), ('SKINNY',)))
                  and config.source_run_id == M_ID and config.source_run_sha256 == M_PIN.sha256
                  and config.source_root is not None)
-        mroot = (_root(config.source_root) if typed else
+        mroot = (_root(config.source_root) if strict else
                  no_reparse(Path(cast(str, config.source_root))))
         destination = no_reparse(destination_root)
-        if typed:
+        if strict:
             _require(mroot == _root(M_ROOT))
             _protect_destination(mroot, destination, M_ID, destination_id)
         rawroot = _root(RAW_ROOT) if backstep else None
@@ -240,7 +244,7 @@ class SpnSavedPanels:
         if (destination in roots or len(set(roots)) != len(roots)
                 or (backstep and rawroot in roots)):
             raise ValueError('SOURCE_DESTINATION_ALIAS')
-        if typed:
+        if strict:
             for root, run_id in zip(roots[1:], (A_ID, K_ID), strict=True):
                 _protect_destination(root, destination, run_id, destination_id)
         a = _record(aroot, A_ID, A_PIN, 'innovation1-four-task-single-pair-v1', 'SUCCEEDED')
@@ -324,7 +328,7 @@ class SpnSavedPanels:
             refs.append((path, pin, rows, canonical(expected)))
             panels[split] = dict(root=str(root), run_id=run_id, ref=ref, **asdict(pin),
                                  digest=info['digest'], groups=rows)
-            if typed:
+            if strict:
                 panels[split].update(namespace=info.get('namespace', record['recipe']['namespace']),
                                      origin=info.get('origin', 'fresh'))
         reuse = dict(source_run_id=M_ID, source_run_sha256=M_PIN.sha256,
@@ -334,7 +338,9 @@ class SpnSavedPanels:
                                    if skinny else {})),
             task=asdict(task), panels=panels, test_previously_observed=True,
             comparison='matched-input, non-matched-budget exploratory, not blind')
-        if typed:
+        if local:
+            reuse['comparison'] = 'matched L/B/C inputs, historical runs have different budgets'
+        elif typed:
             reuse.update(source_recipe=dict(M=mr, A=ar, **({'K': k['recipe']} if k else {})),
                          comparison='matched A/B/C, historical source is context only, exploratory')
         else:
