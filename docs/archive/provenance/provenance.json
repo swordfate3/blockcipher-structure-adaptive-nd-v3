@@ -1,4 +1,18 @@
 {
+  "cross_structure_state_pair_cham64": {
+    "source_commit": "d1b9a3a1907302814aefe6430bc4a2ea861d2616",
+    "original_path": "cipher-lab/src/cipher_lab/ciphers/cham.py",
+    "sha256": "12a60d9f29d1fe1396a4b3d4e4466258d1bef05417e7a9502272461a508d828e",
+    "destination": "cipher-lab/src/cipher_lab/ciphers/cham.py",
+    "scope": "Original CHAM64/128-80 implementation used for public validation and fixed synthetic input panels. State boundary and round indexing are tested against full-prefix execution."
+  },
+  "cross_structure_state_pair_word_resnet": {
+    "source_commit": "d1b9a3a1907302814aefe6430bc4a2ea861d2616",
+    "original_path": "cipher-lab/src/cipher_lab/models/dedicated/speck_resnet.py",
+    "sha256": "63bc44e616c5b0a014d8ee41502b251d6a16a04dae980b1de5b1d9530cd4abe4",
+    "destination": "cipher-lab/src/cipher_lab/models/dedicated/speck_resnet.py",
+    "scope": "WordResNet(2) implementation for two complete 64-bit output blocks. New optimizer and weights follow the fixed e20 comparison recipe."
+  },
   "innovation2_routed64_frontier_speck64": {
     "source_commit": "5e5f38b6769f450c45c86dcd64845fc7470347ee",
     "original_path": "cipher-lab/src/cipher_lab/ciphers/speck64.py",

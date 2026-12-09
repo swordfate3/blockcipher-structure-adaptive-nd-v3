@@ -1,4 +1,4 @@
-"""Scalar and NumPy SIMON64/128 adapters, not yet KAT/runtime validated.
+"""Scalar and NumPy SIMON64/128 adapters.
 
 Statically adapted from the source recorded in docs/provenance.json. State
 packs x in the high 32 bits and y in the low 32 bits; key_words are uint32s
@@ -22,11 +22,7 @@ def _ror(word: int, distance: int) -> int:
 
 def encrypt_many(points: tuple[int, ...], key_words: tuple[int, ...],
                  rounds: int) -> tuple[int, ...]:
-    """Complete-block encryption only; 1..65536 blocks, 1..44 rounds.
-
-    This implementation has only been statically reviewed in this phase;
-    engineering tests must inject a fake oracle instead of calling it.
-    """
+    """Complete-block encryption only; 1..65536 blocks, 1..44 rounds."""
     if type(rounds) is not int or not 1 <= rounds <= 44:
         raise ValueError("rounds must be in 1..44")
     if (type(key_words) is not tuple or len(key_words) != 4
@@ -75,7 +71,7 @@ def _round_words(x: NDArray[np.uint32], y: NDArray[np.uint32],
 
 def encrypt_batch(points: NDArray[np.uint64], key_words: tuple[int, ...],
                   rounds: int) -> NDArray[np.uint64]:
-    """Complete NumPy SIMON64/128; STATIC REVIEW ONLY, no KAT/runtime validation.
+    """Encrypt complete blocks with NumPy SIMON64/128.
 
     Strict native C-contiguous one-dimensional uint64 blocks (0..65536).
     Low-first four-word key and high-x/low-y packing match encrypt_many.
@@ -92,9 +88,17 @@ def encrypt_batch(points: NDArray[np.uint64], key_words: tuple[int, ...],
         raise TypeError("points must be a native uint64 array")
     if points.ndim != 1 or not points.flags.c_contiguous or points.size > 65536:
         raise ValueError("points must be a contiguous vector of at most 65536 blocks")
-    schedule = np.empty(max(4, rounds), dtype=np.uint32)
+    return _crypt_batch(points, key_words, 0, rounds)
+
+
+def _crypt_batch(points: NDArray[np.uint64], key_words: tuple[int, ...],
+                 start: int, stop: int) -> NDArray[np.uint64]:
+    """Apply [start, stop) with keys scheduled from index zero."""
+    import numpy as np
+
+    schedule = np.empty(max(4, stop), dtype=np.uint32)
     schedule[:4] = key_words
-    for index in range(4, rounds):
+    for index in range(4, stop):
         previous = schedule[index - 1]
         temporary = ((previous >> np.uint32(3)) | (previous << np.uint32(29)))
         temporary ^= schedule[index - 3]
@@ -103,6 +107,6 @@ def encrypt_batch(points: NDArray[np.uint64], key_words: tuple[int, ...],
                            ^ np.uint32(int(_Z3[(index - 4) % 62])))
     x = (points >> np.uint64(32)).astype(np.uint32)
     y = (points & np.uint64(_MASK)).astype(np.uint32)
-    for round_key in schedule[:rounds]:
+    for round_key in schedule[start:stop]:
         x, y = _round_words(x, y, int(round_key))
     return (x.astype(np.uint64) << np.uint64(32)) | y.astype(np.uint64)
