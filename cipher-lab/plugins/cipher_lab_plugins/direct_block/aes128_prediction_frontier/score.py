@@ -60,9 +60,11 @@ def _counts(correct: NDArray[np.bool_]) -> dict[str, object]:
     }
 
 
-def _interval(accuracy: float, rows: int) -> tuple[float, float]:
+def _interval(accuracy: float, rows: int, *, family: int = _CI_FAMILY) -> tuple[float, float]:
     # Each row supplies one bounded observation, its fraction of correct bits.
-    radius = sqrt(log(2 * _CI_FAMILY / _ALPHA) / (2 * rows))
+    if type(family) is not int or family <= 0:
+        raise ValueError('family must be a positive integer')
+    radius = sqrt(log(2 * family / _ALPHA) / (2 * rows))
     return max(0., accuracy - radius), min(1., accuracy + radius)
 
 
@@ -82,13 +84,16 @@ def _constant(labels: NDArray[np.uint8], counts: list[int],
 
 
 def measure(labels: NDArray[np.uint8], logits: NDArray[np.float32], *,
-            positive_counts: object, train_rows: int) -> dict[str, object]:
+            positive_counts: object, train_rows: int,
+            family: int = _CI_FAMILY) -> dict[str, object]:
     """Score aligned [N,128] arrays using per-column TRAIN positive counts.
 
     Return model and constant aggregates and baseline-minus-model BCE in nats.
     Each byte group covers eight consecutive columns in input order. The model
-    interval is one member of the prespecified eight-slot family.
+    interval defaults to one member of the prespecified eight-slot family.
     """
+    if type(family) is not int or family <= 0:
+        raise ValueError('family must be a positive integer')
     if (type(labels) is not np.ndarray or labels.dtype != np.uint8
             or labels.ndim != 2 or labels.shape[1] != _BLOCK_BITS or not len(labels)
             or (labels > 1).any()):
@@ -99,7 +104,7 @@ def measure(labels: NDArray[np.uint8], logits: NDArray[np.float32], *,
     counts = _train_counts(positive_counts, train_rows)
 
     model = _counts((logits >= 0) == labels)
-    lo, hi = _interval(cast(float, model['accuracy']), len(labels))
+    lo, hi = _interval(cast(float, model['accuracy']), len(labels), family=family)
     loss = np.where(labels, -logits, logits).astype(np.float64)
     with np.errstate(under='ignore'):
         np.logaddexp(0., loss, out=loss)
@@ -122,7 +127,8 @@ def _bit_hits(value: dict[str, object], denominator: int) -> int | None:
     return hits
 
 
-def _validated_bce(value: object, rows: int, *, model: bool) -> float | None:
+def _validated_bce(value: object, rows: int, *, model: bool,
+                   family: int = _CI_FAMILY) -> float | None:
     if type(value) is not dict or value.keys() != (_MODEL_KEYS if model else _SCORE_KEYS):
         return None
     fields = cast(dict[str, object], value)
@@ -152,18 +158,19 @@ def _validated_bce(value: object, rows: int, *, model: bool) -> float | None:
         return None
 
     if model:
-        lo, hi = _interval(hits / (rows * _BLOCK_BITS), rows)
+        lo, hi = _interval(hits / (rows * _BLOCK_BITS), rows, family=family)
         if not _same_float(fields['ci_lo'], lo) or not _same_float(fields['ci_hi'], hi):
             return None
     return bce
 
 
-def valid_metrics(value: object, rows: object) -> bool:
+def valid_metrics(value: object, rows: object, *, family: int = _CI_FAMILY) -> bool:
     """Check the saved aggregate schema and count, rate, and interval consistency."""
-    if (type(rows) is not int or not 0 < rows <= maxsize // _BLOCK_BITS
+    if (type(family) is not int or family <= 0
+            or type(rows) is not int or not 0 < rows <= maxsize // _BLOCK_BITS
             or type(value) is not dict or value.keys() != {'model', 'constant', 'bce_gain'}):
         return False
-    model = _validated_bce(value['model'], rows, model=True)
-    constant = _validated_bce(value['constant'], rows, model=False)
+    model = _validated_bce(value['model'], rows, model=True, family=family)
+    constant = _validated_bce(value['constant'], rows, model=False, family=family)
     return (model is not None and constant is not None
             and _same_float(value['bce_gain'], constant - model))

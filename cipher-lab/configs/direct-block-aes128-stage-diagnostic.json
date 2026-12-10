@@ -1,0 +1,106 @@
+{
+  "method": "direct-block-aes128-stage-diagnostic-v1",
+  "run_id": "innovation2-aes128-stage-diagnostic-20261209",
+  "source_pin_env": "AES128_STAGE_DIAGNOSTIC_SOURCE_SHA256",
+  "cipher": "AES-128",
+  "keys": [
+    1
+  ],
+  "split_rows": {
+    "train": 131072,
+    "dev": 8192,
+    "test": 65536
+  },
+  "split_seed": 20261209,
+  "domain": "cipher-lab/aes128-prediction-frontier/v1",
+  "sampling": "SHAKE256 over ASCII domain, decimal seed, key slot kNN and split joined by NUL. Reuse historical K01 ordered plaintexts across targets; exact split SHA-256 pins.",
+  "panel_digest": "SHA-256 of ordered plaintext blocks in canonical AES byte order",
+  "key_policy": "K01 only from the original pinned private 32-byte two-key archive; AES128_KEY_ARCHIVE and AES128_KEY_ARCHIVE_SHA256 read only by label closure; no key paths, labels, label digests or TRAIN positive counts in public summaries",
+  "chunk_rows": 65536,
+  "model_input": "FP32 MSB0 plaintext bits",
+  "input_bits": 128,
+  "label": "uint8 MSB0 target state; target identity is not an AES round alias",
+  "architecture": "32 nibble tokens x 4 bits; three independent two-layer hidden-300 LSTM blocks; 4,017,728 parameters; two parameter-free normalized public ShiftRows/MixColumns hidden-feature bridges (real sums, not GF(2) or AES states); full sequences between blocks, final-token residual coefficient 1, Linear(300,128); fresh seed 73, no PRESENT weights; fixed three blocks for every target",
+  "epochs": 20,
+  "batch_size": 256,
+  "init_seed": 73,
+  "order_seed": 20261201,
+  "order": "shared SeedSequence([order_seed, zero_based_epoch])",
+  "optimizer": {
+    "name": "RMSprop",
+    "lr": 0.001,
+    "alpha": 0.9,
+    "eps": 1e-07,
+    "momentum": 0.0,
+    "centered": false,
+    "weight_decay": 0.0,
+    "foreach": false
+  },
+  "loss": "mean BCE with logits",
+  "dtype": "FP32",
+  "amp": false,
+  "tf32": false,
+  "constant": "TRAIN bitwise majority and Jeffreys-smoothed per-bit BCE baseline",
+  "accuracy_interval": {
+    "alpha": 0.05,
+    "family": 2,
+    "unit": "plaintext row",
+    "sides": 2
+  },
+  "selection": "fixed e20",
+  "retry_count": 0,
+  "dev_selections": 0,
+  "test_admission": "per target after e20 TRAIN and valid DEV, then checkpoint SHA recheck",
+  "kat_blocks": 3,
+  "kat_accounting": "original AES public KAT 1 block plus A/B public target answers 1 each",
+  "count_caps": {
+    "real_blocks": 409600,
+    "null_words": 0,
+    "optimizer_updates": 20480,
+    "forward_rows": 5652480
+  },
+  "work_caps": {
+    "fits": 2,
+    "train_presentations": 5242880,
+    "train_forward_rows": 262144,
+    "dev_forward_rows": 16384,
+    "test_forward_rows": 131072,
+    "label_blocks": 409600
+  },
+  "updates_per_fit": 10240,
+  "wall_seconds": 3600,
+  "checkpoint_bytes": 33554432,
+  "gpu_device": "cuda:0",
+  "physical_gpu_index": 1,
+  "model_identity": "aes128-routed-residual-lstm-3x2-h300-n32x4-fp32-v1/shiftrows-mixcolumns-msb0-normalized/2f31cfa95a1d6cee6d6b176ef835cca10de65eede29e385a74f10bb047bb5a4f",
+  "wiring_sha256": "2f31cfa95a1d6cee6d6b176ef835cca10de65eede29e385a74f10bb047bb5a4f",
+  "authorization": "Recipe only; no execution permission. Exploratory reused K01 panels.",
+  "targets": [
+    "initial_ark",
+    "subbytes"
+  ],
+  "target_semantics": {
+    "initial_ark": "P XOR K0; original byte positions",
+    "subbytes": "S(P XOR K0); original byte positions, before ShiftRows/MixColumns/K1"
+  },
+  "position_interval": {
+    "alpha": 0.05,
+    "family": 256,
+    "unit": "plaintext row",
+    "sides": 2,
+    "scope": "128 model positions for each of two targets; descriptive"
+  },
+  "train_evaluation": "reuse retained full TRAIN panel after strict durable e20 restore",
+  "key_batch_sha256": "7bd9f2b4723d206e55b8160aac4602c1c432eeedaccc970fdef4f6950b0f5de2",
+  "plaintext_sha256": {
+    "train": "d557f2753fea14b90b4fd9767e2c1359f1c84fd38e543d223ac7c3a403193765",
+    "dev": "97f197aa2af705978bd441f12cfba3af28723fb0628a73cd4ada8c63ea696de6",
+    "test": "367c62a90a4c4ffef5073ca9e54362f1fa1cf5c9d0714b67f9d76b37b9d34a19"
+  },
+  "historical_reference": {
+    "run_id": "innovation2-aes128-routed-lstm-20261209",
+    "run_sha256": "1bed073588ff603aac72e874935a29118780746256d0ce0c020ad58f096d8aea",
+    "slot": "r1-k01",
+    "policy": "saved public aggregates only; report owner binds; no weights or rescoring"
+  }
+}

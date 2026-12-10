@@ -59,6 +59,25 @@ def _mix_columns(state: NDArray[np.uint8]) -> NDArray[np.uint8]:
     return (columns ^ column_xor ^ doubled).reshape(-1, 16)
 
 
+def initial_layers(
+    plaintexts: NDArray[np.uint8], key: bytes,
+) -> dict[str, NDArray[np.uint8]]:
+    """Return fresh initial AddRoundKey and SubBytes states in original byte order.
+
+    The latter is strictly before ShiftRows, MixColumns and K1. Neither output
+    aliases the input or the other output. Accept the same bounded plaintext
+    and key formats as encrypt_prefixes, without changing that API's exits.
+    """
+    if (not isinstance(plaintexts, np.ndarray) or plaintexts.dtype != np.uint8
+            or plaintexts.ndim != 2 or plaintexts.shape[1] != 16
+            or not 1 <= plaintexts.shape[0] <= 65_536):
+        raise ValueError('plaintexts must be a uint8 array of shape [N, 16], 1 <= N <= 65536')
+    if type(key) is not bytes or len(key) != 16:
+        raise ValueError('key must be exactly 16 bytes')
+    ark = np.asarray(plaintexts) ^ np.frombuffer(key, dtype=np.uint8)
+    return {'initial_ark': ark, 'subbytes': _SBOX[ark]}
+
+
 def encrypt_prefixes(
     plaintexts: NDArray[np.uint8], key: bytes, rounds: tuple[int, ...],
 ) -> dict[int, NDArray[np.uint8]]:

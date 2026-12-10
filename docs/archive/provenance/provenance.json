@@ -1,4 +1,13 @@
 {
+  "aes128_stage_diagnostic": {
+    "source_commit": "e7e811ed68f831b57d4a329ed2e3ca892ea034df",
+    "original_path": "cipher-lab/plugins/cipher_lab_plugins/direct_block/aes128_routed_lstm/model.py",
+    "destination": "cipher-lab/plugins/cipher_lab_plugins/direct_block/aes128_stage_diagnostic/",
+    "scope": "Reuse the exact existing three-block residual LSTM with fresh target-specific archives. Compare P XOR K0 and S(P XOR K0) before ShiftRows using the original K01 ordered panels; complete round-one reference uses saved aggregates only, without weight loading or rescoring.",
+    "specification": "https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.197.pdf",
+    "public_target_validation": "Appendix C.1 initial AddRoundKey and SubBytes values in original NIST byte order. Added initial_layers does not change encrypt_prefixes behavior.",
+    "privacy": "Private archived keys and raw labels remain label-side; published model position counts are prediction-correct counts, never label-positive counts."
+  },
   "aes128_routed_lstm": {
     "source_commit": "f2b29baea374e3763f00619b6c5fbcf610958207",
     "original_path": "cipher-lab/plugins/cipher_lab_plugins/direct_block/routed_lstm/model.py",
