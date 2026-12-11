@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING, Protocol, cast
+from typing import TYPE_CHECKING, Literal, Protocol, cast
 
 import numpy as np
 
@@ -82,14 +82,20 @@ def run(meter: Meter, store: RunStore, summary: dict[str, object], *,
         aggregate: Callable[[Mapping[str, object]], dict[str, object]],
         test_forwards: dict[str, int], recipe: RunRecipe = config,
         measure_slot: Callable[[str, str, Labels, Floats, Labels],
-                               dict[str, object]] | None = None) -> None:
+                               dict[str, object]] | None = None,
+        audit_panel: Callable[[str, Literal['train', 'test'], Panel, dict[str, object]],
+                              None] | None = None,
+        before_finalize: Callable[[dict[str, object]], None] | None = None) -> None:
     if (measure is None) == (measure_slot is None):
         raise ValueError('provide exactly one TEST scorer')
     arms: dict[str, dict[str, object]] = {}
     checkpoints: dict[str, Best] = {}
     results: dict[str, object] = {}
     activated: dict[str, bool] = {}
-    test_summary: dict[str, object] = {'keys': results, 'activated': activated, 'boundary': None}
+    test_summary: dict[str, object] = (
+        dict(cast(Mapping[str, object], summary.get('test', {}))) if audit_panel is not None else {}
+    )
+    test_summary.update(keys=results, activated=activated, boundary=None)
     summary.update(arms=arms, test=test_summary, active_slot=None, test_admitted=False)
     store._failure_evidence_key = 'test'
     settings = FitSettings(recipe.EPOCHS, recipe.BATCH_SIZE, recipe.CHECKPOINT_BYTES,
@@ -143,7 +149,7 @@ def run(meter: Meter, store: RunStore, summary: dict[str, object], *,
     test_summary['key_archive_sha256'] = audit['key_archive_sha256']
     plaintext_ids: dict[str, str] = {}
 
-    def load(slot: str, split: str) -> Panel:
+    def load(slot: str, split: Literal['train', 'test']) -> Panel:
         check()
         panel = panels.panel(slot, split)
         check()
@@ -154,7 +160,10 @@ def run(meter: Meter, store: RunStore, summary: dict[str, object], *,
         if plaintext_ids.setdefault(split, plaintext) != plaintext:
             raise ValueError('inconsistent shared plaintext panel')
         summary[f'{split}_plaintext_sha256'] = plaintext
-        arms[slot][f'{split}_label_sha256'] = panel.label_sha256
+        if audit_panel is None:
+            arms[slot][f'{split}_label_sha256'] = panel.label_sha256
+        else:
+            audit_panel(slot, split, panel, arms[slot])
         return panel
 
     for index, slot in enumerate(recipe.SLOTS):
@@ -244,7 +253,12 @@ def run(meter: Meter, store: RunStore, summary: dict[str, object], *,
     counts = _checked_counts(meter, expected)
     terminal = {**summary, 'phase': 'COMPLETE', 'test': {**test_summary, 'boundary': boundary},
                 'work': recipe.work_summary(counts, arms, test_forwards=test_forwards)}
-    store.finalize({'status': 'SUCCEEDED', 'summary': terminal, 'counts': counts})
+    update: dict[str, object] = {'status': 'SUCCEEDED', 'summary': terminal, 'counts': counts}
+    if before_finalize is not None:
+        before_finalize(update)
+        verify_checkpoints()
+        update['counts'] = _checked_counts(meter, expected)
+    store.finalize(update)
     summary.update(terminal)
 
 

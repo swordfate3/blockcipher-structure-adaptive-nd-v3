@@ -61,7 +61,9 @@ def _run_owned(root: Path, run_id: str, recipe: dict[str, object], policy: Polic
                work_summary: Callable[[Mapping[str, object], Mapping[str, object]],
                                       dict[str, object]],
                enforce_failure_report_deadline: bool = False,
-               recover_unreadable_run: bool = False) -> int:
+               recover_unreadable_run: bool = False,
+               initialize_summary: Callable[[RunStore, dict[str, object]], None] | None = None,
+               ) -> int:
     if run_id != expected_run_id:
         return _emit('FAILED', 'INVALID_RUN_ID', 2)
     try:
@@ -83,6 +85,8 @@ def _run_owned(root: Path, run_id: str, recipe: dict[str, object], policy: Polic
     store._failure_counts_supplier = meter.snapshot
     status, reason, code = 'FAILED', 'RUN_FAILED', 4
     try:
+        if initialize_summary is not None:
+            initialize_summary(store, summary)
         store.write_snapshot({'recipe': recipe, 'policy': policy.to_dict(),
                               'counts': meter.snapshot(), 'summary': summary})
         meter.check()

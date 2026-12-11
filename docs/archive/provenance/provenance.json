@@ -1,4 +1,17 @@
 {
+  "routed64_prediction_completion": {
+    "source_commit": "f827ec325cab18b9d4efae6efc3fab4b92a8fd4c",
+    "original_paths": [
+      "cipher-lab/plugins/cipher_lab_plugins/direct_block/routed64_frontier/model.py",
+      "cipher-lab/plugins/cipher_lab_plugins/direct_block/routed64_frontier/geometry.py",
+      "cipher-lab/src/cipher_lab/ciphers/suffix64.py"
+    ],
+    "destination": "cipher-lab/plugins/cipher_lab_plugins/direct_block/routed64_completion/",
+    "scope": "Retain exact legacy SIMON/SKINNY/SPECK multi-block builds, add a declared single-block R1 readout without an invalid raw-token residual, and implement SIMECK/CHAM public hidden-feature adapters. These routes are learned real features, not exact intermediate cipher states or secret injection.",
+    "cipher_prefix": "Bounded prefix64 reuses existing public cipher implementations and printed key/state word order. Original CHAM is the 80-round variant. Its public full-round KAT and dual wrappers share the same round core; this is not an independent round-function implementation check.",
+    "retention": "Existing three-cipher private archive remains unchanged; a separate SIMECK/CHAM archive and every e100 model are retained for explicitly authorized later same-key continuation. Public evidence binds identifiers and digests only; keys, raw labels and private paths are not exported or committed.",
+    "budget": "28 missing-cell fits only; old R3/R4 results are saved-aggregate references, never silently rescored. No classifier training in this batch."
+  },
   "aes128_stage_diagnostic": {
     "source_commit": "e7e811ed68f831b57d4a329ed2e3ca892ea034df",
     "original_path": "cipher-lab/plugins/cipher_lab_plugins/direct_block/aes128_routed_lstm/model.py",
