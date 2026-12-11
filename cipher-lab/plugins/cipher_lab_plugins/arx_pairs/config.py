@@ -16,6 +16,9 @@ SPECK_RESNET_METHOD = 'speck-resnet-pairs-src-v1'
 PUBLIC_RELATIONS_METHOD = 'public-relations-resnet-src-v1'
 TYPED_RELATIONS_METHOD = 'public-relations-resnet-src-v2'
 LOCAL_STRUCTURAL_METHOD = 'local-structural-spn-src-v1'
+RAW_CAPACITY_METHODS: dict[str, Literal['raw', 'window']] = {
+    'raw-capacity-resnet-src-v1': 'raw', 'window-capacity-resnet-src-v1': 'window'}
+RAW_CAPACITY_METHOD = 'raw-capacity-resnet-src-v1'
 LOCAL_STRUCTURAL_MODES: tuple[Literal['legacy', 'structural', 'miswired'], ...] = (
     'legacy', 'structural', 'miswired')
 LOCAL_FIT_WALL_SECONDS, LOCAL_FIT_CPU_SECONDS = 28800, 57600
@@ -75,8 +78,21 @@ class Config:
     source_run_sha256: str | None = None
 
     @property
-    def modes(self) -> tuple[Literal['generic', 'wired', 'card', 'resnet',
-                                      'raw', 'relation', 'miswired', 'legacy', 'structural'], ...]:
+    def capacity_mode(self) -> Literal['raw', 'window'] | None:
+        """The capacity-control arm encoded by the method name; no extra recipe field."""
+        # Equality scan, not a mapping lookup: an unhashable str subclass must reach the
+        # same rejection path the old tuple whitelist used.
+        for name, arm in RAW_CAPACITY_METHODS.items():
+            if self.method == name:
+                return arm
+        return None
+
+    @property
+    def modes(self) -> tuple[Literal['generic', 'wired', 'card', 'resnet', 'raw', 'window',
+                                      'relation', 'miswired', 'legacy', 'structural'], ...]:
+        arm = self.capacity_mode
+        if arm is not None:
+            return (arm,)
         if self.method == LOCAL_STRUCTURAL_METHOD:
             return LOCAL_STRUCTURAL_MODES
         if self.method in (PUBLIC_RELATIONS_METHOD, TYPED_RELATIONS_METHOD):
@@ -89,6 +105,10 @@ class Config:
 
     @property
     def tasks(self) -> tuple[Task, ...]:
+        if self.capacity_mode is not None:
+            if self.ciphers != ('SKINNY',):
+                raise ValueError('INVALID_CONFIG')
+            return (SKINNY_TASK,)
         if self.method == PUBLIC_RELATIONS_METHOD:
             return (TASKS[0],)
         if self.method in (TYPED_RELATIONS_METHOD, LOCAL_STRUCTURAL_METHOD):
@@ -136,18 +156,26 @@ def parse(value: object) -> Config:
     config_fields = {f.name for f in fields(Config)}
     if not isinstance(value, dict) or set(value) - config_fields:
         raise ValueError('INVALID_CONFIG')
-    local = value.get('method') == LOCAL_STRUCTURAL_METHOD
-    if local and set(value) != config_fields - {'lea_rounds', 'led_rounds', 'led_difference'}:
+    method = value.get('method', METHOD)
+    # Equality-based capacity detection: a set-like mapping lookup would raise TypeError
+    # for unhashable str subclasses where the old tuple whitelist raised ValueError, and
+    # would also miss UserString, which the old equality checks accepted.
+    capacity = any(method == name for name in RAW_CAPACITY_METHODS)
+    if capacity and value.get('ciphers') not in (['SKINNY'], ('SKINNY',)):
         raise ValueError('INVALID_CONFIG')
-    card = value.get('method') == CARD_METHOD
-    resnet = value.get('method') == RESNET_METHOD
-    cham = value.get('method') == CHAM_RESNET_METHOD
-    backstep = value.get('method') == BACKSTEP_RESNET_METHOD
-    spn = value.get('method') == SPN_RESNET_METHOD or backstep or local
-    feistel = value.get('method') == FEISTEL_RESNET_METHOD
-    speck = value.get('method') in (SPECK_RESNET_METHOD, SPECK_CURRICULUM_METHOD,
-                                    PUBLIC_RELATIONS_METHOD)
-    typed = value.get('method') == TYPED_RELATIONS_METHOD
+    local = method == LOCAL_STRUCTURAL_METHOD
+    if (local or capacity) and set(value) != config_fields - {
+            'lea_rounds', 'led_rounds', 'led_difference'}:
+        raise ValueError('INVALID_CONFIG')
+    card = method == CARD_METHOD
+    resnet = method == RESNET_METHOD
+    cham = method == CHAM_RESNET_METHOD
+    backstep = method == BACKSTEP_RESNET_METHOD
+    spn = method == SPN_RESNET_METHOD or backstep or local or capacity
+    feistel = method == FEISTEL_RESNET_METHOD
+    speck = any(method == name for name in (SPECK_RESNET_METHOD, SPECK_CURRICULUM_METHOD,
+                                            PUBLIC_RELATIONS_METHOD))
+    typed = method == TYPED_RELATIONS_METHOD
     names = (tuple(t.cipher for t in TYPED_TASKS) if typed else
              ('SPECK',) if speck else ('SIMON', 'SIMECK') if feistel else
              ('SKINNY',) if backstep else ('PRESENT', 'SKINNY') if spn else
@@ -201,11 +229,13 @@ def parse(value: object) -> Config:
     if (any(getattr(config, s) % 2 for s in ('train', 'dev', 'test'))
             or config.train % config.batch or config.epochs > 100000
             or config.epochs * (config.train // config.batch) < 2
-            or config.method not in (METHOD, CARD_METHOD, RESNET_METHOD, SPN_RESNET_METHOD,
-                                     BACKSTEP_RESNET_METHOD, FEISTEL_RESNET_METHOD,
-                                     CHAM_RESNET_METHOD, SPECK_RESNET_METHOD,
-                                     SPECK_CURRICULUM_METHOD, PUBLIC_RELATIONS_METHOD,
-                                     TYPED_RELATIONS_METHOD, LOCAL_STRUCTURAL_METHOD)
+            or not any(config.method == name for name in (
+                METHOD, CARD_METHOD, RESNET_METHOD, SPN_RESNET_METHOD,
+                BACKSTEP_RESNET_METHOD, FEISTEL_RESNET_METHOD,
+                CHAM_RESNET_METHOD, SPECK_RESNET_METHOD,
+                SPECK_CURRICULUM_METHOD, PUBLIC_RELATIONS_METHOD,
+                TYPED_RELATIONS_METHOD, LOCAL_STRUCTURAL_METHOD,
+                *RAW_CAPACITY_METHODS))
             or config.namespace != config.method
             or config.device not in ('cpu', 'cuda:0')):
         raise ValueError('INVALID_CONFIG')
@@ -227,7 +257,7 @@ def parse(value: object) -> Config:
             or (config.rss_bytes, config.output_bytes, config.cuda_bytes)
                 != (8 * 1024**3, 2 * 1024**3, 20 * 1024**3)):
         raise ValueError('INVALID_CONFIG')
-    if local and (
+    if (local or capacity) and (
             config.device != 'cuda:0'
             or (config.train, config.dev, config.test) != (9_000_000, 1_000_000, 262_144)
             or (config.epochs, config.batch, config.eval_batch) != (20, 5000, 512)

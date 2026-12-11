@@ -1,0 +1,171 @@
+"""Finite assembly and saved-only report for the SKINNY capacity controls."""
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import replace
+from hashlib import sha256
+from html import escape
+from struct import pack
+from typing import Any, cast
+
+import torch
+from cipher_lab_plugins.innovation1.checkpoint import canonical
+from torch import Tensor, nn
+
+from cipher_lab.models.raw_capacity_resnet import RawCapacityResNet
+from cipher_lab.models.shared_m.spec import SharedMSpec
+from cipher_lab.representations.card_m import generic_table
+from cipher_lab.representations.input import public_backstep
+from cipher_lab.training.steps import initialized_network
+
+from .config import RAW_CAPACITY_METHODS, SKINNY_TASK, Task
+
+# Old structure-card M executes top-2 of its three 13,248-parameter stems.
+EXECUTED_TARGET = 1_074_261
+# Tolerance of the capacity match, expressed as an exact integer ratio (1/400 = 0.25%).
+CAPACITY_TOLERANCE_DENOMINATOR = 400
+# head_hidden solved per input path so total parameters match the executed target.
+# raw 3-channel stem: 1,076,008 (+0.163%); window 27-channel stem: 1,072,166 (-0.195%).
+HEAD_HIDDEN = {'raw': 67, 'window': 66}
+SPEC = SharedMSpec(96, 96, 8, (3, 5, 7, 9, 11), 64, 16)
+
+
+def within_tolerance(parameters: int) -> bool:
+    return (type(parameters) is int
+            and abs(parameters - EXECUTED_TARGET) * CAPACITY_TOLERANCE_DENOMINATOR
+            <= EXECUTED_TARGET)
+
+
+def spec_for(mode: str) -> SharedMSpec:
+    if mode not in HEAD_HIDDEN:
+        raise ValueError('INVALID_RAW_CAPACITY_ARM')
+    return replace(SPEC, head_hidden=HEAD_HIDDEN[mode])
+
+
+def assemble(mode: str, task: Task) -> tuple[nn.Module, Callable[[Tensor], Tensor], dict[str, Any]]:
+    if mode not in RAW_CAPACITY_METHODS.values() or task != SKINNY_TASK:
+        raise ValueError('INVALID_RAW_CAPACITY_ARM')
+    window = mode == 'window'
+    spec = spec_for(mode)
+    table = generic_table('local') if window else None
+    model = RawCapacityResNet(spec, channels_in=27 if window else 3, table=table)
+    parameters = sum(p.numel() for p in model.parameters())
+    names = {'indices'} if window else set()
+    buffers = dict(model.named_buffers())
+    state = model.state_dict()
+    if buffers.keys() != names or not names <= state.keys():
+        raise ValueError('RAW_CAPACITY_BUFFER_SCHEMA')
+    graph = dict(
+        architecture='raw-capacity-resnet-v1', mode=mode,
+        parameter_count=parameters, executed_parameter_count=parameters,
+        input_view=('fixed-local-9slot-agnostic-after-public-backstep' if window
+                    else 'pair-bits-3ch-after-public-backstep'),
+        skinny_backstep=True, backstep_rounds=task.rounds, backstep_count=1,
+        xor_after_backstep=True,
+        table_sha256=(sha256(pack('<576q', *(i for row in table for i in row))).hexdigest()
+                      if table is not None else None),
+        head_hidden=spec.head_hidden, suffix_kernels=spec.suffix_kernels,
+        executed_target=EXECUTED_TARGET,
+        capacity_tolerance=dict(numerator=1, denominator=CAPACITY_TOLERANCE_DENOMINATOR),
+        fixed_buffers={name: dict(shape=list(value.shape), dtype=str(value.dtype))
+                       for name, value in buffers.items()},
+        mutable_state={name: dict(shape=list(value.shape), dtype=str(value.dtype))
+                       for name, value in state.items() if name not in names},
+    )
+    graph['sha256'] = sha256(canonical(graph).encode()).hexdigest()
+    rounds = task.rounds
+
+    def bound_forward(bits: Tensor) -> Tensor:
+        # Exactly one keyless public backstep, applied before the model sees any bit,
+        # so the capacity controls share M's SKINNY input view.
+        return cast(Tensor, model(public_backstep(bits, rounds, pair_count=1)))
+
+    return model, bound_forward, graph
+
+
+def initialize_arm(mode: str, task: Task, seed: int
+                   ) -> tuple[nn.Module, Callable[[Tensor], Tensor], dict[str, Any]]:
+    assembled: list[tuple[nn.Module, Callable[[Tensor], Tensor], dict[str, Any]]] = []
+
+    def factory() -> nn.Module:
+        result = assemble(mode, task)
+        if not within_tolerance(result[2]['parameter_count']):
+            raise ValueError('RAW_CAPACITY_PARAMETER_COUNT')
+        assembled.append(result)
+        return result[0]
+
+    with torch.device('cpu'):
+        initialized_network(factory, seed)
+    return assembled[0]
+
+
+def render_raw_capacity(saved: dict[str, Any]) -> dict[str, bytes]:
+    """Report only saved metadata, aggregate scores and source provenance."""
+    status = saved['status']
+    mode = saved['recipe']['modes'][0]
+    summary = saved['summary']
+    slot = f'SKINNY-{mode}-best'
+    graph = summary.get('models', {}).get(slot, {})
+    fit: dict[str, Any] = next(
+        (item for item in summary.get('fits', []) if item['id'] == slot), {})
+    selected = (fit.get('persisted_reload') or {}).get('epoch', 'UNKNOWN')
+    test = summary.get('test', {}).get('SKINNY')
+    score = 'UNKNOWN' if test is None else f'{100 * test["accuracy"]:.10f}% / {test["bce"]:.12f}'
+    # Never describe a computation the saved graph does not witness: a run that failed
+    # before the graph was registered must report the pipeline as UNKNOWN, and a graph that
+    # disagrees with the recipe (wrong arm or wrong backstep count) must not be described
+    # as a one-backstep pipeline either.
+    saved_graph = bool(graph)
+    # Exact per-arm view string and a real integer count: a graph that names the other
+    # arm's view, or carries a truthy non-integer count, must not be presented as fact.
+    expected_view = ('fixed-local-9slot-agnostic-after-public-backstep' if mode == 'window'
+                     else 'pair-bits-3ch-after-public-backstep')
+    count = graph.get('backstep_count')
+    consistent = (saved_graph and graph.get('mode') == mode
+                  and type(count) is int and count == 1
+                  and graph.get('input_view') == expected_view
+                  and graph.get('skinny_backstep') is True
+                  and graph.get('xor_after_backstep') is True)
+    backsteps = graph.get('backstep_count', 'UNKNOWN') if consistent else 'UNKNOWN'
+    view = graph.get('input_view', 'UNKNOWN') if consistent else 'UNKNOWN'
+    if not consistent:
+        pipeline = ('Pipeline: UNKNOWN — no consistent saved graph witnesses this run.')
+    elif mode == 'window':
+        pipeline = (
+            'Pipeline: one keyless public SKINNY backstep (inverse MixColumns, inverse '
+            'ShiftRows, round constant, inverse S-box on the key-free half) → '
+            'C0/C1/(C0 XOR C1) → cipher-agnostic fixed 9-slot local gather (i−4…i+4) → '
+            'stem → SharedM residual suffix and base+residual readout.')
+    else:
+        pipeline = (
+            'Pipeline: one keyless public SKINNY backstep (inverse MixColumns, inverse '
+            'ShiftRows, round constant, inverse S-box on the key-free half) → '
+            'C0/C1/(C0 XOR C1) → raw 3-channel stem → SharedM residual suffix and '
+            'base+residual readout.')
+    report = (
+        f'# SKINNY r8 capacity control ({mode})\n\n'
+        f'- Status: {status}\n- Graph: {graph.get("sha256", "UNKNOWN")}\n'
+        f'- Executed parameters: {graph.get("executed_parameter_count", "UNKNOWN")}\n'
+        f'- Input view: {view} (public backstep applications: {backsteps})\n'
+        f'- Persisted selected epoch: {selected}\n- TEST ACC / BCE: {score}\n\n'
+        f'{pipeline}\n\n'
+        + ('' if consistent else
+           'Design intent (unverified for this run): ')
+        + 'Reference arm: the historical single-pair structure-card M under this cycle\'s '
+        'own training loop. Both arms share the same pre-stem view (one public backstep '
+        'then C0/C1/XOR) and approximately the same executed parameter count; their '
+        'gathers and stem inputs differ. The capacity controls differ from M by the '
+        'structure-specific gather tables (M selects two of three stems through its '
+        'public-card router, the controls have a single stem), so this isolates '
+        'structure-plus-routing against capacity, not structure alone.\n\n'
+        'Protocol differences that remain: reduction to SKINNY r8 with a single input '
+        'difference, one ciphertext pair per decision, synthetic independently sampled '
+        'keys, a single initialization, and TEST was previously observed. The historical '
+        'M reference was trained under a different budget and selection protocol. '
+        'Results are exploratory and do not extend to full-round SKINNY.\n'
+    )
+    html = ('<!doctype html><html lang="en"><meta charset="utf-8">'
+            '<title>SKINNY capacity control</title><pre>' + escape(report) + '</pre></html>')
+    source = {k: saved[k] for k in ('run_id', 'run_ref', 'run_sha256')}
+    return {'report.md': report.encode(), 'index.html': html.encode(),
+            'source.json': canonical(dict(schema=1, **source)).encode()}

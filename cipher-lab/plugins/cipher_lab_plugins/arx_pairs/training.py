@@ -84,6 +84,7 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
     v1_relations = config.method == PUBLIC_RELATIONS_METHOD
     typed = config.method == TYPED_RELATIONS_METHOD
     local = config.method == LOCAL_STRUCTURAL_METHOD
+    capacity = config.capacity_mode is not None
     if local:
         from .local_structural import fixed_names as structural_fixed_names
         from .local_structural import initialize_arm, public_layout
@@ -94,7 +95,7 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
            or (typed and config.ciphers in (('PRESENT',), ('SKINNY',))))
     feistel = config.method == FEISTEL_RESNET_METHOD
     cham = config.method == CHAM_RESNET_METHOD
-    resnet = spn or feistel or cham or speck or local or config.method == RESNET_METHOD
+    resnet = spn or feistel or cham or speck or local or capacity or config.method == RESNET_METHOD
     recipe, source = config.to_dict(), store.source_snapshot()
     frozen = canonical(recipe)
     summary: dict[str, Any] = dict(method=config.method, fits=[], test={}, wiring={}, reason='',
@@ -191,7 +192,7 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
             return TASKS.index(task)
         if feistel:
             return ('SIMON', 'SIMECK').index(task.cipher)
-        if local:
+        if local or capacity:
             return 1 if task.cipher == 'PRESENT' else 3
         if spn:
             return ('PRESENT', 'SKINNY').index(task.cipher)
@@ -219,8 +220,8 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
 
     def check_fixed(model: Any, trusted: dict[str, Any]) -> None:
         state = dict(model.named_buffers())
-        if any(name not in state or (local and (state[name].shape != value.shape
-                                                 or state[name].dtype != value.dtype))
+        if any(name not in state or ((local or capacity) and (
+                   state[name].shape != value.shape or state[name].dtype != value.dtype))
                or not torch.equal(state[name].detach().cpu(), value)
                for name, value in trusted.items()):
             raise ValueError('FIXED_BUFFER_CHANGED')
@@ -240,12 +241,17 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                     public_layout(mode, task)
             task_index = domain(task)
             # Stable public sampling/shuffle domains, independent of subset selection.
-            train, labels, train_digest = panel(task, task_index, 0)
-            dev, dev_labels, dev_digest = panel(task, task_index, 1)
+            if not capacity:
+                train, labels, train_digest = panel(task, task_index, 0)
+                dev, dev_labels, dev_digest = panel(task, task_index, 1)
             for mode in config.modes:
-                timing = (meter.cumulative_budget(wall_seconds=LOCAL_FIT_WALL_SECONDS,
-                                                  cpu_seconds=LOCAL_FIT_CPU_SECONDS)
-                          if local else None)
+                timing = None
+                if local:
+                    timing = meter.cumulative_budget(wall_seconds=LOCAL_FIT_WALL_SECONDS,
+                                                     cpu_seconds=LOCAL_FIT_CPU_SECONDS)
+                elif capacity:
+                    timing = meter.cumulative_budget(wall_seconds=config.wall_seconds,
+                                                     cpu_seconds=config.cpu_seconds)
                 with timing if timing is not None else nullcontext():
                     slot = (f'{task.cipher}-r{task.rounds}-{mode}-best' if curriculum else
                             f'{task.cipher}-{mode}-best')
@@ -256,6 +262,17 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                         fixed_names = structural_fixed_names(mode)
                         summary['models'][slot] = graph
                         meter.check()
+                    elif capacity:
+                        from .raw_capacity import initialize_arm as initialize_capacity
+
+                        model, bound_forward, graph = initialize_capacity(
+                            mode, task, config.init_seed)
+                        fixed_names = frozenset(graph['fixed_buffers'])
+                        summary['models'][slot] = graph
+                        meter.check()
+                        # Check capacity before opening any saved binary panel for this fit.
+                        train, labels, train_digest = panel(task, task_index, 0)
+                        dev, dev_labels, dev_digest = panel(task, task_index, 1)
                     elif resnet:
                         relation_metadata = None
                         fixed_names = frozenset()
@@ -356,7 +373,7 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                         model.to(device=device, dtype=torch.float32)
                     if curriculum:
                         model.train()  # Previous best reload leaves eval, never frozen mid-chain.
-                    forward: Callable[..., Any] = bound_forward if local else model
+                    forward: Callable[..., Any] = bound_forward if local or capacity else model
                     if backstep:
                         def backstepped(bits: Any, _model: Any = model,
                                         _rounds: int = task.rounds) -> Any:
@@ -377,7 +394,7 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                     optimizers.append(optimizer)
                     fixed_states.append(trusted)
                     fit: dict[str, Any] = dict(id=slot, curves=[], best_epoch=None)
-                    if local:
+                    if local or capacity:
                         fit.update(mode=mode, graph_sha256=graph['sha256'], persisted_reload=None)
                     if curriculum:
                         fit.update(stage=f'r{task.rounds}', task=asdict(task),
@@ -403,7 +420,8 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                             try:
                                 loss = train_step(model, tensor(train[indices]),
                                     tensor(labels[indices]), task, optimizer, meter, device=device,
-                                    **({'forward': forward} if card or backstep or local else {}))
+                                    **({'forward': forward}
+                                       if card or backstep or local or capacity else {}))
                             except BaseException:
                                 after = cast(int, meter.snapshot()['completed_optimizer_updates'])
                                 delta = after - before
@@ -444,7 +462,7 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                     model.load_state_dict(state, strict=True)
                     check_fixed(model, trusted)
                     model.eval()
-                    if curriculum or relations or local:
+                    if curriculum or relations or local or capacity:
                         fit['persisted_reload'] = dict(ref=ref, sha256=model_sha, epoch=best.epoch)
                     if curriculum:
                         upstream_sha = model_sha

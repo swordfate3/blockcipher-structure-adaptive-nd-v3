@@ -31,7 +31,8 @@ if TYPE_CHECKING:
 
 
 def _source(*, saved_panels: bool = False, spn_panels: bool = False,
-            curriculum_panels: bool = False, local_structural: bool = False) -> dict[str, str]:
+            curriculum_panels: bool = False, local_structural: bool = False,
+            raw_capacity: bool = False) -> dict[str, str]:
     from hashlib import sha256
 
     from cipher_lab_plugins.innovation1.source import no_reparse, source_identity
@@ -43,6 +44,10 @@ def _source(*, saved_panels: bool = False, spn_panels: bool = False,
         if not spn_panels or saved_panels or curriculum_panels:
             raise ValueError('INVALID_SOURCE_CLOSURE')
         names += ('local_structural', 'structural_report')
+    if raw_capacity:
+        if not spn_panels or saved_panels or curriculum_panels or local_structural:
+            raise ValueError('INVALID_SOURCE_CLOSURE')
+        names += ('raw_capacity',)
     for name in names:
         path = no_reparse(Path(__file__).absolute().parent / f'{name}.py')
         result[f'cipher_lab_plugins/arx_pairs/{name}.py'] = sha256(path.read_bytes()).hexdigest()
@@ -73,10 +78,11 @@ def _run(config: Config, root: Path, run_id: str) -> int:
     curriculum = config.method == SPECK_CURRICULUM_METHOD
     relations = config.method in (PUBLIC_RELATIONS_METHOD, TYPED_RELATIONS_METHOD)
     local = config.method == LOCAL_STRUCTURAL_METHOD
+    capacity = config.capacity_mode is not None
     backstep = config.method == BACKSTEP_RESNET_METHOD
     spn = config.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD, SPECK_RESNET_METHOD)
     feistel = config.method == FEISTEL_RESNET_METHOD
-    spn_panels = spn or feistel or relations or local
+    spn_panels = spn or feistel or relations or local or capacity
     resnet = curriculum or spn_panels or config.method in (RESNET_METHOD, CHAM_RESNET_METHOD)
     panels: SavedPanels | SpnSavedPanels | CurriculumPanels | None = None
     if curriculum:
@@ -113,7 +119,8 @@ def _run(config: Config, root: Path, run_id: str) -> int:
     store = RunStore.claim(root, run_id, output_bytes=config.output_bytes, needs_models=True,
                            model_slots=slots,
                            source_supplier=(lambda: _source(spn_panels=True, local_structural=True))
-                           if local else (lambda: _source(curriculum_panels=True)) if curriculum
+                           if local else (lambda: _source(spn_panels=True, raw_capacity=True))
+                           if capacity else (lambda: _source(curriculum_panels=True)) if curriculum
                            else (lambda: _source(spn_panels=True)) if spn_panels
                            else (lambda: _source(saved_panels=True)) if resnet
                            else _source)
@@ -131,6 +138,9 @@ def _run(config: Config, root: Path, run_id: str) -> int:
         if local:
             from .structural_report import render_local_structural
             render = render_local_structural
+        elif capacity:
+            from .raw_capacity import render_raw_capacity
+            render = render_raw_capacity
         else:
             render = (render_public_relations if relations else
                       render_speck_curriculum if curriculum else

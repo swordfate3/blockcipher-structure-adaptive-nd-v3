@@ -29,6 +29,7 @@ from .config import (
     FEISTEL_RESNET_METHOD,
     LOCAL_STRUCTURAL_METHOD,
     PUBLIC_RELATIONS_METHOD,
+    RAW_CAPACITY_METHODS,
     SPECK_RESNET_METHOD,
     SPN_RESNET_METHOD,
     TYPED_RELATIONS_METHOD,
@@ -203,13 +204,16 @@ class SpnSavedPanels:
                 or (typed and config.ciphers == ('SPECK',))):
             return cls._bind_speck(config, destination_root, destination_id)
         local = config.method == LOCAL_STRUCTURAL_METHOD
-        strict = typed or local
+        capacity = config.capacity_mode is not None
+        strict = typed or local or capacity
         backstep = config.method == BACKSTEP_RESNET_METHOD
         feistel = config.method == FEISTEL_RESNET_METHOD
-        _require(config.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD,
+        _require(any(config.method == name for name in (
+                                   SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD,
                                    FEISTEL_RESNET_METHOD, TYPED_RELATIONS_METHOD,
-                                   LOCAL_STRUCTURAL_METHOD)
-                 and (not backstep or config.ciphers == ('SKINNY',)) and len(config.tasks) == 1
+                                   LOCAL_STRUCTURAL_METHOD, *RAW_CAPACITY_METHODS))
+                 and (not (backstep or capacity) or config.ciphers == ('SKINNY',))
+                 and len(config.tasks) == 1
                  and config.ciphers in ((('SIMON',), ('SIMECK',)) if feistel else
                                         (('PRESENT',), ('SKINNY',)))
                  and config.source_run_id == M_ID and config.source_run_sha256 == M_PIN.sha256
