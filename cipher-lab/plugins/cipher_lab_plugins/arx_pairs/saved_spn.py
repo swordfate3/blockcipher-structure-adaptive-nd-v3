@@ -33,6 +33,7 @@ from .config import (
     SPECK_RESNET_METHOD,
     SPN_RESNET_METHOD,
     TYPED_RELATIONS_METHOD,
+    WORD_CAPACITY_METHOD,
     Config,
 )
 
@@ -200,7 +201,7 @@ class SpnSavedPanels:
     @classmethod
     def bind(cls, config: Config, destination_root: Path, destination_id: str) -> SpnSavedPanels:
         typed = config.method == TYPED_RELATIONS_METHOD
-        if (config.method in (SPECK_RESNET_METHOD, PUBLIC_RELATIONS_METHOD)
+        if (config.method in (SPECK_RESNET_METHOD, PUBLIC_RELATIONS_METHOD, WORD_CAPACITY_METHOD)
                 or (typed and config.ciphers == ('SPECK',))):
             return cls._bind_speck(config, destination_root, destination_id)
         local = config.method == LOCAL_STRUCTURAL_METHOD
@@ -364,7 +365,8 @@ class SpnSavedPanels:
         """One fixed single-SPECK M JSON; no A/K, source model or logits access."""
         typed = config.method == TYPED_RELATIONS_METHOD
         relations = config.method == PUBLIC_RELATIONS_METHOD or typed
-        if relations:
+        word_capacity = config.method == WORD_CAPACITY_METHOD
+        if relations or word_capacity:
             source_id, source_root, owner_pin = SPECK_R7_ID, SPECK_R7_ROOT, SPECK_R7_PIN
             source_recipe = SPECK_R7_DIFFALIGN
             pins = SPECK_R7_TRAIN, SPECK_R7_DEV, SPECK_R7_TEST
@@ -397,7 +399,7 @@ class SpnSavedPanels:
             training['dev_groups'], training['test_groups']))
         best = summary['persisted_reload']
         _require(canonical(best) == canonical(summary['best']))
-        if not relations:
+        if not (relations or word_capacity):
             curves = summary['curves']
             model = record['artifacts']['model/M-best.pt']  # JSON only.
             _require(set(summary['models']) == {'M-best'}
@@ -444,7 +446,7 @@ class SpnSavedPanels:
             if split == 'test':
                 expected['best'] = best  # Private schema check only; never used to fit/score.
             refs.append((no_reparse(base / ref), pin, rows, canonical(expected)))
-            if relations:
+            if relations or word_capacity:
                 fields = ('ref', 'bytes', 'sha256', 'digest', 'groups', 'namespace', 'origin')
                 info = {name: info[name] for name in fields}
             panels[split] = dict(root=str(root), run_id=source_id, **info)
@@ -457,8 +459,11 @@ class SpnSavedPanels:
             comparison=('matched A/B/C, historical source is context only, exploratory'
                         if relations else
                         'matched-input, non-matched-budget exploratory, not blind'))
-        if not relations:
+        if not (relations or word_capacity):
             reuse.update(source=record['source'], baseline=baseline)
+        if word_capacity:
+            reuse.update(panel_rounds=7,
+                         comparison='same SPECK r7 panels as the 85k raw baseline, exploratory')
         return cls(((root, source_id),), tuple(refs), canonical(reuse))
 
     def panel(self, split: str) -> tuple[bytes, NDArray[np.uint8], NDArray[np.uint8], str]:

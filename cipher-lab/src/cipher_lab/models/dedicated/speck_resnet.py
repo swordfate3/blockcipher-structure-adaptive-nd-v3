@@ -57,18 +57,18 @@ def word_channels(bits: Tensor, *, block_words: int = 2) -> Tensor:
     return bits.reshape(bits.shape[0], 2 * block_words, 32)
 
 
-def _conv(in_channels: int, kernel: int) -> nn.Sequential:
+def _conv(in_channels: int, kernel: int, filters: int) -> nn.Sequential:
     return nn.Sequential(
-        nn.Conv1d(in_channels, 32, kernel, padding=kernel // 2, bias=True),
-        nn.BatchNorm1d(32, eps=.001, momentum=.01),
+        nn.Conv1d(in_channels, filters, kernel, padding=kernel // 2, bias=True),
+        nn.BatchNorm1d(filters, eps=.001, momentum=.01),
         nn.ReLU(),
     )
 
 
 class _Residual(nn.Module):
-    def __init__(self) -> None:
+    def __init__(self, filters: int) -> None:
         super().__init__()
-        self.layers = nn.Sequential(_conv(32, 3), _conv(32, 3))
+        self.layers = nn.Sequential(_conv(filters, 3, filters), _conv(filters, 3, filters))
 
     def forward(self, inputs: Tensor) -> Tensor:
         return inputs + cast(Tensor, self.layers(inputs))
@@ -77,17 +77,21 @@ class _Residual(nn.Module):
 class WordResNet(nn.Module):
     """Word-aligned graph: 85,025 parameters by default, 85,153 for 128 bits."""
 
-    def __init__(self, *, block_words: int = 2) -> None:
+    def __init__(self, *, block_words: int = 2, filters: int = 32, head_hidden: int = 64) -> None:
         _validate_block_words(block_words)
+        if (type(filters) is not int or not 32 <= filters <= 512
+                or type(head_hidden) is not int or not 8 <= head_hidden <= 512):
+            raise ValueError('WORD_RESNET_CAPACITY')
         super().__init__()
         self.block_words = block_words
-        self.stem = _conv(2 * block_words, 1)
-        self.residual = nn.Sequential(*[_Residual() for _ in range(3)])
+        self.filters = filters
+        self.stem = _conv(2 * block_words, 1, filters)
+        self.residual = nn.Sequential(*[_Residual(filters) for _ in range(3)])
         self.head = nn.Sequential(
-            nn.Linear(1024, 64, bias=True),
-            nn.BatchNorm1d(64, eps=.001, momentum=.01),
+            nn.Linear(32 * filters, head_hidden, bias=True),
+            nn.BatchNorm1d(head_hidden, eps=.001, momentum=.01),
             nn.ReLU(),
-            nn.Linear(64, 1, bias=True),
+            nn.Linear(head_hidden, 1, bias=True),
         )
         self.reset_parameters()
 
@@ -103,7 +107,7 @@ class WordResNet(nn.Module):
 
     def forward(self, bits: Tensor) -> Tensor:
         hidden = self.residual(self.stem(word_channels(bits, block_words=self.block_words)))
-        flat = hidden.transpose(1, 2).reshape(bits.shape[0], 1024)
+        flat = hidden.transpose(1, 2).reshape(bits.shape[0], 32 * self.filters)
         return cast(Tensor, self.head(flat))
 
 

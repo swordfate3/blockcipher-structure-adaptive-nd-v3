@@ -57,6 +57,7 @@ from .config import (
     SPN_RESNET_METHOD,
     TASKS,
     TYPED_RELATIONS_METHOD,
+    WORD_CAPACITY_METHOD,
     Config,
     Task,
 )
@@ -84,6 +85,7 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
     v1_relations = config.method == PUBLIC_RELATIONS_METHOD
     typed = config.method == TYPED_RELATIONS_METHOD
     local = config.method == LOCAL_STRUCTURAL_METHOD
+    word_capacity = config.method == WORD_CAPACITY_METHOD
     capacity = config.capacity_mode is not None
     if local:
         from .local_structural import fixed_names as structural_fixed_names
@@ -186,7 +188,7 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
         return bits, labels, digest
 
     def domain(task: Task) -> int:
-        if speck:
+        if speck or word_capacity:
             return 0
         if cham:
             return TASKS.index(task)
@@ -263,10 +265,16 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                         summary['models'][slot] = graph
                         meter.check()
                     elif capacity:
-                        from .raw_capacity import initialize_arm as initialize_capacity
+                        if word_capacity:
+                            from .word_capacity import initialize_arm as initialize_word_capacity
 
-                        model, bound_forward, graph = initialize_capacity(
-                            mode, task, config.init_seed)
+                            model, bound_forward, graph = initialize_word_capacity(
+                                mode, task, config.init_seed)
+                        else:
+                            from .raw_capacity import initialize_arm as initialize_capacity
+
+                            model, bound_forward, graph = initialize_capacity(
+                                mode, task, config.init_seed)
                         fixed_names = frozenset(graph['fixed_buffers'])
                         summary['models'][slot] = graph
                         meter.check()

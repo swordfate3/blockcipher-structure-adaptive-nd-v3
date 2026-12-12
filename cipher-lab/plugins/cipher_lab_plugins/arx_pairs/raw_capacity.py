@@ -10,6 +10,7 @@ from typing import Any, cast
 
 import torch
 from cipher_lab_plugins.innovation1.checkpoint import canonical
+from cipher_lab_plugins.innovation1.layout_probe import layout
 from torch import Tensor, nn
 
 from cipher_lab.models.raw_capacity_resnet import RawCapacityResNet
@@ -26,7 +27,13 @@ EXECUTED_TARGET = 1_074_261
 CAPACITY_TOLERANCE_DENOMINATOR = 400
 # head_hidden solved per input path so total parameters match the executed target.
 # raw 3-channel stem: 1,076,008 (+0.163%); window 27-channel stem: 1,072,166 (-0.195%).
-HEAD_HIDDEN = {'raw': 67, 'window': 66}
+HEAD_HIDDEN = {'raw': 67, 'window': 66, 'structure': 66}
+SKINNY_COLUMN_SHA256 = '227afc280e23f090ee6cb1e4a95a83af527bc49f09d852ed783bb8536def2418'
+INPUT_VIEWS = {
+    'raw': 'pair-bits-3ch-after-public-backstep',
+    'window': 'fixed-local-9slot-agnostic-after-public-backstep',
+    'structure': 'skinny-column-9slot-after-public-backstep',
+}
 SPEC = SharedMSpec(96, 96, 8, (3, 5, 7, 9, 11), 64, 16)
 
 
@@ -42,15 +49,29 @@ def spec_for(mode: str) -> SharedMSpec:
     return replace(SPEC, head_hidden=HEAD_HIDDEN[mode])
 
 
+def _table_sha256(table: tuple[tuple[int, ...], ...]) -> str:
+    return sha256(pack('<576q', *(i for row in table for i in row))).hexdigest()
+
+
+def _skinny_column_table() -> tuple[tuple[int, ...], ...]:
+    indices = layout.nibble_indices('column')
+    if indices.shape != (64, 9) or indices.dtype != torch.int64:
+        raise ValueError('SKINNY_COLUMN_TABLE')
+    table = tuple(tuple(row) for row in indices.tolist())
+    if _table_sha256(table) != SKINNY_COLUMN_SHA256:
+        raise ValueError('SKINNY_COLUMN_TABLE')
+    return table
+
+
 def assemble(mode: str, task: Task) -> tuple[nn.Module, Callable[[Tensor], Tensor], dict[str, Any]]:
     if mode not in RAW_CAPACITY_METHODS.values() or task != SKINNY_TASK:
         raise ValueError('INVALID_RAW_CAPACITY_ARM')
-    window = mode == 'window'
     spec = spec_for(mode)
-    table = generic_table('local') if window else None
-    model = RawCapacityResNet(spec, channels_in=27 if window else 3, table=table)
+    table = (_skinny_column_table() if mode == 'structure' else
+             generic_table('local') if mode == 'window' else None)
+    model = RawCapacityResNet(spec, channels_in=27 if table is not None else 3, table=table)
     parameters = sum(p.numel() for p in model.parameters())
-    names = {'indices'} if window else set()
+    names = {'indices'} if table is not None else set()
     buffers = dict(model.named_buffers())
     state = model.state_dict()
     if buffers.keys() != names or not names <= state.keys():
@@ -58,12 +79,10 @@ def assemble(mode: str, task: Task) -> tuple[nn.Module, Callable[[Tensor], Tenso
     graph = dict(
         architecture='raw-capacity-resnet-v1', mode=mode,
         parameter_count=parameters, executed_parameter_count=parameters,
-        input_view=('fixed-local-9slot-agnostic-after-public-backstep' if window
-                    else 'pair-bits-3ch-after-public-backstep'),
+        input_view=INPUT_VIEWS[mode],
         skinny_backstep=True, backstep_rounds=task.rounds, backstep_count=1,
         xor_after_backstep=True,
-        table_sha256=(sha256(pack('<576q', *(i for row in table for i in row))).hexdigest()
-                      if table is not None else None),
+        table_sha256=_table_sha256(table) if table is not None else None,
         head_hidden=spec.head_hidden, suffix_kernels=spec.suffix_kernels,
         executed_target=EXECUTED_TARGET,
         capacity_tolerance=dict(numerator=1, denominator=CAPACITY_TOLERANCE_DENOMINATOR),
@@ -72,6 +91,8 @@ def assemble(mode: str, task: Task) -> tuple[nn.Module, Callable[[Tensor], Tenso
         mutable_state={name: dict(shape=list(value.shape), dtype=str(value.dtype))
                        for name, value in state.items() if name not in names},
     )
+    if mode == 'structure':
+        graph['structure_table'] = 'skinny-column'
     graph['sha256'] = sha256(canonical(graph).encode()).hexdigest()
     rounds = task.rounds
 
@@ -118,14 +139,16 @@ def render_raw_capacity(saved: dict[str, Any]) -> dict[str, bytes]:
     saved_graph = bool(graph)
     # Exact per-arm view string and a real integer count: a graph that names the other
     # arm's view, or carries a truthy non-integer count, must not be presented as fact.
-    expected_view = ('fixed-local-9slot-agnostic-after-public-backstep' if mode == 'window'
-                     else 'pair-bits-3ch-after-public-backstep')
+    expected_view = INPUT_VIEWS.get(mode, INPUT_VIEWS['raw'])
     count = graph.get('backstep_count')
     consistent = (saved_graph and graph.get('mode') == mode
                   and type(count) is int and count == 1
                   and graph.get('input_view') == expected_view
                   and graph.get('skinny_backstep') is True
-                  and graph.get('xor_after_backstep') is True)
+                  and graph.get('xor_after_backstep') is True
+                  and (mode != 'structure' or (
+                      graph.get('structure_table') == 'skinny-column'
+                      and graph.get('table_sha256') == SKINNY_COLUMN_SHA256)))
     backsteps = graph.get('backstep_count', 'UNKNOWN') if consistent else 'UNKNOWN'
     view = graph.get('input_view', 'UNKNOWN') if consistent else 'UNKNOWN'
     if not consistent:
@@ -136,12 +159,31 @@ def render_raw_capacity(saved: dict[str, Any]) -> dict[str, bytes]:
             'ShiftRows, round constant, inverse S-box on the key-free half) → '
             'C0/C1/(C0 XOR C1) → cipher-agnostic fixed 9-slot local gather (i−4…i+4) → '
             'stem → SharedM residual suffix and base+residual readout.')
+    elif mode == 'structure':
+        pipeline = (
+            'Pipeline: one keyless public SKINNY backstep → C0/C1/(C0 XOR C1) → '
+            'SKINNY column-scan 9-slot gather → 27-channel stem → '
+            'SharedM residual suffix and base+residual readout.')
     else:
         pipeline = (
             'Pipeline: one keyless public SKINNY backstep (inverse MixColumns, inverse '
             'ShiftRows, round constant, inverse S-box on the key-free half) → '
             'C0/C1/(C0 XOR C1) → raw 3-channel stem → SharedM residual suffix and '
             'base+residual readout.')
+    comparison = (
+        'Reference arm: the window capacity control uses the same 27-channel stem, '
+        'suffix, head and parameter count. The SKINNY column scan replaces its '
+        'cipher-agnostic 9-slot local gather. The historical structure-card M has '
+        'multiple stems and public routing.\n\n'
+        if mode == 'structure' else
+        'Reference arm: the historical single-pair structure-card M under this cycle\'s '
+        'own training loop. Both arms share the same pre-stem view (one public backstep '
+        'then C0/C1/XOR) and approximately the same executed parameter count; their '
+        'gathers and stem inputs differ. The capacity controls differ from M by the '
+        'structure-specific gather tables (M selects two of three stems through its '
+        'public-card router, the controls have a single stem), so this isolates '
+        'structure-plus-routing against capacity, not structure alone.\n\n'
+    )
     report = (
         f'# SKINNY r8 capacity control ({mode})\n\n'
         f'- Status: {status}\n- Graph: {graph.get("sha256", "UNKNOWN")}\n'
@@ -151,14 +193,8 @@ def render_raw_capacity(saved: dict[str, Any]) -> dict[str, bytes]:
         f'{pipeline}\n\n'
         + ('' if consistent else
            'Design intent (unverified for this run): ')
-        + 'Reference arm: the historical single-pair structure-card M under this cycle\'s '
-        'own training loop. Both arms share the same pre-stem view (one public backstep '
-        'then C0/C1/XOR) and approximately the same executed parameter count; their '
-        'gathers and stem inputs differ. The capacity controls differ from M by the '
-        'structure-specific gather tables (M selects two of three stems through its '
-        'public-card router, the controls have a single stem), so this isolates '
-        'structure-plus-routing against capacity, not structure alone.\n\n'
-        'Protocol differences that remain: reduction to SKINNY r8 with a single input '
+        + comparison
+        + 'Protocol differences that remain: reduction to SKINNY r8 with a single input '
         'difference, one ciphertext pair per decision, synthetic independently sampled '
         'keys, a single initialization, and TEST was previously observed. The historical '
         'M reference was trained under a different budget and selection protocol. '

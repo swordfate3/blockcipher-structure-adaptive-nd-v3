@@ -20,6 +20,7 @@ from .config import (
     SPECK_RESNET_METHOD,
     SPN_RESNET_METHOD,
     TYPED_RELATIONS_METHOD,
+    WORD_CAPACITY_METHOD,
     Config,
     parse,
 )
@@ -32,7 +33,7 @@ if TYPE_CHECKING:
 
 def _source(*, saved_panels: bool = False, spn_panels: bool = False,
             curriculum_panels: bool = False, local_structural: bool = False,
-            raw_capacity: bool = False) -> dict[str, str]:
+            raw_capacity: bool = False, word_capacity: bool = False) -> dict[str, str]:
     from hashlib import sha256
 
     from cipher_lab_plugins.innovation1.source import no_reparse, source_identity
@@ -44,10 +45,13 @@ def _source(*, saved_panels: bool = False, spn_panels: bool = False,
         if not spn_panels or saved_panels or curriculum_panels:
             raise ValueError('INVALID_SOURCE_CLOSURE')
         names += ('local_structural', 'structural_report')
-    if raw_capacity:
-        if not spn_panels or saved_panels or curriculum_panels or local_structural:
+    if raw_capacity or word_capacity:
+        if (not spn_panels or saved_panels or curriculum_panels or local_structural
+                or (raw_capacity and word_capacity)):
             raise ValueError('INVALID_SOURCE_CLOSURE')
         names += ('raw_capacity',)
+        if word_capacity:
+            names += ('word_capacity',)
     for name in names:
         path = no_reparse(Path(__file__).absolute().parent / f'{name}.py')
         result[f'cipher_lab_plugins/arx_pairs/{name}.py'] = sha256(path.read_bytes()).hexdigest()
@@ -78,6 +82,7 @@ def _run(config: Config, root: Path, run_id: str) -> int:
     curriculum = config.method == SPECK_CURRICULUM_METHOD
     relations = config.method in (PUBLIC_RELATIONS_METHOD, TYPED_RELATIONS_METHOD)
     local = config.method == LOCAL_STRUCTURAL_METHOD
+    word_capacity = config.method == WORD_CAPACITY_METHOD
     capacity = config.capacity_mode is not None
     backstep = config.method == BACKSTEP_RESNET_METHOD
     spn = config.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD, SPECK_RESNET_METHOD)
@@ -119,7 +124,8 @@ def _run(config: Config, root: Path, run_id: str) -> int:
     store = RunStore.claim(root, run_id, output_bytes=config.output_bytes, needs_models=True,
                            model_slots=slots,
                            source_supplier=(lambda: _source(spn_panels=True, local_structural=True))
-                           if local else (lambda: _source(spn_panels=True, raw_capacity=True))
+                           if local else (lambda: _source(spn_panels=True,
+                               raw_capacity=not word_capacity, word_capacity=word_capacity))
                            if capacity else (lambda: _source(curriculum_panels=True)) if curriculum
                            else (lambda: _source(spn_panels=True)) if spn_panels
                            else (lambda: _source(saved_panels=True)) if resnet
@@ -138,6 +144,9 @@ def _run(config: Config, root: Path, run_id: str) -> int:
         if local:
             from .structural_report import render_local_structural
             render = render_local_structural
+        elif word_capacity:
+            from .word_capacity import render_word_capacity
+            render = render_word_capacity
         elif capacity:
             from .raw_capacity import render_raw_capacity
             render = render_raw_capacity

@@ -16,8 +16,12 @@ SPECK_RESNET_METHOD = 'speck-resnet-pairs-src-v1'
 PUBLIC_RELATIONS_METHOD = 'public-relations-resnet-src-v1'
 TYPED_RELATIONS_METHOD = 'public-relations-resnet-src-v2'
 LOCAL_STRUCTURAL_METHOD = 'local-structural-spn-src-v1'
-RAW_CAPACITY_METHODS: dict[str, Literal['raw', 'window']] = {
-    'raw-capacity-resnet-src-v1': 'raw', 'window-capacity-resnet-src-v1': 'window'}
+WORD_CAPACITY_METHOD = 'word-capacity-resnet-src-v1'
+RAW_CAPACITY_METHODS: dict[str, Literal['raw', 'window', 'structure']] = {
+    'raw-capacity-resnet-src-v1': 'raw',
+    'window-capacity-resnet-src-v1': 'window',
+    'structure-capacity-resnet-src-v1': 'structure',
+}
 RAW_CAPACITY_METHOD = 'raw-capacity-resnet-src-v1'
 LOCAL_STRUCTURAL_MODES: tuple[Literal['legacy', 'structural', 'miswired'], ...] = (
     'legacy', 'structural', 'miswired')
@@ -78,8 +82,10 @@ class Config:
     source_run_sha256: str | None = None
 
     @property
-    def capacity_mode(self) -> Literal['raw', 'window'] | None:
+    def capacity_mode(self) -> Literal['raw', 'window', 'structure', 'capacity'] | None:
         """The capacity-control arm encoded by the method name; no extra recipe field."""
+        if self.method == WORD_CAPACITY_METHOD:
+            return 'capacity'
         # Equality scan, not a mapping lookup: an unhashable str subclass must reach the
         # same rejection path the old tuple whitelist used.
         for name, arm in RAW_CAPACITY_METHODS.items():
@@ -89,7 +95,8 @@ class Config:
 
     @property
     def modes(self) -> tuple[Literal['generic', 'wired', 'card', 'resnet', 'raw', 'window',
-                                      'relation', 'miswired', 'legacy', 'structural'], ...]:
+                                      'relation', 'miswired', 'legacy', 'structural',
+                                      'structure', 'capacity'], ...]:
         arm = self.capacity_mode
         if arm is not None:
             return (arm,)
@@ -105,6 +112,10 @@ class Config:
 
     @property
     def tasks(self) -> tuple[Task, ...]:
+        if self.method == WORD_CAPACITY_METHOD:
+            if self.ciphers != ('SPECK',):
+                raise ValueError('INVALID_CONFIG')
+            return (TASKS[0],)
         if self.capacity_mode is not None:
             if self.ciphers != ('SKINNY',):
                 raise ValueError('INVALID_CONFIG')
@@ -160,8 +171,10 @@ def parse(value: object) -> Config:
     # Equality-based capacity detection: a set-like mapping lookup would raise TypeError
     # for unhashable str subclasses where the old tuple whitelist raised ValueError, and
     # would also miss UserString, which the old equality checks accepted.
-    capacity = any(method == name for name in RAW_CAPACITY_METHODS)
-    if capacity and value.get('ciphers') not in (['SKINNY'], ('SKINNY',)):
+    skinny_capacity = any(method == name for name in RAW_CAPACITY_METHODS)
+    word_capacity = method == WORD_CAPACITY_METHOD
+    capacity = skinny_capacity or word_capacity
+    if skinny_capacity and value.get('ciphers') not in (['SKINNY'], ('SKINNY',)):
         raise ValueError('INVALID_CONFIG')
     local = method == LOCAL_STRUCTURAL_METHOD
     if (local or capacity) and set(value) != config_fields - {
@@ -171,10 +184,10 @@ def parse(value: object) -> Config:
     resnet = method == RESNET_METHOD
     cham = method == CHAM_RESNET_METHOD
     backstep = method == BACKSTEP_RESNET_METHOD
-    spn = method == SPN_RESNET_METHOD or backstep or local or capacity
+    spn = method == SPN_RESNET_METHOD or backstep or local or skinny_capacity
     feistel = method == FEISTEL_RESNET_METHOD
-    speck = any(method == name for name in (SPECK_RESNET_METHOD, SPECK_CURRICULUM_METHOD,
-                                            PUBLIC_RELATIONS_METHOD))
+    speck = word_capacity or any(method == name for name in (
+        SPECK_RESNET_METHOD, SPECK_CURRICULUM_METHOD, PUBLIC_RELATIONS_METHOD))
     typed = method == TYPED_RELATIONS_METHOD
     names = (tuple(t.cipher for t in TYPED_TASKS) if typed else
              ('SPECK',) if speck else ('SIMON', 'SIMECK') if feistel else
@@ -234,7 +247,7 @@ def parse(value: object) -> Config:
                 BACKSTEP_RESNET_METHOD, FEISTEL_RESNET_METHOD,
                 CHAM_RESNET_METHOD, SPECK_RESNET_METHOD,
                 SPECK_CURRICULUM_METHOD, PUBLIC_RELATIONS_METHOD,
-                TYPED_RELATIONS_METHOD, LOCAL_STRUCTURAL_METHOD,
+                TYPED_RELATIONS_METHOD, LOCAL_STRUCTURAL_METHOD, WORD_CAPACITY_METHOD,
                 *RAW_CAPACITY_METHODS))
             or config.namespace != config.method
             or config.device not in ('cpu', 'cuda:0')):
@@ -260,7 +273,8 @@ def parse(value: object) -> Config:
     if (local or capacity) and (
             config.device != 'cuda:0'
             or (config.train, config.dev, config.test) != (9_000_000, 1_000_000, 262_144)
-            or (config.epochs, config.batch, config.eval_batch) != (20, 5000, 512)
+            or (config.epochs, config.batch, config.eval_batch)
+                != (10 if word_capacity else 20, 5000, 512)
             or (config.init_seed, config.sample_seed, config.shuffle_seed)
                 != (26111741, 26111742, 26111743)
             or config.lr != .001
