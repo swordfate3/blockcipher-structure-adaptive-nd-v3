@@ -1,6 +1,6 @@
 {
-  "method": "word-capacity-resnet-src-v1",
-  "namespace": "word-capacity-resnet-src-v1",
+  "method": "word-capacity-speck-src-v1",
+  "namespace": "word-capacity-speck-src-v1",
   "ciphers": [
     "SPECK"
   ],

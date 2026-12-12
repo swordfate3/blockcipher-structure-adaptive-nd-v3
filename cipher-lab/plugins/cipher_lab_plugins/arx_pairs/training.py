@@ -57,7 +57,6 @@ from .config import (
     SPN_RESNET_METHOD,
     TASKS,
     TYPED_RELATIONS_METHOD,
-    WORD_CAPACITY_METHOD,
     Config,
     Task,
 )
@@ -85,8 +84,9 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
     v1_relations = config.method == PUBLIC_RELATIONS_METHOD
     typed = config.method == TYPED_RELATIONS_METHOD
     local = config.method == LOCAL_STRUCTURAL_METHOD
-    word_capacity = config.method == WORD_CAPACITY_METHOD
-    capacity = config.capacity_mode is not None
+    capacity_mode = config.capacity_mode
+    word_capacity = capacity_mode == 'capacity'
+    capacity = capacity_mode is not None
     if local:
         from .local_structural import fixed_names as structural_fixed_names
         from .local_structural import initialize_arm, public_layout

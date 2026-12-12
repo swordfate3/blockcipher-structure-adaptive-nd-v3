@@ -27,12 +27,14 @@ EXECUTED_TARGET = 1_074_261
 CAPACITY_TOLERANCE_DENOMINATOR = 400
 # head_hidden solved per input path so total parameters match the executed target.
 # raw 3-channel stem: 1,076,008 (+0.163%); window 27-channel stem: 1,072,166 (-0.195%).
-HEAD_HIDDEN = {'raw': 67, 'window': 66, 'structure': 66}
+HEAD_HIDDEN = {'raw': 67, 'window': 66, 'structure': 66, 'word': 66}
 SKINNY_COLUMN_SHA256 = '227afc280e23f090ee6cb1e4a95a83af527bc49f09d852ed783bb8536def2418'
+WORD_TABLE_SHA256 = '986953c34a7a4234a5cf7558d0f69e40a225ae46ffb21ff0a40ed7983d2c3e29'
 INPUT_VIEWS = {
     'raw': 'pair-bits-3ch-after-public-backstep',
     'window': 'fixed-local-9slot-agnostic-after-public-backstep',
     'structure': 'skinny-column-9slot-after-public-backstep',
+    'word': 'word-aligned-9slot-after-public-backstep',
 }
 SPEC = SharedMSpec(96, 96, 8, (3, 5, 7, 9, 11), 64, 16)
 
@@ -67,8 +69,19 @@ def assemble(mode: str, task: Task) -> tuple[nn.Module, Callable[[Tensor], Tenso
     if mode not in RAW_CAPACITY_METHODS.values() or task != SKINNY_TASK:
         raise ValueError('INVALID_RAW_CAPACITY_ARM')
     spec = spec_for(mode)
-    table = (_skinny_column_table() if mode == 'structure' else
-             generic_table('local') if mode == 'window' else None)
+    if mode == 'raw':
+        table = None
+    elif mode == 'window':
+        table = generic_table('local')
+    elif mode == 'structure':
+        table = _skinny_column_table()
+    elif mode == 'word':
+        table = generic_table('word', 64)
+    else:
+        raise ValueError('INVALID_RAW_CAPACITY_ARM')
+    table_sha256 = _table_sha256(table) if table is not None else None
+    if mode == 'word' and table_sha256 != WORD_TABLE_SHA256:
+        raise ValueError('WORD_TABLE_IDENTITY')
     model = RawCapacityResNet(spec, channels_in=27 if table is not None else 3, table=table)
     parameters = sum(p.numel() for p in model.parameters())
     names = {'indices'} if table is not None else set()
@@ -82,7 +95,7 @@ def assemble(mode: str, task: Task) -> tuple[nn.Module, Callable[[Tensor], Tenso
         input_view=INPUT_VIEWS[mode],
         skinny_backstep=True, backstep_rounds=task.rounds, backstep_count=1,
         xor_after_backstep=True,
-        table_sha256=_table_sha256(table) if table is not None else None,
+        table_sha256=table_sha256,
         head_hidden=spec.head_hidden, suffix_kernels=spec.suffix_kernels,
         executed_target=EXECUTED_TARGET,
         capacity_tolerance=dict(numerator=1, denominator=CAPACITY_TOLERANCE_DENOMINATOR),
@@ -93,6 +106,8 @@ def assemble(mode: str, task: Task) -> tuple[nn.Module, Callable[[Tensor], Tenso
     )
     if mode == 'structure':
         graph['structure_table'] = 'skinny-column'
+    elif mode == 'word':
+        graph['structure_table'] = 'generic-word-32'
     graph['sha256'] = sha256(canonical(graph).encode()).hexdigest()
     rounds = task.rounds
 
@@ -148,7 +163,11 @@ def render_raw_capacity(saved: dict[str, Any]) -> dict[str, bytes]:
                   and graph.get('xor_after_backstep') is True
                   and (mode != 'structure' or (
                       graph.get('structure_table') == 'skinny-column'
-                      and graph.get('table_sha256') == SKINNY_COLUMN_SHA256)))
+                      and graph.get('table_sha256') == SKINNY_COLUMN_SHA256))
+                  and (mode != 'word' or (
+                      graph.get('structure_table') == 'generic-word-32'
+                      and graph.get('table_sha256') == WORD_TABLE_SHA256
+                      and graph.get('backstep_rounds') == 8)))
     backsteps = graph.get('backstep_count', 'UNKNOWN') if consistent else 'UNKNOWN'
     view = graph.get('input_view', 'UNKNOWN') if consistent else 'UNKNOWN'
     if not consistent:
@@ -164,6 +183,11 @@ def render_raw_capacity(saved: dict[str, Any]) -> dict[str, bytes]:
             'Pipeline: one keyless public SKINNY backstep → C0/C1/(C0 XOR C1) → '
             'SKINNY column-scan 9-slot gather → 27-channel stem → '
             'SharedM residual suffix and base+residual readout.')
+    elif mode == 'word':
+        pipeline = (
+            'Pipeline: one keyless public SKINNY backstep → C0/C1/(C0 XOR C1) → '
+            'generic word-aligned 9-slot gather → 27-channel stem → '
+            'SharedM residual suffix and base+residual readout.')
     else:
         pipeline = (
             'Pipeline: one keyless public SKINNY backstep (inverse MixColumns, inverse '
@@ -176,6 +200,10 @@ def render_raw_capacity(saved: dict[str, Any]) -> dict[str, bytes]:
         'cipher-agnostic 9-slot local gather. The historical structure-card M has '
         'multiple stems and public routing.\n\n'
         if mode == 'structure' else
+        'Reference arms: window and structure use the same 27-channel stem, suffix, '
+        'head and parameter count. The generic word-aligned gather replaces the local '
+        'window or the SKINNY column scan.\n\n'
+        if mode == 'word' else
         'Reference arm: the historical single-pair structure-card M under this cycle\'s '
         'own training loop. Both arms share the same pre-stem view (one public backstep '
         'then C0/C1/XOR) and approximately the same executed parameter count; their '

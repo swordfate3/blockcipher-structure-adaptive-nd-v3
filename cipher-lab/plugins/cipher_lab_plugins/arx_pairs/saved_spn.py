@@ -33,7 +33,6 @@ from .config import (
     SPECK_RESNET_METHOD,
     SPN_RESNET_METHOD,
     TYPED_RELATIONS_METHOD,
-    WORD_CAPACITY_METHOD,
     Config,
 )
 
@@ -201,11 +200,13 @@ class SpnSavedPanels:
     @classmethod
     def bind(cls, config: Config, destination_root: Path, destination_id: str) -> SpnSavedPanels:
         typed = config.method == TYPED_RELATIONS_METHOD
-        if (config.method in (SPECK_RESNET_METHOD, PUBLIC_RELATIONS_METHOD, WORD_CAPACITY_METHOD)
+        capacity_mode = config.capacity_mode
+        if (config.method in (SPECK_RESNET_METHOD, PUBLIC_RELATIONS_METHOD)
+                or capacity_mode == 'capacity'
                 or (typed and config.ciphers == ('SPECK',))):
             return cls._bind_speck(config, destination_root, destination_id)
         local = config.method == LOCAL_STRUCTURAL_METHOD
-        capacity = config.capacity_mode is not None
+        capacity = capacity_mode is not None
         strict = typed or local or capacity
         backstep = config.method == BACKSTEP_RESNET_METHOD
         feistel = config.method == FEISTEL_RESNET_METHOD
@@ -365,7 +366,7 @@ class SpnSavedPanels:
         """One fixed single-SPECK M JSON; no A/K, source model or logits access."""
         typed = config.method == TYPED_RELATIONS_METHOD
         relations = config.method == PUBLIC_RELATIONS_METHOD or typed
-        word_capacity = config.method == WORD_CAPACITY_METHOD
+        word_capacity = config.capacity_mode == 'capacity'
         if relations or word_capacity:
             source_id, source_root, owner_pin = SPECK_R7_ID, SPECK_R7_ROOT, SPECK_R7_PIN
             source_recipe = SPECK_R7_DIFFALIGN

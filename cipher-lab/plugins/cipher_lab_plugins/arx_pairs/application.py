@@ -20,7 +20,6 @@ from .config import (
     SPECK_RESNET_METHOD,
     SPN_RESNET_METHOD,
     TYPED_RELATIONS_METHOD,
-    WORD_CAPACITY_METHOD,
     Config,
     parse,
 )
@@ -82,8 +81,9 @@ def _run(config: Config, root: Path, run_id: str) -> int:
     curriculum = config.method == SPECK_CURRICULUM_METHOD
     relations = config.method in (PUBLIC_RELATIONS_METHOD, TYPED_RELATIONS_METHOD)
     local = config.method == LOCAL_STRUCTURAL_METHOD
-    word_capacity = config.method == WORD_CAPACITY_METHOD
-    capacity = config.capacity_mode is not None
+    capacity_mode = config.capacity_mode
+    word_capacity = capacity_mode == 'capacity'
+    capacity = capacity_mode is not None
     backstep = config.method == BACKSTEP_RESNET_METHOD
     spn = config.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD, SPECK_RESNET_METHOD)
     feistel = config.method == FEISTEL_RESNET_METHOD

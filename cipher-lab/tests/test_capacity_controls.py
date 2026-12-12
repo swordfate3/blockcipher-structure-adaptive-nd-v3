@@ -8,16 +8,20 @@ from dataclasses import asdict, replace
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
+from struct import pack
 from types import SimpleNamespace
 from typing import Any, NoReturn, cast
 
 import pytest
 from cipher_lab_plugins.arx_pairs.config import SKINNY_TASK, TASKS, Config, parse
 
-WORD_METHOD = 'word-capacity-resnet-src-v1'
+SPECK_WORD_METHOD = 'word-capacity-speck-src-v1'
+SKINNY_WORD_METHOD = 'word-capacity-skinny-src-v1'
 STRUCTURE_METHOD = 'structure-capacity-resnet-src-v1'
 WORD_CONFIG = 'word-capacity-speck-r7.json'
 STRUCTURE_CONFIG = 'structure-capacity-skinny-r8.json'
+SKINNY_WORD_CONFIG = 'word-capacity-skinny-r8.json'
+WORD_TABLE_SHA = '986953c34a7a4234a5cf7558d0f69e40a225ae46ffb21ff0a40ed7983d2c3e29'
 TABLE_SHA = '227afc280e23f090ee6cb1e4a95a83af527bc49f09d852ed783bb8536def2418'
 R7_ROOT = r'G:\lxy\shared-m-cipher-nd-runs\20261201-speck64-single-pair-r7-diffalign-01'
 R7_ID = 'innovation1-speck64-single-pair-r7-diffalign-20261201-01'
@@ -48,7 +52,7 @@ def test_static_legacy_config_identities() -> None:
     recipes: dict[str, object] = {}
     fields: dict[str, object] = {}
     for path in Path('configs').glob('*.json'):
-        if path.name in (WORD_CONFIG, STRUCTURE_CONFIG):
+        if path.name in (WORD_CONFIG, STRUCTURE_CONFIG, SKINNY_WORD_CONFIG):
             continue
         try:
             config = parse(_recipe(path.name))
@@ -70,7 +74,7 @@ def test_static_new_recipes() -> None:
     assert structure == old | dict(method=STRUCTURE_METHOD, namespace=STRUCTURE_METHOD)
     word = _recipe(WORD_CONFIG)
     assert word == old | dict(
-        method=WORD_METHOD, namespace=WORD_METHOD, ciphers=['SPECK'], epochs=10,
+        method=SPECK_WORD_METHOD, namespace=SPECK_WORD_METHOD, ciphers=['SPECK'], epochs=10,
         source_root=R7_ROOT, source_run_id=R7_ID, source_run_sha256=R7_SHA,
     )
     speck = parse(word)
@@ -81,6 +85,17 @@ def test_static_new_recipes() -> None:
         for changes in (dict(epochs=19), dict(ciphers=['LEA']), dict(head_hidden=66)):
             with pytest.raises(ValueError, match='INVALID_CONFIG'):
                 parse(value | changes)
+
+
+def test_static_skinny_word_recipe() -> None:
+    word = _recipe(SKINNY_WORD_CONFIG)
+    assert word == _recipe(STRUCTURE_CONFIG) | dict(
+        method=SKINNY_WORD_METHOD, namespace=SKINNY_WORD_METHOD)
+    skinny = parse(word)
+    assert skinny.capacity_mode == 'word'
+    assert skinny.modes == ('word',) and skinny.tasks == (SKINNY_TASK,)
+    assert skinny.epochs == 20
+    assert skinny.epochs * (skinny.train // skinny.batch) == 36_000
 
 
 @pytest.mark.parametrize(('name', 'mode'), [
@@ -95,13 +110,29 @@ def test_static_skinny_capacity_budget(name: str, mode: str) -> None:
     assert skinny.epochs * (skinny.train // skinny.batch) == 36_000
 
 
+@pytest.mark.parametrize(('name', 'cipher', 'mode'), [
+    (WORD_CONFIG, 'SKINNY', 'capacity'),
+    (SKINNY_WORD_CONFIG, 'SPECK', 'word'),
+], ids=['speck-word', 'skinny-word'])
+def test_static_reject_wrong_word_cipher(name: str, cipher: str, mode: str) -> None:
+    recipe = _recipe(name)
+    config = parse(recipe)
+    with pytest.raises(ValueError, match='^INVALID_CONFIG$'):
+        parse(recipe | dict(ciphers=[cipher]))
+    mismatched = replace(config, ciphers=(cipher,))
+    assert mismatched.capacity_mode == mode
+    with pytest.raises(ValueError, match='^INVALID_CONFIG$'):
+        _ = mismatched.tasks
+
+
 @pytest.mark.parametrize(('name', 'valid', 'invalid'), [
     (WORD_CONFIG, 10, 20),
+    (SKINNY_WORD_CONFIG, 20, 10),
     ('raw-capacity-skinny-r8.json', 20, 10),
     ('raw-capacity-window-skinny-r8.json', 20, 10),
     (STRUCTURE_CONFIG, 20, 10),
     ('local-structural-skinny-r8.json', 20, 10),
-], ids=['word', 'raw', 'window', 'structure', 'local'])
+], ids=['speck-word', 'skinny-word', 'raw', 'window', 'structure', 'local'])
 def test_static_reject_wrong_epoch(name: str, valid: int, invalid: int) -> None:
     recipe = _recipe(name)
     with pytest.raises(ValueError, match='^INVALID_CONFIG$'):
@@ -264,9 +295,54 @@ def test_fake_structure_rejects_unmatched_capacity(monkeypatch: pytest.MonkeyPat
         raw_capacity.initialize_arm('structure', SKINNY_TASK, 26111741)
 
 
+def test_fake_skinny_word_table_and_parameters() -> None:
+    from cipher_lab_plugins.arx_pairs.raw_capacity import assemble, spec_for
+
+    from cipher_lab.models.raw_capacity_resnet import RawCapacityResNet
+    from cipher_lab.representations.card_m import generic_table
+
+    model, _, graph = assemble('word', SKINNY_TASK)
+    assert isinstance(model, RawCapacityResNet) and model.channels_in == 27
+    table = tuple(tuple(row) for row in model.indices.tolist())
+    assert table == generic_table('word', 64)
+    assert sha256(pack('<576q', *(i for row in table for i in row))).hexdigest() == WORD_TABLE_SHA
+    assert graph['table_sha256'] == WORD_TABLE_SHA
+    assert graph['input_view'] == 'word-aligned-9slot-after-public-backstep'
+    assert graph['structure_table'] == 'generic-word-32'
+    assert graph['backstep_count'] == 1 and graph['backstep_rounds'] == 8
+    assert graph['head_hidden'] == spec_for('word').head_hidden == 66
+
+    # Every convolution has a bias and is followed by affine GroupNorm (+3F per conv).
+    f, h, positions = 96, 66, 64
+    stem = (27 * f + 3 * f) + (f * f + 3 * f)
+    suffix = sum(2 * (k * f * f + 3 * f) for k in (3, 5, 7, 9, 11))
+    # Base Linear(64F, 1) plus residual Linear(64F, H) and Linear(H, 1).
+    readout = (positions * f + 1) + (positions * f + 1) * h + (h + 1)
+    assert sum(p.numel() for p in model.stem.parameters()) == stem == 12_384
+    assert sum(p.numel() for p in model.suffix.parameters()) == suffix == 648_000
+    assert sum(p.numel() for p in model.readout.parameters()) == readout == 411_782
+    assert sum(p.numel() for p in model.parameters()) == stem + suffix + readout == 1_072_166
+    assert graph['parameter_count'] == graph['executed_parameter_count'] == 1_072_166
+
+
+def test_fake_skinny_word_rejects_local_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    from cipher_lab_plugins.arx_pairs import raw_capacity
+
+    from cipher_lab.representations.card_m import generic_table
+
+    local = generic_table('local', 64)
+    monkeypatch.setattr(raw_capacity, 'generic_table', lambda kind, block_bits=64: local)
+    with pytest.raises(ValueError, match='^WORD_TABLE_IDENTITY$'):
+        raw_capacity.assemble('word', SKINNY_TASK)
+
+
 @pytest.mark.parametrize('damage', [False, True], ids=['intact', 'corrupt'])
-def test_fake_structure_cli_lifecycle(damage: bool, tmp_path: Path,
-                                      monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(('recipe_name', 'method', 'mode'), [
+    (STRUCTURE_CONFIG, STRUCTURE_METHOD, 'structure'),
+    (SKINNY_WORD_CONFIG, SKINNY_WORD_METHOD, 'word'),
+], ids=['structure', 'skinny-word'])
+def test_fake_structure_cli_lifecycle(recipe_name: str, method: str, mode: str, damage: bool,
+                                      tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from collections.abc import Callable
 
     import numpy as np
@@ -282,7 +358,7 @@ def test_fake_structure_cli_lifecycle(damage: bool, tmp_path: Path,
     from cipher_lab.representations.arx_input import encode_pairs
 
     owner, _ = source_fixture(tmp_path, monkeypatch, 'SKINNY')
-    config = replace(parse(_recipe(STRUCTURE_CONFIG)), source_root=owner.source_root,
+    config = replace(parse(_recipe(recipe_name)), source_root=owner.source_root,
                      source_run_sha256=owner.source_run_sha256, device='cpu',
                      train=4, dev=2, test=2, batch=2, eval_batch=2, epochs=2)
     monkeypatch.setattr(saved_spn, 'M_ROOT', config.source_root)
@@ -380,21 +456,31 @@ def test_fake_structure_cli_lifecycle(damage: bool, tmp_path: Path,
     monkeypatch.setattr(execution, 'Meter', lambda policy, clocks, rss: original_meter(
         policy, clocks, lambda: 1))
     monkeypatch.setattr(saved_spn.SpnSavedPanels, 'panel', panel)
+
     def parse_fixture(value: object) -> Config:
-        assert parse(value).method == STRUCTURE_METHOD
+        parsed = parse(value)
+        assert parsed.method == method and parsed.capacity_mode == mode
         return config
 
     monkeypatch.setattr(app, 'parse', parse_fixture)
 
-    root, run_id = tmp_path / 'new', f'{STRUCTURE_METHOD}-fake'
+    root, run_id = tmp_path / 'new', f'{method}-fake'
     assert main(['run', '--plugin', 'cipher_lab_plugins.arx_pairs.application', '--config',
-                 f'configs/{STRUCTURE_CONFIG}', '--root', str(root), '--id', run_id]) == (
+                 f'configs/{recipe_name}', '--root', str(root), '--id', run_id]) == (
                      4 if damage else 0)
     saved = read_saved(root, run_id)
     summary = cast(dict[str, Any], saved['summary'])
     [fit] = summary['fits']
     assert saved['status'] == ('FAILED' if damage else 'SUCCEEDED')
-    assert fit['mode'] == 'structure' and fit['best_epoch'] == 1
+    assert fit['mode'] == mode and fit['best_epoch'] == 1
+    if mode == 'word':
+        assert fit['id'] == 'SKINNY-word-best'
+        panels = summary['reuse']['panels']
+        assert tuple(panels[s]['run_id'] for s in ('train', 'dev', 'test')) == (
+            saved_spn.K_ID, saved_spn.K_ID, saved_spn.A_ID)
+        assert saved['source'] == app._source(spn_panels=True, raw_capacity=True)
+        report = (root / 'result' / run_id / 'report.md').read_text(encoding='utf-8')
+        assert 'generic word-aligned 9-slot gather' in report
     assert reloads == ['rejected' if damage else 'accepted']
     assert (fit['persisted_reload'] is None) == damage
     assert bool(summary['test']) != damage
