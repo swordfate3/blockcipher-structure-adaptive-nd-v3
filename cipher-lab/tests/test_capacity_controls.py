@@ -16,6 +16,9 @@ import pytest
 from cipher_lab_plugins.arx_pairs.config import SKINNY_TASK, TASKS, Config, parse
 
 SPECK_WORD_METHOD = 'word-capacity-speck-src-v1'
+SPECK_STRUCTURE_METHOD = 'speck-structure-capacity-src-v1'
+SPECK_STRUCTURE_CONFIG = 'speck-structure-capacity-r7.json'
+SPECK_TABLE_SHA = 'e0e530e07ac1b55336efb31d72baca1078fa35af0626ef8a15b1bce157fb2daf'
 SKINNY_WORD_METHOD = 'word-capacity-skinny-src-v1'
 STRUCTURE_METHOD = 'structure-capacity-resnet-src-v1'
 WORD_CONFIG = 'word-capacity-speck-r7.json'
@@ -52,7 +55,7 @@ def test_static_legacy_config_identities() -> None:
     recipes: dict[str, object] = {}
     fields: dict[str, object] = {}
     for path in Path('configs').glob('*.json'):
-        if path.name in (WORD_CONFIG, STRUCTURE_CONFIG, SKINNY_WORD_CONFIG):
+        if path.name in (WORD_CONFIG, STRUCTURE_CONFIG, SKINNY_WORD_CONFIG, SPECK_STRUCTURE_CONFIG):
             continue
         try:
             config = parse(_recipe(path.name))
@@ -87,6 +90,19 @@ def test_static_new_recipes() -> None:
                 parse(value | changes)
 
 
+def test_static_speck_structure_recipe() -> None:
+    from cipher_lab_plugins.arx_pairs.config import Task
+
+    recipe = _recipe(SPECK_STRUCTURE_CONFIG)
+    assert recipe == _recipe(WORD_CONFIG) | dict(
+        method=SPECK_STRUCTURE_METHOD, namespace=SPECK_STRUCTURE_METHOD)
+    config = parse(recipe)
+    assert config.capacity_mode == 'speck-structure'
+    assert config.modes == ('speck-structure',)
+    assert config.tasks == (Task('SPECK', 'SPECK64/128', 7, (0x80, 0x80000000), 32),)
+    assert (config.epochs, config.train // config.batch) == (10, 1800)
+
+
 def test_static_skinny_word_recipe() -> None:
     word = _recipe(SKINNY_WORD_CONFIG)
     assert word == _recipe(STRUCTURE_CONFIG) | dict(
@@ -113,7 +129,8 @@ def test_static_skinny_capacity_budget(name: str, mode: str) -> None:
 @pytest.mark.parametrize(('name', 'cipher', 'mode'), [
     (WORD_CONFIG, 'SKINNY', 'capacity'),
     (SKINNY_WORD_CONFIG, 'SPECK', 'word'),
-], ids=['speck-word', 'skinny-word'])
+    (SPECK_STRUCTURE_CONFIG, 'SKINNY', 'speck-structure'),
+], ids=['speck-word', 'skinny-word', 'speck-structure'])
 def test_static_reject_wrong_word_cipher(name: str, cipher: str, mode: str) -> None:
     recipe = _recipe(name)
     config = parse(recipe)
@@ -132,7 +149,8 @@ def test_static_reject_wrong_word_cipher(name: str, cipher: str, mode: str) -> N
     ('raw-capacity-window-skinny-r8.json', 20, 10),
     (STRUCTURE_CONFIG, 20, 10),
     ('local-structural-skinny-r8.json', 20, 10),
-], ids=['speck-word', 'skinny-word', 'raw', 'window', 'structure', 'local'])
+    (SPECK_STRUCTURE_CONFIG, 10, 20),
+], ids=['speck-word', 'skinny-word', 'raw', 'window', 'structure', 'local', 'speck-structure'])
 def test_static_reject_wrong_epoch(name: str, valid: int, invalid: int) -> None:
     recipe = _recipe(name)
     with pytest.raises(ValueError, match='^INVALID_CONFIG$'):
@@ -334,6 +352,61 @@ def test_fake_skinny_word_rejects_local_table(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(raw_capacity, 'generic_table', lambda kind, block_bits=64: local)
     with pytest.raises(ValueError, match='^WORD_TABLE_IDENTITY$'):
         raw_capacity.assemble('word', SKINNY_TASK)
+
+
+def test_fake_speck_structure_table_parameters_and_forward(monkeypatch: pytest.MonkeyPatch) -> None:
+    import torch
+    from cipher_lab_plugins.arx_pairs import raw_capacity
+    from cipher_lab_plugins.innovation1.checkpoint import canonical
+
+    from cipher_lab.models.raw_capacity_resnet import RawCapacityResNet
+    from cipher_lab.representations.card_m import generic_table
+    from cipher_lab.representations.speck import speck_word_table
+
+    def forbidden(*args: object, **kwargs: object) -> NoReturn:
+        pytest.fail('SPECK must not backstep')
+
+    monkeypatch.setattr(raw_capacity, 'public_backstep', forbidden)
+    model, forward, graph = raw_capacity.assemble('speck-structure', TASKS[0])
+    assert isinstance(model, RawCapacityResNet) and model.channels_in == 27
+    table = tuple(tuple(row) for row in model.indices.tolist())
+    assert table == speck_word_table() and table != generic_table('word', 64)
+    assert sha256(pack('<576q', *sum(table, ()))).hexdigest() == SPECK_TABLE_SHA
+    assert graph['architecture'] == 'raw-capacity-resnet-v1'
+    assert graph['input_view'] == 'speck-word-9slot'
+    assert graph['table_sha256'] == SPECK_TABLE_SHA and graph['structure_table'] == 'speck-word'
+    assert graph['head_hidden'] == raw_capacity.spec_for('speck-structure').head_hidden == 66
+    parameters = sum(p.numel() for p in model.parameters())
+    assert graph['parameter_count'] == graph['executed_parameter_count'] == parameters == 1_072_166
+    assert raw_capacity.within_tolerance(parameters)
+    assert abs(parameters - 1_074_261) * 400 <= 1_074_261
+    assert graph['backstep_count'] == 0 and graph['skinny_backstep'] is False
+    assert graph['backstep_rounds'] == 0 and graph['xor_after_backstep'] is False
+    assert graph['sha256'] == sha256(canonical({
+        k: v for k, v in graph.items() if k != 'sha256'}).encode()).hexdigest()
+    bits = torch.zeros(2, 1, 2, 64)
+    monkeypatch.setattr(model, 'forward', lambda value: value)
+    assert forward(bits) is bits
+
+    # Distinguish an exact count from merely matching the historical tolerance.
+    monkeypatch.setitem(raw_capacity.HEAD_HIDDEN, 'speck-structure', 67)
+    with pytest.raises(ValueError, match='^RAW_CAPACITY_PARAMETER_COUNT$'):
+        raw_capacity.assemble('speck-structure', TASKS[0])
+    for wrong in (SKINNY_TASK, replace(TASKS[0], rounds=8)):
+        with pytest.raises(ValueError, match='^INVALID_RAW_CAPACITY_ARM$'):
+            raw_capacity.assemble('speck-structure', wrong)
+
+
+def test_fake_speck_structure_rejects_generic_word_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    from cipher_lab_plugins.arx_pairs import raw_capacity
+
+    from cipher_lab.representations.card_m import generic_table
+
+    table = generic_table('word', 64)
+    assert sha256(pack('<576q', *sum(table, ()))).hexdigest() == WORD_TABLE_SHA
+    monkeypatch.setattr(raw_capacity, 'speck_word_table', lambda: table, raising=False)
+    with pytest.raises(ValueError, match='^SPECK_TABLE_IDENTITY$'):
+        raw_capacity.assemble('speck-structure', TASKS[0])
 
 
 @pytest.mark.parametrize('damage', [False, True], ids=['intact', 'corrupt'])
@@ -563,6 +636,160 @@ def speck_r7_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[s
     monkeypatch.setattr(saved_spn, '_root', native_root)
     monkeypatch.setattr(saved_spn, '_pinned', pinned)
     return dict(root=str(root), recipe=recipe, panels=panels)
+
+
+@pytest.mark.parametrize('damage', [False, True], ids=['intact', 'corrupt'])
+def test_fake_speck_structure_cli_lifecycle(
+        damage: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        speck_r7_manifest: dict[str, Any]) -> None:
+    from collections.abc import Callable
+
+    import numpy as np
+    import torch
+    from cipher_lab_plugins.arx_pairs import application as app
+    from cipher_lab_plugins.arx_pairs import raw_capacity, saved_spn, training
+
+    import cipher_lab.execution as execution
+    from cipher_lab.artifacts import read_saved
+    from cipher_lab.cli import main
+    from cipher_lab.representations import input as input_repr
+
+    recipe = parse(_recipe(SPECK_STRUCTURE_CONFIG))
+    config = replace(recipe, device='cpu', train=4, dev=2, test=2, batch=2, eval_batch=2, epochs=2)
+    sizes = {'train': config.train, 'dev': config.dev, 'test': config.test}
+    ciphertexts = {split: ((np.arange(rows * 16) * 13 + offset * 19) % 256
+                           ).astype(np.uint8).reshape(rows, 2, 8)
+                   for offset, (split, rows) in enumerate(sizes.items())}
+    # Independent MSB0 reference using byte shifts, without the production encoder.
+    expected = {split: torch.tensor([
+        [[(int(v) >> shift) & 1 for v in cipher for shift in range(7, -1, -1)]
+         for cipher in pair] for pair in raw], dtype=torch.float32).unsqueeze(1)
+        for split, raw in ciphertexts.items()}
+    original_bind = saved_spn.SpnSavedPanels.bind
+    original_decode = getattr(training, 'decode_state')
+    original_encode = getattr(training, 'encode')
+    original_meter = execution.Meter
+    phases: list[str] = []
+    opened: list[str] = []
+    reloads: list[str] = []
+    actual: dict[str, list[torch.Tensor]] = {split: [] for split in sizes}
+    model: torch.nn.Module
+
+    def bind(value: Config, root: Path, run_id: str) -> saved_spn.SpnSavedPanels:
+        assert value == config
+        reader = original_bind(recipe, root, run_id)
+        a = original_bind(parse(_recipe('public-relations-speck-r7.json')), root, run_id)
+        assert reader.records == a.records == ((Path(speck_r7_manifest['root']), R7_ID),)
+        assert reader.refs == a.refs and reader.reuse['panels'] == a.reuse['panels']
+        assert reader.reuse['task']['rounds'] == reader.reuse['panel_rounds'] == 7
+        assert 'baseline' not in reader.reuse
+        return reader
+
+    def panel(reader: saved_spn.SpnSavedPanels, split: str) -> Any:
+        opened.append(split)
+        payload = split.encode()
+        return (payload, ciphertexts[split], np.tile([[0], [1]], (sizes[split] // 2, 1)),
+                sha256(payload).hexdigest())
+
+    def observe(bits: torch.Tensor) -> torch.Tensor:
+        split = ('train' if model.training else
+                 'dev' if next(model.parameters()).requires_grad else 'test')
+        phases.append(split)
+        actual[split].append(bits.detach().clone())
+        return torch.zeros(len(bits), 1)
+
+    def initialize(factory: Callable[[], torch.nn.Module], seed: int) -> torch.nn.Module:
+        nonlocal model
+        assert seed == recipe.init_seed
+        model = factory()
+        monkeypatch.setattr(model, 'forward', observe)
+        return model
+
+    def step(net: torch.nn.Module, bits: torch.Tensor, labels: torch.Tensor, task: object,
+             opt: object, meter: execution.Meter, *, device: str,
+             forward: Callable[[torch.Tensor], torch.Tensor]) -> float:
+        assert net is model and device == 'cpu' and task == TASKS[0]
+        net.train()
+        meter.reserve('optimizer_updates', 1)
+        meter.reserve('forward_rows', len(bits))
+        forward(bits)
+        meter.complete('forward_rows', len(bits))
+        meter.complete('optimizer_updates', 1)
+        return .7
+
+    def encode(meta: dict[str, Any], state: dict[str, torch.Tensor]) -> bytes:
+        if damage:
+            state = dict(state, indices=state['indices'].roll(1, dims=1))
+        return bytes(original_encode(meta, state))
+
+    def decode(raw: bytes, *args: Any) -> Any:
+        assert args[-1] == {'indices'}
+        try:
+            state = original_decode(raw, *args)
+        except ValueError as error:
+            assert str(error) == 'CHECKPOINT_INVALID'
+            reloads.append('rejected')
+            raise
+        reloads.append('accepted')
+        return state
+
+    def forbidden(*args: object, **kwargs: object) -> NoReturn:
+        pytest.fail('unexpected backstep, CUDA request or real sampling')
+
+    def parse_fixture(value: object) -> Config:
+        assert parse(value) == recipe
+        return config
+
+    for owner in (raw_capacity, training, input_repr):
+        monkeypatch.setattr(owner, 'public_backstep', forbidden)
+    monkeypatch.setattr(app, 'parse', parse_fixture)
+    monkeypatch.setattr(raw_capacity, 'initialized_network', initialize)
+    monkeypatch.setattr(training, 'sample_pairs', forbidden)
+    monkeypatch.setattr(training, 'make_optimizer', lambda net, lr: SimpleNamespace(
+        param_groups=[dict(lr=lr)]))
+    monkeypatch.setattr(training, 'train_step', step)
+    monkeypatch.setattr(training, 'encode', encode)
+    monkeypatch.setattr(training, 'decode_state', decode)
+    monkeypatch.setattr(torch, 'set_num_threads', lambda n: None)
+    monkeypatch.setattr(torch.cuda, 'get_device_properties', forbidden)
+    monkeypatch.setattr(execution, 'Meter', lambda policy, clocks, rss: original_meter(
+        policy, clocks, lambda: 1))
+    monkeypatch.setattr(saved_spn.SpnSavedPanels, 'bind', staticmethod(bind))
+    monkeypatch.setattr(saved_spn.SpnSavedPanels, 'panel', panel)
+
+    root, run_id = tmp_path / 'new', f'{SPECK_STRUCTURE_METHOD}-fake'
+    assert main(['run', '--plugin', 'cipher_lab_plugins.arx_pairs.application', '--config',
+                 f'configs/{SPECK_STRUCTURE_CONFIG}', '--root', str(root), '--id', run_id]) == (
+                     4 if damage else 0)
+    saved = read_saved(root, run_id)
+    summary = cast(dict[str, Any], saved['summary'])
+    [fit] = summary['fits']
+    assert fit['id'] == 'SPECK-speck-structure-best' and fit['best_epoch'] == 1
+    graph = summary['models'][fit['id']]
+    assert graph['backstep_count'] == 0 and graph['skinny_backstep'] is False
+    assert graph['table_sha256'] == SPECK_TABLE_SHA
+    assert set(summary['test']) == (set() if damage else {'SPECK'})
+    assert (fit['persisted_reload'] is None) == damage
+    assert reloads == ['rejected' if damage else 'accepted']
+    assert opened == ['train', 'dev'] + ([] if damage else ['test'])
+    assert phases == ['train', 'train', 'dev'] * 2 + ([] if damage else ['test'])
+    train_batches: list[torch.Tensor] = []
+    for epoch in range(1, config.epochs + 1):
+        order = np.random.default_rng(np.random.SeedSequence(
+            [config.shuffle_seed, 0, epoch])).permutation(config.train)
+        train_batches.extend(expected['train'][i] for i in order.reshape(-1, config.batch))
+    for split, batches in {'train': train_batches, 'dev': [expected['dev']] * 2,
+                           'test': [] if damage else [expected['test']]}.items():
+        assert all(torch.equal(a, b) for a, b in zip(actual[split], batches, strict=True))
+
+    assert saved['source'] == app._source(spn_panels=True, raw_capacity=True)
+    table_path = 'cipher_lab/representations/speck.py'
+    table_source = (Path('src') / table_path).read_bytes()
+    assert saved['source'][table_path] == sha256(table_source).hexdigest()
+    report = (root / 'result' / run_id / 'report.md').read_text(encoding='utf-8')
+    assert 'SPECK r7 capacity control' in report and 'SKINNY' not in report
+    assert 'public backstep applications: 0' in report and 'SPECK word 9-slot gather' in report
+    assert ('TEST ACC / BCE: UNKNOWN' in report) == damage
 
 
 def test_fake_speck_panel_and_saved_report(

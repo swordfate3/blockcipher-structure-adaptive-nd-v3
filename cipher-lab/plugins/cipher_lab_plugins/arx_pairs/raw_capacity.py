@@ -1,10 +1,11 @@
-"""Finite assembly and saved-only report for the SKINNY capacity controls."""
+"""Finite assembly and saved-only reports for the RawCapacityResNet controls."""
 from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
 from hashlib import sha256
 from html import escape
+from struct import error as StructError
 from struct import pack
 from typing import Any, cast
 
@@ -17,9 +18,10 @@ from cipher_lab.models.raw_capacity_resnet import RawCapacityResNet
 from cipher_lab.models.shared_m.spec import SharedMSpec
 from cipher_lab.representations.card_m import generic_table
 from cipher_lab.representations.input import public_backstep
+from cipher_lab.representations.speck import speck_word_table
 from cipher_lab.training.steps import initialized_network
 
-from .config import RAW_CAPACITY_METHODS, SKINNY_TASK, Task
+from .config import RAW_CAPACITY_METHODS, SKINNY_TASK, TASKS, Task
 
 # Old structure-card M executes top-2 of its three 13,248-parameter stems.
 EXECUTED_TARGET = 1_074_261
@@ -27,7 +29,8 @@ EXECUTED_TARGET = 1_074_261
 CAPACITY_TOLERANCE_DENOMINATOR = 400
 # head_hidden solved per input path so total parameters match the executed target.
 # raw 3-channel stem: 1,076,008 (+0.163%); window 27-channel stem: 1,072,166 (-0.195%).
-HEAD_HIDDEN = {'raw': 67, 'window': 66, 'structure': 66, 'word': 66}
+HEAD_HIDDEN = {'raw': 67, 'window': 66, 'structure': 66, 'word': 66, 'speck-structure': 66}
+SPECK_TABLE_SHA256 = 'e0e530e07ac1b55336efb31d72baca1078fa35af0626ef8a15b1bce157fb2daf'
 SKINNY_COLUMN_SHA256 = '227afc280e23f090ee6cb1e4a95a83af527bc49f09d852ed783bb8536def2418'
 WORD_TABLE_SHA256 = '986953c34a7a4234a5cf7558d0f69e40a225ae46ffb21ff0a40ed7983d2c3e29'
 INPUT_VIEWS = {
@@ -35,6 +38,7 @@ INPUT_VIEWS = {
     'window': 'fixed-local-9slot-agnostic-after-public-backstep',
     'structure': 'skinny-column-9slot-after-public-backstep',
     'word': 'word-aligned-9slot-after-public-backstep',
+    'speck-structure': 'speck-word-9slot',
 }
 SPEC = SharedMSpec(96, 96, 8, (3, 5, 7, 9, 11), 64, 16)
 
@@ -66,24 +70,44 @@ def _skinny_column_table() -> tuple[tuple[int, ...], ...]:
 
 
 def assemble(mode: str, task: Task) -> tuple[nn.Module, Callable[[Tensor], Tensor], dict[str, Any]]:
-    if mode not in RAW_CAPACITY_METHODS.values() or task != SKINNY_TASK:
+    if mode not in RAW_CAPACITY_METHODS.values():
         raise ValueError('INVALID_RAW_CAPACITY_ARM')
-    spec = spec_for(mode)
-    if mode == 'raw':
-        table = None
-    elif mode == 'window':
-        table = generic_table('local')
-    elif mode == 'structure':
-        table = _skinny_column_table()
-    elif mode == 'word':
-        table = generic_table('word', 64)
+    if mode in ('raw', 'window', 'structure', 'word'):
+        if task != SKINNY_TASK:
+            raise ValueError('INVALID_RAW_CAPACITY_ARM')
+        skinny_backstep = True
     else:
-        raise ValueError('INVALID_RAW_CAPACITY_ARM')
-    table_sha256 = _table_sha256(table) if table is not None else None
+        if mode != 'speck-structure' or task != TASKS[0]:
+            raise ValueError('INVALID_RAW_CAPACITY_ARM')
+        skinny_backstep = task.cipher == 'SKINNY'
+    rounds = task.rounds if skinny_backstep else 0
+    spec = spec_for(mode)
+    try:
+        if mode == 'raw':
+            table = None
+        elif mode == 'window':
+            table = generic_table('local')
+        elif mode == 'structure':
+            table = _skinny_column_table()
+        elif mode == 'word':
+            table = generic_table('word', 64)
+        elif mode == 'speck-structure':
+            table = speck_word_table()
+        else:
+            raise ValueError('INVALID_RAW_CAPACITY_ARM')
+        table_sha256 = _table_sha256(table) if table is not None else None
+    except (ValueError, TypeError, StructError) as error:
+        if mode == 'speck-structure':
+            raise ValueError('SPECK_TABLE_IDENTITY') from error
+        raise
+    if mode == 'speck-structure' and table_sha256 != SPECK_TABLE_SHA256:
+        raise ValueError('SPECK_TABLE_IDENTITY')
     if mode == 'word' and table_sha256 != WORD_TABLE_SHA256:
         raise ValueError('WORD_TABLE_IDENTITY')
     model = RawCapacityResNet(spec, channels_in=27 if table is not None else 3, table=table)
     parameters = sum(p.numel() for p in model.parameters())
+    if mode == 'speck-structure' and (parameters != 1_072_166 or not within_tolerance(parameters)):
+        raise ValueError('RAW_CAPACITY_PARAMETER_COUNT')
     names = {'indices'} if table is not None else set()
     buffers = dict(model.named_buffers())
     state = model.state_dict()
@@ -93,8 +117,8 @@ def assemble(mode: str, task: Task) -> tuple[nn.Module, Callable[[Tensor], Tenso
         architecture='raw-capacity-resnet-v1', mode=mode,
         parameter_count=parameters, executed_parameter_count=parameters,
         input_view=INPUT_VIEWS[mode],
-        skinny_backstep=True, backstep_rounds=task.rounds, backstep_count=1,
-        xor_after_backstep=True,
+        skinny_backstep=skinny_backstep, backstep_rounds=rounds,
+        backstep_count=int(skinny_backstep), xor_after_backstep=skinny_backstep,
         table_sha256=table_sha256,
         head_hidden=spec.head_hidden, suffix_kernels=spec.suffix_kernels,
         executed_target=EXECUTED_TARGET,
@@ -108,13 +132,15 @@ def assemble(mode: str, task: Task) -> tuple[nn.Module, Callable[[Tensor], Tenso
         graph['structure_table'] = 'skinny-column'
     elif mode == 'word':
         graph['structure_table'] = 'generic-word-32'
+    elif mode == 'speck-structure':
+        graph['structure_table'] = 'speck-word'
     graph['sha256'] = sha256(canonical(graph).encode()).hexdigest()
-    rounds = task.rounds
 
     def bound_forward(bits: Tensor) -> Tensor:
-        # Exactly one keyless public backstep, applied before the model sees any bit,
-        # so the capacity controls share M's SKINNY input view.
-        return cast(Tensor, model(public_backstep(bits, rounds, pair_count=1)))
+        # SKINNY applies one keyless backstep before C0/C1/XOR. SPECK uses raw bits.
+        if skinny_backstep:
+            bits = public_backstep(bits, rounds, pair_count=1)
+        return cast(Tensor, model(bits))
 
     return model, bound_forward, graph
 
@@ -140,27 +166,30 @@ def render_raw_capacity(saved: dict[str, Any]) -> dict[str, bytes]:
     status = saved['status']
     mode = saved['recipe']['modes'][0]
     summary = saved['summary']
-    slot = f'SKINNY-{mode}-best'
+    speck = mode == 'speck-structure'
+    cipher, rounds = ('SPECK', 7) if speck else ('SKINNY', 8)
+    slot = f'{cipher}-{mode}-best'
     graph = summary.get('models', {}).get(slot, {})
     fit: dict[str, Any] = next(
         (item for item in summary.get('fits', []) if item['id'] == slot), {})
     selected = (fit.get('persisted_reload') or {}).get('epoch', 'UNKNOWN')
-    test = summary.get('test', {}).get('SKINNY')
+    test = summary.get('test', {}).get(cipher)
     score = 'UNKNOWN' if test is None else f'{100 * test["accuracy"]:.10f}% / {test["bce"]:.12f}'
-    # Never describe a computation the saved graph does not witness: a run that failed
-    # before the graph was registered must report the pipeline as UNKNOWN, and a graph that
-    # disagrees with the recipe (wrong arm or wrong backstep count) must not be described
-    # as a one-backstep pipeline either.
+    # Never describe a pipeline that the saved graph does not witness.
     saved_graph = bool(graph)
     # Exact per-arm view string and a real integer count: a graph that names the other
     # arm's view, or carries a truthy non-integer count, must not be presented as fact.
     expected_view = INPUT_VIEWS.get(mode, INPUT_VIEWS['raw'])
     count = graph.get('backstep_count')
     consistent = (saved_graph and graph.get('mode') == mode
-                  and type(count) is int and count == 1
+                  and type(count) is int and count == (0 if speck else 1)
                   and graph.get('input_view') == expected_view
-                  and graph.get('skinny_backstep') is True
-                  and graph.get('xor_after_backstep') is True
+                  and graph.get('skinny_backstep') is (not speck)
+                  and graph.get('xor_after_backstep') is (not speck)
+                  and (not speck or (
+                      graph.get('structure_table') == 'speck-word'
+                      and graph.get('table_sha256') == SPECK_TABLE_SHA256
+                      and graph.get('backstep_rounds') == 0))
                   and (mode != 'structure' or (
                       graph.get('structure_table') == 'skinny-column'
                       and graph.get('table_sha256') == SKINNY_COLUMN_SHA256))
@@ -172,6 +201,11 @@ def render_raw_capacity(saved: dict[str, Any]) -> dict[str, bytes]:
     view = graph.get('input_view', 'UNKNOWN') if consistent else 'UNKNOWN'
     if not consistent:
         pipeline = ('Pipeline: UNKNOWN — no consistent saved graph witnesses this run.')
+    elif speck:
+        pipeline = (
+            'Pipeline: raw SPECK ciphertext pair bits → C0/C1/(C0 XOR C1) → '
+            'SPECK word 9-slot gather → 27-channel stem → '
+            'SharedM residual suffix and base+residual readout.')
     elif mode == 'window':
         pipeline = (
             'Pipeline: one keyless public SKINNY backstep (inverse MixColumns, inverse '
@@ -195,6 +229,11 @@ def render_raw_capacity(saved: dict[str, Any]) -> dict[str, bytes]:
             'C0/C1/(C0 XOR C1) → raw 3-channel stem → SharedM residual suffix and '
             'base+residual readout.')
     comparison = (
+        'Reference arms: the word-aligned raw baselines share the pinned r7 panels '
+        'and raw ciphertext pair inputs. The historical structure-card M uses routing '
+        'and two active stems. The raw baselines use WordResNet, so the comparison also '
+        'changes the backbone and input features.\n\n'
+        if speck else
         'Reference arm: the window capacity control uses the same 27-channel stem, '
         'suffix, head and parameter count. The SKINNY column scan replaces its '
         'cipher-agnostic 9-slot local gather. The historical structure-card M has '
@@ -212,8 +251,19 @@ def render_raw_capacity(saved: dict[str, Any]) -> dict[str, bytes]:
         'public-card router, the controls have a single stem), so this isolates '
         'structure-plus-routing against capacity, not structure alone.\n\n'
     )
+    protocol = (
+        'Exploratory protocol: SPECK64/128 r7, one input difference, one ciphertext pair '
+        'per decision, independently sampled synthetic keys, and a single initialization. '
+        'TEST was previously observed. Full-round performance is unverified.\n'
+        if speck else
+        'Protocol differences that remain: reduction to SKINNY r8 with a single input '
+        'difference, one ciphertext pair per decision, synthetic independently sampled '
+        'keys, a single initialization, and TEST was previously observed. The historical '
+        'M reference was trained under a different budget and selection protocol. '
+        'Results are exploratory and do not extend to full-round SKINNY.\n'
+    )
     report = (
-        f'# SKINNY r8 capacity control ({mode})\n\n'
+        f'# {cipher} r{rounds} capacity control ({mode})\n\n'
         f'- Status: {status}\n- Graph: {graph.get("sha256", "UNKNOWN")}\n'
         f'- Executed parameters: {graph.get("executed_parameter_count", "UNKNOWN")}\n'
         f'- Input view: {view} (public backstep applications: {backsteps})\n'
@@ -221,15 +271,10 @@ def render_raw_capacity(saved: dict[str, Any]) -> dict[str, bytes]:
         f'{pipeline}\n\n'
         + ('' if consistent else
            'Design intent (unverified for this run): ')
-        + comparison
-        + 'Protocol differences that remain: reduction to SKINNY r8 with a single input '
-        'difference, one ciphertext pair per decision, synthetic independently sampled '
-        'keys, a single initialization, and TEST was previously observed. The historical '
-        'M reference was trained under a different budget and selection protocol. '
-        'Results are exploratory and do not extend to full-round SKINNY.\n'
+        + comparison + protocol
     )
     html = ('<!doctype html><html lang="en"><meta charset="utf-8">'
-            '<title>SKINNY capacity control</title><pre>' + escape(report) + '</pre></html>')
+            f'<title>{cipher} capacity control</title><pre>' + escape(report) + '</pre></html>')
     source = {k: saved[k] for k in ('run_id', 'run_ref', 'run_sha256')}
     return {'report.md': report.encode(), 'index.html': html.encode(),
             'source.json': canonical(dict(schema=1, **source)).encode()}

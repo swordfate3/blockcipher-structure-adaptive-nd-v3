@@ -83,7 +83,8 @@ def _run(config: Config, root: Path, run_id: str) -> int:
     local = config.method == LOCAL_STRUCTURAL_METHOD
     capacity_mode = config.capacity_mode
     word_capacity = capacity_mode == 'capacity'
-    capacity = capacity_mode is not None
+    raw_capacity = capacity_mode is not None and not word_capacity
+    capacity = raw_capacity or word_capacity
     backstep = config.method == BACKSTEP_RESNET_METHOD
     spn = config.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD, SPECK_RESNET_METHOD)
     feistel = config.method == FEISTEL_RESNET_METHOD
@@ -125,7 +126,7 @@ def _run(config: Config, root: Path, run_id: str) -> int:
                            model_slots=slots,
                            source_supplier=(lambda: _source(spn_panels=True, local_structural=True))
                            if local else (lambda: _source(spn_panels=True,
-                               raw_capacity=not word_capacity, word_capacity=word_capacity))
+                               raw_capacity=raw_capacity, word_capacity=word_capacity))
                            if capacity else (lambda: _source(curriculum_panels=True)) if curriculum
                            else (lambda: _source(spn_panels=True)) if spn_panels
                            else (lambda: _source(saved_panels=True)) if resnet
@@ -147,7 +148,7 @@ def _run(config: Config, root: Path, run_id: str) -> int:
         elif word_capacity:
             from .word_capacity import render_word_capacity
             render = render_word_capacity
-        elif capacity:
+        elif raw_capacity:
             from .raw_capacity import render_raw_capacity
             render = render_raw_capacity
         else:

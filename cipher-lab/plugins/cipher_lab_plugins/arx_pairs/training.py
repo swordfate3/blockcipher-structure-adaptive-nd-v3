@@ -86,6 +86,7 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
     local = config.method == LOCAL_STRUCTURAL_METHOD
     capacity_mode = config.capacity_mode
     word_capacity = capacity_mode == 'capacity'
+    speck_capacity = word_capacity or capacity_mode == 'speck-structure'
     capacity = capacity_mode is not None
     if local:
         from .local_structural import fixed_names as structural_fixed_names
@@ -188,7 +189,7 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
         return bits, labels, digest
 
     def domain(task: Task) -> int:
-        if speck or word_capacity:
+        if speck or speck_capacity:
             return 0
         if cham:
             return TASKS.index(task)

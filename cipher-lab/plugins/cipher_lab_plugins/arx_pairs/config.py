@@ -18,11 +18,14 @@ TYPED_RELATIONS_METHOD = 'public-relations-resnet-src-v2'
 LOCAL_STRUCTURAL_METHOD = 'local-structural-spn-src-v1'
 WORD_CAPACITY_SPECK_METHOD = 'word-capacity-speck-src-v1'
 WORD_CAPACITY_SKINNY_METHOD = 'word-capacity-skinny-src-v1'
-RAW_CAPACITY_METHODS: dict[str, Literal['raw', 'window', 'structure', 'word']] = {
+SPECK_STRUCTURE_CAPACITY_METHOD = 'speck-structure-capacity-src-v1'
+RawCapacityMode = Literal['raw', 'window', 'structure', 'word', 'speck-structure']
+RAW_CAPACITY_METHODS: dict[str, RawCapacityMode] = {
     'raw-capacity-resnet-src-v1': 'raw',
     'window-capacity-resnet-src-v1': 'window',
     'structure-capacity-resnet-src-v1': 'structure',
     WORD_CAPACITY_SKINNY_METHOD: 'word',
+    SPECK_STRUCTURE_CAPACITY_METHOD: 'speck-structure',
 }
 RAW_CAPACITY_METHOD = 'raw-capacity-resnet-src-v1'
 LOCAL_STRUCTURAL_MODES: tuple[Literal['legacy', 'structural', 'miswired'], ...] = (
@@ -84,7 +87,7 @@ class Config:
     source_run_sha256: str | None = None
 
     @property
-    def capacity_mode(self) -> Literal['raw', 'window', 'structure', 'word', 'capacity'] | None:
+    def capacity_mode(self) -> RawCapacityMode | Literal['capacity'] | None:
         """The capacity-control arm encoded by the method."""
         if self.method == WORD_CAPACITY_SPECK_METHOD:
             return 'capacity'
@@ -96,9 +99,9 @@ class Config:
         return None
 
     @property
-    def modes(self) -> tuple[Literal['generic', 'wired', 'card', 'resnet', 'raw', 'window',
-                                      'relation', 'miswired', 'legacy', 'structural',
-                                      'structure', 'word', 'capacity'], ...]:
+    def modes(self) -> tuple[RawCapacityMode | Literal[
+            'generic', 'wired', 'card', 'resnet', 'relation', 'miswired', 'legacy', 'structural',
+            'capacity'], ...]:
         arm = self.capacity_mode
         if arm is not None:
             return (arm,)
@@ -115,7 +118,7 @@ class Config:
     @property
     def tasks(self) -> tuple[Task, ...]:
         arm = self.capacity_mode
-        if arm == 'capacity':
+        if arm in ('capacity', 'speck-structure'):
             if self.ciphers != ('SPECK',):
                 raise ValueError('INVALID_CONFIG')
             return (TASKS[0],)
@@ -174,8 +177,9 @@ def parse(value: object) -> Config:
     # Equality-based capacity detection: a set-like mapping lookup would raise TypeError
     # for unhashable str subclasses where the old tuple whitelist raised ValueError, and
     # would also miss UserString, which the old equality checks accepted.
-    speck_capacity = method == WORD_CAPACITY_SPECK_METHOD
-    skinny_capacity = any(method == name for name in RAW_CAPACITY_METHODS)
+    speck_capacity = any(method == name for name in (
+        WORD_CAPACITY_SPECK_METHOD, SPECK_STRUCTURE_CAPACITY_METHOD))
+    skinny_capacity = not speck_capacity and any(method == name for name in RAW_CAPACITY_METHODS)
     capacity = speck_capacity or skinny_capacity
     if skinny_capacity and value.get('ciphers') not in (['SKINNY'], ('SKINNY',)):
         raise ValueError('INVALID_CONFIG')
