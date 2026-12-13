@@ -19,18 +19,22 @@ LOCAL_STRUCTURAL_METHOD = 'local-structural-spn-src-v1'
 WORD_CAPACITY_SPECK_METHOD = 'word-capacity-speck-src-v1'
 WORD_CAPACITY_SKINNY_METHOD = 'word-capacity-skinny-src-v1'
 SPECK_STRUCTURE_CAPACITY_METHOD = 'speck-structure-capacity-src-v1'
+SPECK_GENERIC_CAPACITY_METHOD = 'speck-generic-capacity-src-v1'
 SIMON_STRUCTURE_CAPACITY_METHOD = 'simon-structure-capacity-src-v1'
 SIMON_GENERIC_CAPACITY_METHOD = 'simon-generic-capacity-src-v1'
+SPECK_RAW_CAPACITY_MODES = ('speck-structure', 'speck-generic-word')
+SPECK_CAPACITY_MODES = ('capacity', *SPECK_RAW_CAPACITY_MODES)
 SIMON_CAPACITY_MODES: tuple[Literal['simon-structure', 'simon-generic-word'], ...] = (
     'simon-structure', 'simon-generic-word')
 RawCapacityMode = Literal['raw', 'window', 'structure', 'word', 'speck-structure',
-                          'simon-structure', 'simon-generic-word']
+                          'speck-generic-word', 'simon-structure', 'simon-generic-word']
 RAW_CAPACITY_METHODS: dict[str, RawCapacityMode] = {
     'raw-capacity-resnet-src-v1': 'raw',
     'window-capacity-resnet-src-v1': 'window',
     'structure-capacity-resnet-src-v1': 'structure',
     WORD_CAPACITY_SKINNY_METHOD: 'word',
     SPECK_STRUCTURE_CAPACITY_METHOD: 'speck-structure',
+    SPECK_GENERIC_CAPACITY_METHOD: 'speck-generic-word',
     SIMON_STRUCTURE_CAPACITY_METHOD: 'simon-structure',
     SIMON_GENERIC_CAPACITY_METHOD: 'simon-generic-word',
 }
@@ -140,7 +144,7 @@ class Config:
     @property
     def tasks(self) -> tuple[Task, ...]:
         arm = self.capacity_mode
-        if arm in ('capacity', 'speck-structure'):
+        if arm in SPECK_CAPACITY_MODES:
             if self.ciphers != ('SPECK',):
                 raise ValueError('INVALID_CONFIG')
             return (TASKS[0],)
@@ -216,7 +220,8 @@ def parse(value: object) -> Config:
     # for unhashable str subclasses where the old tuple whitelist raised ValueError, and
     # would also miss UserString, which the old equality checks accepted.
     speck_capacity = any(method == name for name in (
-        WORD_CAPACITY_SPECK_METHOD, SPECK_STRUCTURE_CAPACITY_METHOD))
+        WORD_CAPACITY_SPECK_METHOD, SPECK_STRUCTURE_CAPACITY_METHOD,
+        SPECK_GENERIC_CAPACITY_METHOD))
     skinny_capacity = not (speck_capacity or simon_capacity) and any(
         method == name for name in RAW_CAPACITY_METHODS)
     capacity = speck_capacity or skinny_capacity or simon_capacity

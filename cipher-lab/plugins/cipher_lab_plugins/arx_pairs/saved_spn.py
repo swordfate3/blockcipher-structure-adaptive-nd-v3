@@ -34,6 +34,7 @@ from .config import (
     SIMON_PANEL_PINS,
     SIMON_PANEL_ROOT,
     SINGLE_PAIR_ARCHIVE_ID,
+    SPECK_CAPACITY_MODES,
     SPECK_RESNET_METHOD,
     SPN_RESNET_METHOD,
     TYPED_RELATIONS_METHOD,
@@ -206,7 +207,7 @@ class SpnSavedPanels:
         typed = config.method == TYPED_RELATIONS_METHOD
         capacity_mode = config.capacity_mode
         if (config.method in (SPECK_RESNET_METHOD, PUBLIC_RELATIONS_METHOD)
-                or capacity_mode in ('capacity', 'speck-structure')
+                or capacity_mode in SPECK_CAPACITY_MODES
                 or (typed and config.ciphers == ('SPECK',))):
             return cls._bind_speck(config, destination_root, destination_id)
         local = config.method == LOCAL_STRUCTURAL_METHOD
@@ -375,7 +376,7 @@ class SpnSavedPanels:
         """One fixed single-SPECK M JSON; no A/K, source model or logits access."""
         typed = config.method == TYPED_RELATIONS_METHOD
         relations = config.method == PUBLIC_RELATIONS_METHOD or typed
-        speck_capacity = config.capacity_mode in ('capacity', 'speck-structure')
+        speck_capacity = config.capacity_mode in SPECK_CAPACITY_MODES
         if relations or speck_capacity:
             source_id, source_root, owner_pin = SPECK_R7_ID, SPECK_R7_ROOT, SPECK_R7_PIN
             source_recipe = SPECK_R7_DIFFALIGN

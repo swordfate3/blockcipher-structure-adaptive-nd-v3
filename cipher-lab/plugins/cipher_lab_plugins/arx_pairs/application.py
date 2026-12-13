@@ -84,8 +84,8 @@ def _run(config: Config, root: Path, run_id: str) -> int:
     local = config.method == LOCAL_STRUCTURAL_METHOD
     capacity_mode = config.capacity_mode
     word_capacity = capacity_mode == 'capacity'
-    # The SIMON arms share the raw-capacity renderer and closure. The core source
-    # identity above already covers both table providers (structure_cards and card_m).
+    # The unified SPECK and SIMON arms share the raw-capacity renderer and closure.
+    # The core source identity already covers their table providers.
     raw_capacity = capacity_mode in RAW_CAPACITY_METHODS.values()
     capacity = raw_capacity or word_capacity
     backstep = config.method == BACKSTEP_RESNET_METHOD

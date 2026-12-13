@@ -53,6 +53,7 @@ from .config import (
     PUBLIC_RELATIONS_METHOD,
     RESNET_METHOD,
     SIMON_CAPACITY_MODES,
+    SPECK_CAPACITY_MODES,
     SPECK_CURRICULUM_METHOD,
     SPECK_RESNET_METHOD,
     SPN_RESNET_METHOD,
@@ -87,7 +88,7 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
     local = config.method == LOCAL_STRUCTURAL_METHOD
     capacity_mode = config.capacity_mode
     word_capacity = capacity_mode == 'capacity'
-    speck_capacity = word_capacity or capacity_mode == 'speck-structure'
+    speck_capacity = capacity_mode in SPECK_CAPACITY_MODES
     capacity = capacity_mode is not None
     if local:
         from .local_structural import fixed_names as structural_fixed_names

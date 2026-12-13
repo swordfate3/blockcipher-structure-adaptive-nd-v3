@@ -18,6 +18,8 @@ from cipher_lab_plugins.arx_pairs.config import SKINNY_TASK, TASKS, Config, Task
 SPECK_WORD_METHOD = 'word-capacity-speck-src-v1'
 SPECK_STRUCTURE_METHOD = 'speck-structure-capacity-src-v1'
 SPECK_STRUCTURE_CONFIG = 'speck-structure-capacity-r7.json'
+SPECK_GENERIC_METHOD = 'speck-generic-capacity-src-v1'
+SPECK_GENERIC_CONFIG = 'speck-generic-capacity-r7.json'
 SPECK_TABLE_SHA = 'e0e530e07ac1b55336efb31d72baca1078fa35af0626ef8a15b1bce157fb2daf'
 SKINNY_WORD_METHOD = 'word-capacity-skinny-src-v1'
 STRUCTURE_METHOD = 'structure-capacity-resnet-src-v1'
@@ -40,6 +42,12 @@ R7_PANELS = {
 }
 
 
+SPECK_ARMS = (
+    ('speck-structure', SPECK_STRUCTURE_CONFIG, SPECK_STRUCTURE_METHOD,
+     'speck-word', SPECK_TABLE_SHA),
+    ('speck-generic-word', SPECK_GENERIC_CONFIG, SPECK_GENERIC_METHOD,
+     'generic-word', WORD_TABLE_SHA),
+)
 SIMON_ARMS = (
     ('simon-structure', 'simon-structure-capacity-r13.json', 'simon-structure-capacity-src-v1',
      'simon-word', '120aa72fac23a14c530dcc515971aa15b734aa7b2d65467ae7dfe0cdc1b445a3'),
@@ -63,8 +71,8 @@ def test_static_legacy_config_identities() -> None:
     # rejected by this parser (represented by None), and the two released arms.
     recipes: dict[str, object] = {}
     fields: dict[str, object] = {}
-    excluded = {WORD_CONFIG, STRUCTURE_CONFIG, SKINNY_WORD_CONFIG, SPECK_STRUCTURE_CONFIG,
-                *(name for _, name, *_ in SIMON_ARMS)}
+    excluded = {WORD_CONFIG, STRUCTURE_CONFIG, SKINNY_WORD_CONFIG,
+                *(name for _, name, *_ in (*SPECK_ARMS, *SIMON_ARMS))}
     for path in Path('configs').glob('*.json'):
         if path.name in excluded:
             continue
@@ -114,6 +122,19 @@ def test_static_speck_structure_recipe() -> None:
     assert (config.epochs, config.train // config.batch) == (10, 1800)
 
 
+def test_static_speck_generic_recipe() -> None:
+    recipe = _recipe(SPECK_GENERIC_CONFIG)
+    assert recipe == _recipe(SPECK_STRUCTURE_CONFIG) | dict(
+        method=SPECK_GENERIC_METHOD, namespace=SPECK_GENERIC_METHOD)
+    config = parse(recipe)
+    assert config.capacity_mode == 'speck-generic-word'
+    assert config.modes == ('speck-generic-word',)
+    assert config.tasks == (Task('SPECK', 'SPECK64/128', 7, (0x80, 0x80000000), 32),)
+    assert (config.epochs, config.train // config.batch) == (10, 1800)
+    assert (config.source_root, config.source_run_id, config.source_run_sha256) == (
+        R7_ROOT, R7_ID, R7_SHA)
+
+
 def test_static_skinny_word_recipe() -> None:
     word = _recipe(SKINNY_WORD_CONFIG)
     assert word == _recipe(STRUCTURE_CONFIG) | dict(
@@ -141,7 +162,8 @@ def test_static_skinny_capacity_budget(name: str, mode: str) -> None:
     (WORD_CONFIG, 'SKINNY', 'capacity'),
     (SKINNY_WORD_CONFIG, 'SPECK', 'word'),
     (SPECK_STRUCTURE_CONFIG, 'SKINNY', 'speck-structure'),
-], ids=['speck-word', 'skinny-word', 'speck-structure'])
+    (SPECK_GENERIC_CONFIG, 'SKINNY', 'speck-generic-word'),
+], ids=['speck-word', 'skinny-word', 'speck-structure', 'speck_generic'])
 def test_static_reject_wrong_word_cipher(name: str, cipher: str, mode: str) -> None:
     recipe = _recipe(name)
     config = parse(recipe)
@@ -161,7 +183,9 @@ def test_static_reject_wrong_word_cipher(name: str, cipher: str, mode: str) -> N
     (STRUCTURE_CONFIG, 20, 10),
     ('local-structural-skinny-r8.json', 20, 10),
     (SPECK_STRUCTURE_CONFIG, 10, 20),
-], ids=['speck-word', 'skinny-word', 'raw', 'window', 'structure', 'local', 'speck-structure'])
+    (SPECK_GENERIC_CONFIG, 10, 20),
+], ids=['speck-word', 'skinny-word', 'raw', 'window', 'structure', 'local', 'speck-structure',
+        'speck_generic'])
 def test_static_reject_wrong_epoch(name: str, valid: int, invalid: int) -> None:
     recipe = _recipe(name)
     with pytest.raises(ValueError, match='^INVALID_CONFIG$'):
@@ -365,7 +389,11 @@ def test_fake_skinny_word_rejects_local_table(monkeypatch: pytest.MonkeyPatch) -
         raw_capacity.assemble('word', SKINNY_TASK)
 
 
-def test_fake_speck_structure_table_parameters_and_forward(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize('mode,name,method,table_name,table_sha', SPECK_ARMS,
+                         ids=['speck-structure', 'speck_generic'])
+def test_fake_speck_capacity_table_parameters_and_forward(
+        mode: str, name: str, method: str, table_name: str, table_sha: str,
+        monkeypatch: pytest.MonkeyPatch) -> None:
     import torch
     from cipher_lab_plugins.arx_pairs import raw_capacity
     from cipher_lab_plugins.innovation1.checkpoint import canonical
@@ -378,15 +406,17 @@ def test_fake_speck_structure_table_parameters_and_forward(monkeypatch: pytest.M
         pytest.fail('SPECK must not backstep')
 
     monkeypatch.setattr(raw_capacity, 'public_backstep', forbidden)
-    model, forward, graph = raw_capacity.assemble('speck-structure', TASKS[0])
+    model, forward, graph = raw_capacity.assemble(mode, TASKS[0])
     assert isinstance(model, RawCapacityResNet) and model.channels_in == 27
     table = tuple(tuple(row) for row in model.indices.tolist())
-    assert table == speck_word_table() and table != generic_table('word', 64)
-    assert sha256(pack('<576q', *sum(table, ()))).hexdigest() == SPECK_TABLE_SHA
+    dedicated, generic = speck_word_table(), generic_table('word', 64)
+    assert dedicated != generic
+    assert table == (dedicated if mode == 'speck-structure' else generic)
+    assert sha256(pack('<576q', *sum(table, ()))).hexdigest() == table_sha
     assert graph['architecture'] == 'raw-capacity-resnet-v1'
-    assert graph['input_view'] == 'speck-word-9slot'
-    assert graph['table_sha256'] == SPECK_TABLE_SHA and graph['structure_table'] == 'speck-word'
-    assert graph['head_hidden'] == raw_capacity.spec_for('speck-structure').head_hidden == 66
+    assert graph['input_view'] == f'{table_name}-9slot'
+    assert graph['table_sha256'] == table_sha and graph['structure_table'] == table_name
+    assert graph['head_hidden'] == raw_capacity.spec_for(mode).head_hidden == 66
     parameters = sum(p.numel() for p in model.parameters())
     assert graph['parameter_count'] == graph['executed_parameter_count'] == parameters == 1_072_166
     assert raw_capacity.within_tolerance(parameters)
@@ -400,12 +430,12 @@ def test_fake_speck_structure_table_parameters_and_forward(monkeypatch: pytest.M
     assert forward(bits) is bits
 
     # Distinguish an exact count from merely matching the historical tolerance.
-    monkeypatch.setitem(raw_capacity.HEAD_HIDDEN, 'speck-structure', 67)
+    monkeypatch.setitem(raw_capacity.HEAD_HIDDEN, mode, 67)
     with pytest.raises(ValueError, match='^RAW_CAPACITY_PARAMETER_COUNT$'):
-        raw_capacity.assemble('speck-structure', TASKS[0])
+        raw_capacity.assemble(mode, TASKS[0])
     for wrong in (SKINNY_TASK, replace(TASKS[0], rounds=8)):
         with pytest.raises(ValueError, match='^INVALID_RAW_CAPACITY_ARM$'):
-            raw_capacity.assemble('speck-structure', wrong)
+            raw_capacity.assemble(mode, wrong)
 
 
 def test_fake_speck_structure_rejects_generic_word_table(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -418,6 +448,35 @@ def test_fake_speck_structure_rejects_generic_word_table(monkeypatch: pytest.Mon
     monkeypatch.setattr(raw_capacity, 'speck_word_table', lambda: table, raising=False)
     with pytest.raises(ValueError, match='^SPECK_TABLE_IDENTITY$'):
         raw_capacity.assemble('speck-structure', TASKS[0])
+
+
+def test_fake_speck_generic_rejects_dedicated_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    from cipher_lab_plugins.arx_pairs import raw_capacity
+
+    from cipher_lab.representations.speck import speck_word_table
+
+    table = speck_word_table()
+    monkeypatch.setattr(raw_capacity, 'generic_table', lambda *args: table)
+    with pytest.raises(ValueError, match='^GENERIC_WORD_TABLE_IDENTITY$'):
+        raw_capacity.assemble('speck-generic-word', TASKS[0])
+
+
+def test_fake_speck_generic_graph_differs_only_by_table() -> None:
+    from cipher_lab_plugins.arx_pairs.raw_capacity import assemble
+
+    _, _, dedicated = assemble('speck-structure', TASKS[0])
+    _, _, generic = assemble('speck-generic-word', TASKS[0])
+    table_fields = {'mode', 'input_view', 'structure_table', 'table_sha256', 'sha256'}
+
+    def assert_same_computation(candidate: dict[str, Any]) -> None:
+        assert {k: v for k, v in dedicated.items() if k not in table_fields} == {
+            k: v for k, v in candidate.items() if k not in table_fields
+        }, 'SPECK capacity computation graphs differ'
+
+    assert_same_computation(generic)
+    reordered = dict(generic, suffix_kernels=generic['suffix_kernels'][::-1])
+    with pytest.raises(AssertionError, match='SPECK capacity computation graphs differ'):
+        assert_same_computation(reordered)
 
 
 @pytest.mark.parametrize('damage', [False, True], ids=['intact', 'corrupt'])
@@ -649,8 +708,11 @@ def speck_r7_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[s
     return dict(root=str(root), recipe=recipe, panels=panels)
 
 
+@pytest.mark.parametrize('mode,name,method,table_name,table_sha', SPECK_ARMS,
+                         ids=['speck-structure', 'speck_generic'])
 @pytest.mark.parametrize('damage', [False, True], ids=['intact', 'corrupt'])
-def test_fake_speck_structure_cli_lifecycle(
+def test_fake_speck_capacity_cli_lifecycle(
+        mode: str, name: str, method: str, table_name: str, table_sha: str,
         damage: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
         speck_r7_manifest: dict[str, Any]) -> None:
     from collections.abc import Callable
@@ -665,7 +727,8 @@ def test_fake_speck_structure_cli_lifecycle(
     from cipher_lab.cli import main
     from cipher_lab.representations import input as input_repr
 
-    recipe = parse(_recipe(SPECK_STRUCTURE_CONFIG))
+    recipe = parse(_recipe(name))
+    assert recipe.method == method
     config = replace(recipe, device='cpu', train=4, dev=2, test=2, batch=2, eval_batch=2, epochs=2)
     sizes = {'train': config.train, 'dev': config.dev, 'test': config.test}
     ciphertexts = {split: ((np.arange(rows * 16) * 13 + offset * 19) % 256
@@ -768,17 +831,17 @@ def test_fake_speck_structure_cli_lifecycle(
     monkeypatch.setattr(saved_spn.SpnSavedPanels, 'bind', staticmethod(bind))
     monkeypatch.setattr(saved_spn.SpnSavedPanels, 'panel', panel)
 
-    root, run_id = tmp_path / 'new', f'{SPECK_STRUCTURE_METHOD}-fake'
+    root, run_id = tmp_path / 'new', f'{method}-fake'
     assert main(['run', '--plugin', 'cipher_lab_plugins.arx_pairs.application', '--config',
-                 f'configs/{SPECK_STRUCTURE_CONFIG}', '--root', str(root), '--id', run_id]) == (
+                 f'configs/{name}', '--root', str(root), '--id', run_id]) == (
                      4 if damage else 0)
     saved = read_saved(root, run_id)
     summary = cast(dict[str, Any], saved['summary'])
     [fit] = summary['fits']
-    assert fit['id'] == 'SPECK-speck-structure-best' and fit['best_epoch'] == 1
+    assert fit['id'] == f'SPECK-{mode}-best' and fit['best_epoch'] == 1
     graph = summary['models'][fit['id']]
     assert graph['backstep_count'] == 0 and graph['skinny_backstep'] is False
-    assert graph['table_sha256'] == SPECK_TABLE_SHA
+    assert graph['table_sha256'] == table_sha and graph['structure_table'] == table_name
     assert set(summary['test']) == (set() if damage else {'SPECK'})
     assert (fit['persisted_reload'] is None) == damage
     assert reloads == ['rejected' if damage else 'accepted']
@@ -799,7 +862,8 @@ def test_fake_speck_structure_cli_lifecycle(
     assert saved['source'][table_path] == sha256(table_source).hexdigest()
     report = (root / 'result' / run_id / 'report.md').read_text(encoding='utf-8')
     assert 'SPECK r7 capacity control' in report and 'SKINNY' not in report
-    assert 'public backstep applications: 0' in report and 'SPECK word 9-slot gather' in report
+    table_label = 'SPECK word' if mode == 'speck-structure' else 'generic word'
+    assert 'public backstep applications: 0' in report and f'{table_label} 9-slot gather' in report
     assert ('TEST ACC / BCE: UNKNOWN' in report) == damage
 
 
@@ -1042,6 +1106,11 @@ def test_fake_legacy_capacity_and_local_graph_identities() -> None:
         assert assemble(mode, task)[2]['sha256'] == digest
     assert assemble_word('capacity', TASKS[0])[2]['sha256'] == (
         '6b9a0f11a298470ee24755ae44572a97c02b1594babb90f639241d5be039edac')
+    for mode, digest in (
+        ('simon-structure', '4634b2c69ce4afcd77d9567e201fc29af267ee6b83ae40e717f7df726b111165'),
+        ('simon-generic-word', '8b17f5bdd732fa1e55e2d3c4c04a531edb86a923f8cde7202dd43fe77f607794'),
+    ):
+        assert assemble(mode, SIMON_R13)[2]['sha256'] == digest
     local_digests = {
         'PRESENT': (
             'f0fcfe8cadac024c01919cf2c689362c6ef1f75fa57ff3a8bbfcc7d12d1474f3',
