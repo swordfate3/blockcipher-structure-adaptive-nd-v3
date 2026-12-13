@@ -57,8 +57,10 @@ def _fixed(cipher: str, states: NDArray[np.uint64], key: bytes,
 
 def continue_blocks(cipher: str, states: NDArray[np.uint64], key: bytes,
                     rounds: int) -> NDArray[np.uint64]:
-    """Return fresh C7 or C10 blocks from 1..65536 contiguous native uint64 R3s.
+    """Return fresh blocks at any cumulative round from 1..65536 native uint64 R3s.
 
+    ``rounds`` is the cumulative total round count, so the applied interval is
+    ``[3, rounds)`` and the accepted range is 4..the cipher's full rounds.
     MSB0 places the first state word in the high bits: 32-bit (left, right)
     for SIMON/SIMECK/SPECK, row-major nibbles for SKINNY, and 16-bit
     (x0, x1, x2, x3) for CHAM. Key bytes use printed big-endian order.
@@ -66,8 +68,8 @@ def continue_blocks(cipher: str, states: NDArray[np.uint64], key: bytes,
     order. The other ciphers use big-endian bytes of the whole printed key.
     """
     _check_cipher(cipher)
-    if type(rounds) is not int or rounds not in (7, 10):
-        raise ValueError('rounds must be 7 or 10')
+    if type(rounds) is not int or not 3 < rounds <= _PUBLIC[cipher][2]:
+        raise ValueError('rounds must be an int in 4..full_rounds')
     if type(key) is not bytes or len(key) != KEY_BYTES[cipher]:
         raise ValueError('key must be bytes of the exact cipher key length')
     if (type(states) is not np.ndarray or states.dtype != np.dtype(np.uint64)

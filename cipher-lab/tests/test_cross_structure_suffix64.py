@@ -172,7 +172,9 @@ def test_rejects_invalid_keys(key: object) -> None:
         suffix64.continue_blocks('cham', np.zeros(1, np.uint64), cast(bytes, key), 7)
 
 
-@pytest.mark.parametrize('rounds', (True, 3, 4, 6, 8, 11, 7.0, np.int64(10)))
+# SKINNY has 32 rounds, so 4..32 are valid cumulative endpoints; only
+# non-integers, the bare R3 start and anything past the full cipher are rejected.
+@pytest.mark.parametrize('rounds', (True, 3, 33, 7.0, np.int64(10)))
 def test_rejects_invalid_endpoints(rounds: object) -> None:
     with pytest.raises(ValueError, match='rounds'):
         suffix64.continue_blocks('skinny', np.zeros(1, np.uint64), bytes(8), cast(int, rounds))
