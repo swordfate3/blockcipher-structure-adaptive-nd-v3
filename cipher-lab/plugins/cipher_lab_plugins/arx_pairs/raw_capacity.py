@@ -12,6 +12,7 @@ from typing import Any, cast
 import torch
 from cipher_lab_plugins.innovation1.checkpoint import canonical
 from cipher_lab_plugins.innovation1.layout_probe import layout
+from cipher_lab_plugins.innovation1.present_neighborhood import layout as present
 from torch import Tensor, nn
 
 from cipher_lab.models.raw_capacity_resnet import RawCapacityResNet
@@ -27,6 +28,9 @@ from .config import (
     SIMON_TASK,
     SKINNY_TASK,
     SPECK_RAW_CAPACITY_MODES,
+    SPN_PAIR_METHODS,
+    SPN_PAIR_MODES,
+    SPN_PAIR_TASKS,
     TASKS,
     Task,
 )
@@ -37,7 +41,8 @@ EXECUTED_TARGET = 1_074_261
 CAPACITY_TOLERANCE_DENOMINATOR = 400
 # head_hidden solved per input path so total parameters match the executed target.
 # raw 3-channel stem: 1,076,008 (+0.163%); window 27-channel stem: 1,072,166 (-0.195%).
-HEAD_HIDDEN = {
+HEAD_HIDDEN: dict[str, int] = {
+    **dict.fromkeys(SPN_PAIR_MODES, 66),
     'raw': 67, 'window': 66, 'structure': 66, 'word': 66, 'speck-structure': 66,
     'speck-generic-word': 66, 'simon-structure': 66, 'simon-generic-word': 66,
 }
@@ -46,6 +51,10 @@ SPECK_TABLE_SHA256 = 'e0e530e07ac1b55336efb31d72baca1078fa35af0626ef8a15b1bce157
 SKINNY_COLUMN_SHA256 = '227afc280e23f090ee6cb1e4a95a83af527bc49f09d852ed783bb8536def2418'
 WORD_TABLE_SHA256 = '986953c34a7a4234a5cf7558d0f69e40a225ae46ffb21ff0a40ed7983d2c3e29'
 INPUT_VIEWS = {
+    'skinny-row': 'generic-nibble-row-9slot-after-public-backstep',
+    'skinny-column': 'skinny-column-9slot-after-public-backstep',
+    'present-row': 'generic-nibble-row-9slot',
+    'present-permutation': 'present-permutation-9slot',
     'raw': 'pair-bits-3ch-after-public-backstep',
     'window': 'fixed-local-9slot-agnostic-after-public-backstep',
     'structure': 'skinny-column-9slot-after-public-backstep',
@@ -64,7 +73,15 @@ SIMON_TABLES = {
     'simon-structure': ('simon-word', SIMON_TABLE_SHA256, 'SIMON_TABLE_IDENTITY'),
     'simon-generic-word': GENERIC_WORD_IDENTITY,
 }
-CHECKED_TABLES = SPECK_TABLES | SIMON_TABLES
+ROW_IDENTITY = ('generic-nibble-row', present.DEFAULT_SHA256, 'SPN_PAIR_TABLE_IDENTITY')
+SPN_TABLES = {
+    'skinny-row': ROW_IDENTITY,
+    'skinny-column': ('skinny-column', SKINNY_COLUMN_SHA256, 'SPN_PAIR_TABLE_IDENTITY'),
+    'present-row': ROW_IDENTITY,
+    'present-permutation': ('present-permutation', present.STRUCTURE_SHA256,
+                            'SPN_PAIR_TABLE_IDENTITY'),
+}
+CHECKED_TABLES = SPECK_TABLES | SIMON_TABLES | SPN_TABLES
 SPEC = SharedMSpec(96, 96, 8, (3, 5, 7, 9, 11), 64, 16)
 
 
@@ -94,10 +111,41 @@ def _skinny_column_table() -> tuple[tuple[int, ...], ...]:
     return table
 
 
+def _check_nibbles(table: present.Table, digest: str) -> None:
+    if (len(table) != 64 or any(len(row) != 9 or row[4] != i
+            or any(type(j) is not int or not 0 <= j <= 64 for j in row)
+            for i, row in enumerate(table))
+            or sum(row.count(64) for row in table) != 116 or _table_sha256(table) != digest):
+        raise ValueError('SPN_PAIR_TABLE_IDENTITY')
+
+
+def _paired_table(mode: str) -> present.Table:
+    base = generic_table('nibble')
+    _check_nibbles(base, present.DEFAULT_SHA256)
+    if mode == 'skinny-column':
+        table = _skinny_column_table()
+        # Transpose the 4x4 nibble coordinates without moving bits within a nibble.
+        q = tuple(16*c + 4*r + b for r in range(4) for c in range(4) for b in range(4)) + (64,)
+    elif mode == 'present-permutation':
+        table = present.remap(base)
+        q = present.Q
+    else:
+        return base
+    _check_nibbles(table, SPN_TABLES[mode][1])
+    if (sorted(q) != list(range(65)) or q[64] != 64
+            or any(table[q[i]] != tuple(q[j] for j in row) for i, row in enumerate(base))):
+        raise ValueError('SPN_PAIR_TABLE_IDENTITY')
+    return table
+
+
 def assemble(mode: str, task: Task) -> tuple[nn.Module, Callable[[Tensor], Tensor], dict[str, Any]]:
     if mode not in RAW_CAPACITY_METHODS.values():
         raise ValueError('INVALID_RAW_CAPACITY_ARM')
-    if mode in ('raw', 'window', 'structure', 'word'):
+    if mode in SPN_PAIR_MODES:
+        if task != SPN_PAIR_TASKS[mode]:
+            raise ValueError('INVALID_RAW_CAPACITY_ARM')
+        skinny_backstep = mode in ('skinny-row', 'skinny-column')
+    elif mode in ('raw', 'window', 'structure', 'word'):
         if task != SKINNY_TASK:
             raise ValueError('INVALID_RAW_CAPACITY_ARM')
         skinny_backstep = True
@@ -110,7 +158,9 @@ def assemble(mode: str, task: Task) -> tuple[nn.Module, Callable[[Tensor], Tenso
     rounds = task.rounds if skinny_backstep else 0
     spec = spec_for(mode)
     try:
-        if mode == 'raw':
+        if mode in SPN_PAIR_MODES:
+            table = _paired_table(mode)
+        elif mode == 'raw':
             table = None
         elif mode == 'window':
             table = generic_table('local')
@@ -147,6 +197,10 @@ def assemble(mode: str, task: Task) -> tuple[nn.Module, Callable[[Tensor], Tenso
     state = model.state_dict()
     if buffers.keys() != names or not names <= state.keys():
         raise ValueError('RAW_CAPACITY_BUFFER_SCHEMA')
+    if mode in SPN_PAIR_MODES and any(
+            indices.dtype != torch.int64 or indices.tolist() != [list(row) for row in table or ()]
+            for indices in (buffers['indices'], state['indices'])):
+        raise ValueError('SPN_PAIR_TABLE_IDENTITY')
     graph = dict(
         architecture='raw-capacity-resnet-v1', mode=mode,
         parameter_count=parameters, executed_parameter_count=parameters,
@@ -168,6 +222,11 @@ def assemble(mode: str, task: Task) -> tuple[nn.Module, Callable[[Tensor], Tenso
         graph['structure_table'] = 'generic-word-32'
     elif mode in CHECKED_TABLES:
         graph['structure_table'] = CHECKED_TABLES[mode][0]
+    if mode in SPN_PAIR_MODES:
+        graph.update(channels_in=27, block_bits=64, channels=spec.channels,
+                     residual_blocks=len(spec.suffix_kernels), routing=False,
+                     base_table_sha256=present.DEFAULT_SHA256, sentinel=64, padding_count=116,
+                     center_slot=4)
     graph['sha256'] = sha256(canonical(graph).encode()).hexdigest()
 
     def bound_forward(bits: Tensor) -> Tensor:
@@ -204,6 +263,11 @@ def render_raw_capacity(saved: dict[str, Any]) -> dict[str, bytes]:
     simon = mode in SIMON_TABLES
     skinny_backstep = not (speck or simon)
     cipher, rounds = ('SIMON', 13) if simon else ('SPECK', 7) if speck else ('SKINNY', 8)
+    paired = mode in SPN_PAIR_MODES
+    if paired:
+        task = SPN_PAIR_TASKS[mode]
+        cipher, rounds = task.cipher, task.rounds
+        skinny_backstep = task == SKINNY_TASK
     slot = f'{cipher}-{mode}-best'
     graph = summary.get('models', {}).get(slot, {})
     fit: dict[str, Any] = next(
@@ -238,10 +302,32 @@ def render_raw_capacity(saved: dict[str, Any]) -> dict[str, bytes]:
                       graph.get('structure_table') == 'generic-word-32'
                       and graph.get('table_sha256') == WORD_TABLE_SHA256
                       and graph.get('backstep_rounds') == 8)))
+    if paired:
+        recipe = saved['recipe']
+        consistent = (consistent and SPN_PAIR_METHODS.get(recipe.get('method')) == mode
+                      and recipe.get('namespace') == recipe['method']
+                      and list(recipe.get('ciphers', [])) == [cipher]
+                      and graph.get('structure_table') == SPN_TABLES[mode][0]
+                      and graph.get('table_sha256') == SPN_TABLES[mode][1]
+                      and graph.get('base_table_sha256') == present.DEFAULT_SHA256
+                      and graph.get('backstep_rounds') == (rounds if skinny_backstep else 0)
+                      and graph.get('parameter_count') == graph.get('executed_parameter_count')
+                      == 1_072_166 and fit.get('graph_sha256') == graph.get('sha256')
+                      == sha256(canonical(
+                          {k: v for k, v in graph.items() if k != 'sha256'}).encode()).hexdigest())
+        if not consistent:
+            selected = score = 'UNKNOWN'
     backsteps = graph.get('backstep_count', 'UNKNOWN') if consistent else 'UNKNOWN'
     view = graph.get('input_view', 'UNKNOWN') if consistent else 'UNKNOWN'
     if not consistent:
         pipeline = ('Pipeline: UNKNOWN — no consistent saved graph witnesses this run.')
+    elif paired:
+        transform = ('one keyless public SKINNY backstep' if skinny_backstep
+                     else 'raw PRESENT ciphertext pair bits')
+        pipeline = (f'Pipeline: {transform} → C0/C1/(C0 XOR C1) → '
+                    f'{graph["structure_table"]} 9-slot gather → 27-channel stem → '
+                    'SharedM residual suffix and base+residual readout.\n'
+                    f'Table SHA256: {graph["table_sha256"]}')
     elif simon:
         table_label = 'SIMON rotation-aware word' if mode == 'simon-structure' else 'generic word'
         pipeline = (
@@ -277,6 +363,8 @@ def render_raw_capacity(saved: dict[str, Any]) -> dict[str, bytes]:
             'C0/C1/(C0 XOR C1) → raw 3-channel stem → SharedM residual suffix and '
             'base+residual readout.')
     comparison = (
+        'Within-task comparison: identical nibble template and network, different public '
+        'coordinates. No routing.\n\n' if paired else
         'The two SIMON capacity controls share the pinned Feistel r13 panels, '
         'architecture, parameter count and fitting protocol. They differ in the '
         '9-slot index table (SIMON rotation-aware versus generic word offsets).\n\n'
@@ -308,6 +396,9 @@ def render_raw_capacity(saved: dict[str, Any]) -> dict[str, bytes]:
         'structure-plus-routing against capacity, not structure alone.\n\n'
     )
     protocol = (
+        f'Exploratory protocol: {task.variant} r{rounds}, one difference, one synthetic '
+        'pair per decision, single initialization, previously observed TEST. No inference '
+        'about full-round security.\n' if paired else
         'Exploratory protocol: SIMON64/128 r13, one input difference, one ciphertext '
         'pair per decision and a single initialization. TEST was previously observed. '
         'Full-round performance is unverified.\n'

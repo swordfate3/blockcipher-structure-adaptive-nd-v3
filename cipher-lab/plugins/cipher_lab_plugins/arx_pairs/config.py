@@ -26,9 +26,17 @@ SPECK_RAW_CAPACITY_MODES = ('speck-structure', 'speck-generic-word')
 SPECK_CAPACITY_MODES = ('capacity', *SPECK_RAW_CAPACITY_MODES)
 SIMON_CAPACITY_MODES: tuple[Literal['simon-structure', 'simon-generic-word'], ...] = (
     'simon-structure', 'simon-generic-word')
-RawCapacityMode = Literal['raw', 'window', 'structure', 'word', 'speck-structure',
+SpnPairMode = Literal['skinny-row', 'skinny-column', 'present-row', 'present-permutation']
+SPN_PAIR_MODES: tuple[SpnPairMode, ...] = (
+    'skinny-row', 'skinny-column', 'present-row', 'present-permutation')
+SPN_PAIR_METHODS = {f'spn-pair-{mode}-src-v1': mode for mode in SPN_PAIR_MODES}
+SPN_SOURCE_ROOT = r'G:\lxy\shared-m-cipher-nd-runs\20261127-four-task-card-10m-01'
+SPN_SOURCE_ID = 'innovation1-four-task-card-10m-20261127-01'
+SPN_SOURCE_SHA256 = 'c6dc5c505530a8621cbf7b97dc780d62810d75b0f642309db2bbe4ecdb9f85f7'
+RawCapacityMode = SpnPairMode | Literal['raw', 'window', 'structure', 'word', 'speck-structure',
                           'speck-generic-word', 'simon-structure', 'simon-generic-word']
 RAW_CAPACITY_METHODS: dict[str, RawCapacityMode] = {
+    **SPN_PAIR_METHODS,
     'raw-capacity-resnet-src-v1': 'raw',
     'window-capacity-resnet-src-v1': 'window',
     'structure-capacity-resnet-src-v1': 'structure',
@@ -74,6 +82,8 @@ TASKS = (
 PRESENT_TASK = Task('PRESENT', 'PRESENT64/80', 7, (0, 0xD00000), 32)
 SKINNY_TASK = Task('SKINNY', 'SKINNY64/64', 8, (0, 0x2000), 32)
 SIMON_TASK = Task('SIMON', 'SIMON64/128', 13, (0, 0x40), 32)
+SPN_PAIR_TASKS = {'skinny-row': SKINNY_TASK, 'skinny-column': SKINNY_TASK,
+                  'present-row': PRESENT_TASK, 'present-permutation': PRESENT_TASK}
 TYPED_TASKS = (TASKS[0], PRESENT_TASK, SKINNY_TASK)
 
 
@@ -144,6 +154,11 @@ class Config:
     @property
     def tasks(self) -> tuple[Task, ...]:
         arm = self.capacity_mode
+        if arm in SPN_PAIR_MODES:
+            task = SPN_PAIR_TASKS[arm]
+            if self.ciphers != (task.cipher,):
+                raise ValueError('INVALID_CONFIG')
+            return (task,)
         if arm in SPECK_CAPACITY_MODES:
             if self.ciphers != ('SPECK',):
                 raise ValueError('INVALID_CONFIG')
@@ -222,9 +237,17 @@ def parse(value: object) -> Config:
     speck_capacity = any(method == name for name in (
         WORD_CAPACITY_SPECK_METHOD, SPECK_STRUCTURE_CAPACITY_METHOD,
         SPECK_GENERIC_CAPACITY_METHOD))
-    skinny_capacity = not (speck_capacity or simon_capacity) and any(
+    paired = next((mode for name, mode in SPN_PAIR_METHODS.items() if method == name), None)
+    if paired is not None:
+        cipher = SPN_PAIR_TASKS[paired].cipher
+        if (value.get('ciphers') not in ([cipher], (cipher,))
+                or value.get('source_root') != SPN_SOURCE_ROOT
+                or value.get('source_run_id') != SPN_SOURCE_ID
+                or value.get('source_run_sha256') != SPN_SOURCE_SHA256):
+            raise ValueError('INVALID_CONFIG')
+    skinny_capacity = paired is None and not (speck_capacity or simon_capacity) and any(
         method == name for name in RAW_CAPACITY_METHODS)
-    capacity = speck_capacity or skinny_capacity or simon_capacity
+    capacity = speck_capacity or skinny_capacity or simon_capacity or paired is not None
     if skinny_capacity and value.get('ciphers') not in (['SKINNY'], ('SKINNY',)):
         raise ValueError('INVALID_CONFIG')
     local = method == LOCAL_STRUCTURAL_METHOD
@@ -235,7 +258,7 @@ def parse(value: object) -> Config:
     resnet = method == RESNET_METHOD
     cham = method == CHAM_RESNET_METHOD
     backstep = method == BACKSTEP_RESNET_METHOD
-    spn = method == SPN_RESNET_METHOD or backstep or local or skinny_capacity
+    spn = method == SPN_RESNET_METHOD or backstep or local or skinny_capacity or paired is not None
     feistel = method == FEISTEL_RESNET_METHOD or simon_capacity
     speck = speck_capacity or any(method == name for name in (
         SPECK_RESNET_METHOD, SPECK_CURRICULUM_METHOD, PUBLIC_RELATIONS_METHOD))
@@ -328,9 +351,10 @@ def parse(value: object) -> Config:
             or (config.epochs, config.batch, config.eval_batch)
                 != (10 if speck_capacity or simon_capacity else 20, 5000, 512)
             or (config.init_seed, config.sample_seed, config.shuffle_seed)
-                != (26111741, 26111742, 26111743)
+                != ((26121341, 26111742, 26121343) if paired else (26111741, 26111742, 26111743))
             or config.lr != .001
-            or (config.wall_seconds, config.cpu_seconds) != (86400, 172800)
+            or (config.wall_seconds, config.cpu_seconds)
+                != ((10200, 20400) if paired else (86400, 172800))
             or (config.rss_bytes, config.output_bytes, config.cuda_bytes)
                 != (8 * 1024**3, 2 * 1024**3, 20 * 1024**3)):
         raise ValueError('INVALID_CONFIG')

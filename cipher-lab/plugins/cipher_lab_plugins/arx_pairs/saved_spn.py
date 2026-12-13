@@ -36,17 +36,21 @@ from .config import (
     SINGLE_PAIR_ARCHIVE_ID,
     SPECK_CAPACITY_MODES,
     SPECK_RESNET_METHOD,
+    SPN_PAIR_MODES,
     SPN_RESNET_METHOD,
+    SPN_SOURCE_ID,
+    SPN_SOURCE_ROOT,
+    SPN_SOURCE_SHA256,
     TYPED_RELATIONS_METHOD,
     Config,
 )
 
 # Exact public records, not a generic registry. A/K roots come only from pinned M JSON.
-M_ID = 'innovation1-four-task-card-10m-20261127-01'
-M_ROOT = r'G:\lxy\shared-m-cipher-nd-runs\20261127-four-task-card-10m-01'
+M_ID = SPN_SOURCE_ID
+M_ROOT = SPN_SOURCE_ROOT
 A_ID = SINGLE_PAIR_ARCHIVE_ID
 K_ID = 'innovation1-skinny-fixed-mse-20261121-01'
-M_PIN = FilePin(135468, 'c6dc5c505530a8621cbf7b97dc780d62810d75b0f642309db2bbe4ecdb9f85f7')
+M_PIN = FilePin(135468, SPN_SOURCE_SHA256)
 A_PIN = FilePin(77847, '7a4a441ede8144b462cf15e5975240efd84eba1757a78f040c7eec3a3a665ddf')
 K_PIN = FilePin(48314, '5c6c96d95ef39d941b841d051c3d3df22584bda1cc675ef74791c20e5e66c1d7')
 P_TRAIN = FilePin(153014425, '01f4afe40b0a255c89b5c90fd736fd71d60d6f791e38d45dc321510129c5c550')
@@ -221,7 +225,8 @@ class SpnSavedPanels:
                                    FEISTEL_RESNET_METHOD, TYPED_RELATIONS_METHOD,
                                    LOCAL_STRUCTURAL_METHOD, *RAW_CAPACITY_METHODS))
                  and (not simon_capacity or config.ciphers == ('SIMON',))
-                 and (not (backstep or (capacity and not simon_capacity))
+                 and (capacity_mode in SPN_PAIR_MODES
+                      or not (backstep or (capacity and not simon_capacity))
                       or config.ciphers == ('SKINNY',))
                  and len(config.tasks) == 1
                  and config.ciphers in ((('SIMON',), ('SIMECK',)) if feistel else

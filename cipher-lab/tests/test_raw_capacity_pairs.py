@@ -121,7 +121,14 @@ def test_static_source_closure() -> None:
     # and the new file included by the existing core walk.
     baseline = {k: v for k, v in plain.items() if k not in shared | {core}}
     assert len(baseline) == 173
-    assert _digest(baseline) == '681ccfa00edc909a241f7804859a81501477e197636522334270bca7c4a86145'
+    assert _digest(baseline) == 'af40a2ded1b2e847df32be1fb6fa31cb5fb6efcb3a4fb6dc3fee29117abad950'
+    speck = 'cipher_lab/models/dedicated/speck_resnet.py'
+    assert baseline[speck] == '3a2194c1a27c3ec2e0973490123c95b21aa4b5910ee884b2817f1b9d2e0deeec'
+    assert baseline[speck] == sha256((Path('src') / speck).read_bytes()).hexdigest()
+    # Restore only the entry changed by 14f56e6 for the b7090fa golden.
+    historical = baseline.copy()
+    historical[speck] = '63bc44e616c5b0a014d8ee41502b251d6a16a04dae980b1de5b1d9530cd4abe4'
+    assert _digest(historical) == '681ccfa00edc909a241f7804859a81501477e197636522334270bca7c4a86145'
     spn = _source(spn_panels=True)
     assert _source(spn_panels=True, raw_capacity=True) == spn | {
         plugin: sha256((Path('plugins') / plugin).read_bytes()).hexdigest(),
