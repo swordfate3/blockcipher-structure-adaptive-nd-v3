@@ -52,6 +52,7 @@ from .config import (
     MODES,
     PUBLIC_RELATIONS_METHOD,
     RESNET_METHOD,
+    SIMON_CAPACITY_MODES,
     SPECK_CURRICULUM_METHOD,
     SPECK_RESNET_METHOD,
     SPN_RESNET_METHOD,
@@ -193,7 +194,7 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
             return 0
         if cham:
             return TASKS.index(task)
-        if feistel:
+        if feistel or capacity_mode in SIMON_CAPACITY_MODES:
             return ('SIMON', 'SIMECK').index(task.cipher)
         if local or capacity:
             return 1 if task.cipher == 'PRESENT' else 3

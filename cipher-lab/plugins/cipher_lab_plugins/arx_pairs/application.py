@@ -15,6 +15,7 @@ from .config import (
     FEISTEL_RESNET_METHOD,
     LOCAL_STRUCTURAL_METHOD,
     PUBLIC_RELATIONS_METHOD,
+    RAW_CAPACITY_METHODS,
     RESNET_METHOD,
     SPECK_CURRICULUM_METHOD,
     SPECK_RESNET_METHOD,
@@ -83,7 +84,9 @@ def _run(config: Config, root: Path, run_id: str) -> int:
     local = config.method == LOCAL_STRUCTURAL_METHOD
     capacity_mode = config.capacity_mode
     word_capacity = capacity_mode == 'capacity'
-    raw_capacity = capacity_mode is not None and not word_capacity
+    # The SIMON arms share the raw-capacity renderer and closure. The core source
+    # identity above already covers both table providers (structure_cards and card_m).
+    raw_capacity = capacity_mode in RAW_CAPACITY_METHODS.values()
     capacity = raw_capacity or word_capacity
     backstep = config.method == BACKSTEP_RESNET_METHOD
     spn = config.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD, SPECK_RESNET_METHOD)

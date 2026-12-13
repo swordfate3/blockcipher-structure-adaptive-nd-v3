@@ -30,6 +30,10 @@ from .config import (
     LOCAL_STRUCTURAL_METHOD,
     PUBLIC_RELATIONS_METHOD,
     RAW_CAPACITY_METHODS,
+    SIMON_CAPACITY_MODES,
+    SIMON_PANEL_PINS,
+    SIMON_PANEL_ROOT,
+    SINGLE_PAIR_ARCHIVE_ID,
     SPECK_RESNET_METHOD,
     SPN_RESNET_METHOD,
     TYPED_RELATIONS_METHOD,
@@ -39,7 +43,7 @@ from .config import (
 # Exact public records, not a generic registry. A/K roots come only from pinned M JSON.
 M_ID = 'innovation1-four-task-card-10m-20261127-01'
 M_ROOT = r'G:\lxy\shared-m-cipher-nd-runs\20261127-four-task-card-10m-01'
-A_ID = 'innovation1-four-task-single-pair-20261122-01'
+A_ID = SINGLE_PAIR_ARCHIVE_ID
 K_ID = 'innovation1-skinny-fixed-mse-20261121-01'
 M_PIN = FilePin(135468, 'c6dc5c505530a8621cbf7b97dc780d62810d75b0f642309db2bbe4ecdb9f85f7')
 A_PIN = FilePin(77847, '7a4a441ede8144b462cf15e5975240efd84eba1757a78f040c7eec3a3a665ddf')
@@ -50,9 +54,9 @@ P_TEST = FilePin(6568698, '6e8ea523326fddebf61d997e91c75c72517fbc1edcbd63621553f
 K_TRAIN = FilePin(153012425, '78e6d1a219d3a20f5c3746ae5c45bfb14f33028f09a6cd13fa4f81287739637d')
 K_DEV = FilePin(17012423, 'ed8792908f1ddca0842e97a55153f02a1efe2467d2a588ae69feae199145441a')
 K_TEST = FilePin(6568697, '3a845204b3ccf3afb77b73625219fcd78b107155a9526406fe3693935f1f3c27')
-SIMON_TRAIN = FilePin(153014423, 'e536ccaec7b8cd6a58967e29b000d1df0a18a9919e6685b2d476278e24452459')
-SIMON_DEV = FilePin(17014421, '038c08cd6fd0a224f898df9c528ecab770b8a266cb854598e649dd024164bea3')
-SIMON_TEST = FilePin(6568696, 'c5718a6bfe1bd1f3488d91ad419ab3c8177fc47c8e1eaf162e6b1ca788f4da83')
+SIMON_TRAIN = FilePin(*SIMON_PANEL_PINS['train'])
+SIMON_DEV = FilePin(*SIMON_PANEL_PINS['dev'])
+SIMON_TEST = FilePin(*SIMON_PANEL_PINS['test'])
 SIMECK_TRAIN = FilePin(
     153014424, '7aeb70d2a5b3512955e3736e2f02f2cc95676b0f5e0078c2513a2001f5cf0d26')
 SIMECK_DEV = FilePin(17014422, '90997079f8f66cf1f8166a8bf972353df3961b508537fa94a710803be89980f2')
@@ -209,12 +213,15 @@ class SpnSavedPanels:
         capacity = capacity_mode is not None
         strict = typed or local or capacity
         backstep = config.method == BACKSTEP_RESNET_METHOD
-        feistel = config.method == FEISTEL_RESNET_METHOD
+        simon_capacity = capacity_mode in SIMON_CAPACITY_MODES
+        feistel = config.method == FEISTEL_RESNET_METHOD or simon_capacity
         _require(any(config.method == name for name in (
                                    SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD,
                                    FEISTEL_RESNET_METHOD, TYPED_RELATIONS_METHOD,
                                    LOCAL_STRUCTURAL_METHOD, *RAW_CAPACITY_METHODS))
-                 and (not (backstep or capacity) or config.ciphers == ('SKINNY',))
+                 and (not simon_capacity or config.ciphers == ('SIMON',))
+                 and (not (backstep or (capacity and not simon_capacity))
+                      or config.ciphers == ('SKINNY',))
                  and len(config.tasks) == 1
                  and config.ciphers in ((('SIMON',), ('SIMECK',)) if feistel else
                                         (('PRESENT',), ('SKINNY',)))
@@ -234,6 +241,8 @@ class SpnSavedPanels:
         cipher = config.ciphers[0]
         pointer = m['summary']['test'][cipher]['panel']['reused_input']['source_record']
         aroot = _root(pointer['root'])
+        if simon_capacity:
+            _require(aroot == _root(SIMON_PANEL_ROOT))
         # All historical roots are read-only, including unopened K for PRESENT/Feistel.
         # Validate M's explicit K pointer without opening K's record or datasets.
         ks = m['summary']['pools']['SKINNY']['pool_source']

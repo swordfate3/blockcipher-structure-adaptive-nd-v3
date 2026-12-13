@@ -21,7 +21,7 @@ from cipher_lab.representations.input import public_backstep
 from cipher_lab.representations.speck import speck_word_table
 from cipher_lab.training.steps import initialized_network
 
-from .config import RAW_CAPACITY_METHODS, SKINNY_TASK, TASKS, Task
+from .config import RAW_CAPACITY_METHODS, SIMON_CAPACITY_MODES, SIMON_TASK, SKINNY_TASK, TASKS, Task
 
 # Old structure-card M executes top-2 of its three 13,248-parameter stems.
 EXECUTED_TARGET = 1_074_261
@@ -29,7 +29,11 @@ EXECUTED_TARGET = 1_074_261
 CAPACITY_TOLERANCE_DENOMINATOR = 400
 # head_hidden solved per input path so total parameters match the executed target.
 # raw 3-channel stem: 1,076,008 (+0.163%); window 27-channel stem: 1,072,166 (-0.195%).
-HEAD_HIDDEN = {'raw': 67, 'window': 66, 'structure': 66, 'word': 66, 'speck-structure': 66}
+HEAD_HIDDEN = {
+    'raw': 67, 'window': 66, 'structure': 66, 'word': 66, 'speck-structure': 66,
+    'simon-structure': 66, 'simon-generic-word': 66,
+}
+SIMON_TABLE_SHA256 = '120aa72fac23a14c530dcc515971aa15b734aa7b2d65467ae7dfe0cdc1b445a3'
 SPECK_TABLE_SHA256 = 'e0e530e07ac1b55336efb31d72baca1078fa35af0626ef8a15b1bce157fb2daf'
 SKINNY_COLUMN_SHA256 = '227afc280e23f090ee6cb1e4a95a83af527bc49f09d852ed783bb8536def2418'
 WORD_TABLE_SHA256 = '986953c34a7a4234a5cf7558d0f69e40a225ae46ffb21ff0a40ed7983d2c3e29'
@@ -39,6 +43,12 @@ INPUT_VIEWS = {
     'structure': 'skinny-column-9slot-after-public-backstep',
     'word': 'word-aligned-9slot-after-public-backstep',
     'speck-structure': 'speck-word-9slot',
+    'simon-structure': 'simon-word-9slot',
+    'simon-generic-word': 'generic-word-9slot',
+}
+SIMON_TABLES = {
+    'simon-structure': ('simon-word', SIMON_TABLE_SHA256, 'SIMON_TABLE_IDENTITY'),
+    'simon-generic-word': ('generic-word', WORD_TABLE_SHA256, 'GENERIC_WORD_TABLE_IDENTITY'),
 }
 SPEC = SharedMSpec(96, 96, 8, (3, 5, 7, 9, 11), 64, 16)
 
@@ -76,10 +86,12 @@ def assemble(mode: str, task: Task) -> tuple[nn.Module, Callable[[Tensor], Tenso
         if task != SKINNY_TASK:
             raise ValueError('INVALID_RAW_CAPACITY_ARM')
         skinny_backstep = True
+    elif mode == 'speck-structure' and task == TASKS[0]:
+        skinny_backstep = False
+    elif mode in SIMON_CAPACITY_MODES and task == SIMON_TASK:
+        skinny_backstep = False
     else:
-        if mode != 'speck-structure' or task != TASKS[0]:
-            raise ValueError('INVALID_RAW_CAPACITY_ARM')
-        skinny_backstep = task.cipher == 'SKINNY'
+        raise ValueError('INVALID_RAW_CAPACITY_ARM')
     rounds = task.rounds if skinny_backstep else 0
     spec = spec_for(mode)
     try:
@@ -93,20 +105,33 @@ def assemble(mode: str, task: Task) -> tuple[nn.Module, Callable[[Tensor], Tenso
             table = generic_table('word', 64)
         elif mode == 'speck-structure':
             table = speck_word_table()
+        elif mode == 'simon-structure':
+            from cipher_lab_plugins.innovation1.four_single.structure_cards import (
+                verified_word_tables,
+            )
+
+            table = verified_word_tables()['SIMON']
+        elif mode == 'simon-generic-word':
+            table = generic_table('word', 64)
         else:
             raise ValueError('INVALID_RAW_CAPACITY_ARM')
         table_sha256 = _table_sha256(table) if table is not None else None
     except (ValueError, TypeError, StructError) as error:
         if mode == 'speck-structure':
             raise ValueError('SPECK_TABLE_IDENTITY') from error
+        if mode in SIMON_TABLES:
+            raise ValueError(SIMON_TABLES[mode][2]) from error
         raise
     if mode == 'speck-structure' and table_sha256 != SPECK_TABLE_SHA256:
         raise ValueError('SPECK_TABLE_IDENTITY')
     if mode == 'word' and table_sha256 != WORD_TABLE_SHA256:
         raise ValueError('WORD_TABLE_IDENTITY')
+    if mode in SIMON_TABLES and table_sha256 != SIMON_TABLES[mode][1]:
+        raise ValueError(SIMON_TABLES[mode][2])
     model = RawCapacityResNet(spec, channels_in=27 if table is not None else 3, table=table)
     parameters = sum(p.numel() for p in model.parameters())
-    if mode == 'speck-structure' and (parameters != 1_072_166 or not within_tolerance(parameters)):
+    if (mode == 'speck-structure' or mode in SIMON_CAPACITY_MODES) and (
+            parameters != 1_072_166 or not within_tolerance(parameters)):
         raise ValueError('RAW_CAPACITY_PARAMETER_COUNT')
     names = {'indices'} if table is not None else set()
     buffers = dict(model.named_buffers())
@@ -134,10 +159,12 @@ def assemble(mode: str, task: Task) -> tuple[nn.Module, Callable[[Tensor], Tenso
         graph['structure_table'] = 'generic-word-32'
     elif mode == 'speck-structure':
         graph['structure_table'] = 'speck-word'
+    elif mode in SIMON_TABLES:
+        graph['structure_table'] = SIMON_TABLES[mode][0]
     graph['sha256'] = sha256(canonical(graph).encode()).hexdigest()
 
     def bound_forward(bits: Tensor) -> Tensor:
-        # SKINNY applies one keyless backstep before C0/C1/XOR. SPECK uses raw bits.
+        # Only SKINNY applies a keyless backstep before C0/C1/XOR.
         if skinny_backstep:
             bits = public_backstep(bits, rounds, pair_count=1)
         return cast(Tensor, model(bits))
@@ -167,7 +194,9 @@ def render_raw_capacity(saved: dict[str, Any]) -> dict[str, bytes]:
     mode = saved['recipe']['modes'][0]
     summary = saved['summary']
     speck = mode == 'speck-structure'
-    cipher, rounds = ('SPECK', 7) if speck else ('SKINNY', 8)
+    simon = mode in SIMON_TABLES
+    skinny_backstep = not (speck or simon)
+    cipher, rounds = ('SIMON', 13) if simon else ('SPECK', 7) if speck else ('SKINNY', 8)
     slot = f'{cipher}-{mode}-best'
     graph = summary.get('models', {}).get(slot, {})
     fit: dict[str, Any] = next(
@@ -182,10 +211,15 @@ def render_raw_capacity(saved: dict[str, Any]) -> dict[str, bytes]:
     expected_view = INPUT_VIEWS.get(mode, INPUT_VIEWS['raw'])
     count = graph.get('backstep_count')
     consistent = (saved_graph and graph.get('mode') == mode
-                  and type(count) is int and count == (0 if speck else 1)
+                  and type(count) is int and count == int(skinny_backstep)
                   and graph.get('input_view') == expected_view
-                  and graph.get('skinny_backstep') is (not speck)
-                  and graph.get('xor_after_backstep') is (not speck)
+                  and graph.get('skinny_backstep') is skinny_backstep
+                  and graph.get('xor_after_backstep') is skinny_backstep
+                  and (not simon or (
+                      graph.get('structure_table') == SIMON_TABLES[mode][0]
+                      and graph.get('table_sha256') == SIMON_TABLES[mode][1]
+                      and type(graph.get('backstep_rounds')) is int
+                      and graph['backstep_rounds'] == 0))
                   and (not speck or (
                       graph.get('structure_table') == 'speck-word'
                       and graph.get('table_sha256') == SPECK_TABLE_SHA256
@@ -201,6 +235,12 @@ def render_raw_capacity(saved: dict[str, Any]) -> dict[str, bytes]:
     view = graph.get('input_view', 'UNKNOWN') if consistent else 'UNKNOWN'
     if not consistent:
         pipeline = ('Pipeline: UNKNOWN — no consistent saved graph witnesses this run.')
+    elif simon:
+        table_label = 'SIMON rotation-aware word' if mode == 'simon-structure' else 'generic word'
+        pipeline = (
+            f'Pipeline: raw SIMON ciphertext pair bits → C0/C1/(C0 XOR C1) → '
+            f'{table_label} 9-slot gather → 27-channel stem → '
+            'SharedM residual suffix and base+residual readout.')
     elif speck:
         pipeline = (
             'Pipeline: raw SPECK ciphertext pair bits → C0/C1/(C0 XOR C1) → '
@@ -229,6 +269,10 @@ def render_raw_capacity(saved: dict[str, Any]) -> dict[str, bytes]:
             'C0/C1/(C0 XOR C1) → raw 3-channel stem → SharedM residual suffix and '
             'base+residual readout.')
     comparison = (
+        'The two SIMON capacity controls share the pinned Feistel r13 panels, '
+        'architecture, parameter count and fitting protocol. They differ in the '
+        '9-slot index table (SIMON rotation-aware versus generic word offsets).\n\n'
+        if simon else
         'Reference arms: the word-aligned raw baselines share the pinned r7 panels '
         'and raw ciphertext pair inputs. The historical structure-card M uses routing '
         'and two active stems. The raw baselines use WordResNet, so the comparison also '
@@ -252,6 +296,10 @@ def render_raw_capacity(saved: dict[str, Any]) -> dict[str, bytes]:
         'structure-plus-routing against capacity, not structure alone.\n\n'
     )
     protocol = (
+        'Exploratory protocol: SIMON64/128 r13, one input difference, one ciphertext '
+        'pair per decision and a single initialization. TEST was previously observed. '
+        'Full-round performance is unverified.\n'
+        if simon else
         'Exploratory protocol: SPECK64/128 r7, one input difference, one ciphertext pair '
         'per decision, independently sampled synthetic keys, and a single initialization. '
         'TEST was previously observed. Full-round performance is unverified.\n'

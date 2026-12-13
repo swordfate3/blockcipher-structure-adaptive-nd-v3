@@ -19,13 +19,28 @@ LOCAL_STRUCTURAL_METHOD = 'local-structural-spn-src-v1'
 WORD_CAPACITY_SPECK_METHOD = 'word-capacity-speck-src-v1'
 WORD_CAPACITY_SKINNY_METHOD = 'word-capacity-skinny-src-v1'
 SPECK_STRUCTURE_CAPACITY_METHOD = 'speck-structure-capacity-src-v1'
-RawCapacityMode = Literal['raw', 'window', 'structure', 'word', 'speck-structure']
+SIMON_STRUCTURE_CAPACITY_METHOD = 'simon-structure-capacity-src-v1'
+SIMON_GENERIC_CAPACITY_METHOD = 'simon-generic-capacity-src-v1'
+SIMON_CAPACITY_MODES: tuple[Literal['simon-structure', 'simon-generic-word'], ...] = (
+    'simon-structure', 'simon-generic-word')
+RawCapacityMode = Literal['raw', 'window', 'structure', 'word', 'speck-structure',
+                          'simon-structure', 'simon-generic-word']
 RAW_CAPACITY_METHODS: dict[str, RawCapacityMode] = {
     'raw-capacity-resnet-src-v1': 'raw',
     'window-capacity-resnet-src-v1': 'window',
     'structure-capacity-resnet-src-v1': 'structure',
     WORD_CAPACITY_SKINNY_METHOD: 'word',
     SPECK_STRUCTURE_CAPACITY_METHOD: 'speck-structure',
+    SIMON_STRUCTURE_CAPACITY_METHOD: 'simon-structure',
+    SIMON_GENERIC_CAPACITY_METHOD: 'simon-generic-word',
+}
+# Published Feistel r13 panel pins. Keep the static recipe and the reader on the same pins.
+SINGLE_PAIR_ARCHIVE_ID = 'innovation1-four-task-single-pair-20261122-01'
+SIMON_PANEL_ROOT = r'G:\lxy\shared-m-cipher-nd-runs\20261122-four-task-single-pair-01'
+SIMON_PANEL_PINS = {
+    'train': (153014423, 'e536ccaec7b8cd6a58967e29b000d1df0a18a9919e6685b2d476278e24452459'),
+    'dev': (17014421, '038c08cd6fd0a224f898df9c528ecab770b8a266cb854598e649dd024164bea3'),
+    'test': (6568696, 'c5718a6bfe1bd1f3488d91ad419ab3c8177fc47c8e1eaf162e6b1ca788f4da83'),
 }
 RAW_CAPACITY_METHOD = 'raw-capacity-resnet-src-v1'
 LOCAL_STRUCTURAL_MODES: tuple[Literal['legacy', 'structural', 'miswired'], ...] = (
@@ -54,7 +69,14 @@ TASKS = (
 
 PRESENT_TASK = Task('PRESENT', 'PRESENT64/80', 7, (0, 0xD00000), 32)
 SKINNY_TASK = Task('SKINNY', 'SKINNY64/64', 8, (0, 0x2000), 32)
+SIMON_TASK = Task('SIMON', 'SIMON64/128', 13, (0, 0x40), 32)
 TYPED_TASKS = (TASKS[0], PRESENT_TASK, SKINNY_TASK)
+
+
+def _simon_panels() -> dict[str, dict[str, str | int]]:
+    return {split: dict(root=SIMON_PANEL_ROOT, run_id=SINGLE_PAIR_ARCHIVE_ID,
+                        bytes=size, sha256=digest)
+            for split, (size, digest) in SIMON_PANEL_PINS.items()}
 
 
 @dataclass(frozen=True)
@@ -122,6 +144,10 @@ class Config:
             if self.ciphers != ('SPECK',):
                 raise ValueError('INVALID_CONFIG')
             return (TASKS[0],)
+        if arm in SIMON_CAPACITY_MODES:
+            if self.ciphers != ('SIMON',):
+                raise ValueError('INVALID_CONFIG')
+            return (SIMON_TASK,)
         if arm is not None:
             if self.ciphers != ('SKINNY',):
                 raise ValueError('INVALID_CONFIG')
@@ -141,7 +167,7 @@ class Config:
         if self.method == SPECK_RESNET_METHOD:
             return (Task('SPECK', 'SPECK64/128', 8, (0x80, 0x80000000), 32),)
         if self.method == FEISTEL_RESNET_METHOD:
-            return (Task('SIMON', 'SIMON64/128', 13, (0, 0x40), 32),) if (
+            return (SIMON_TASK,) if (
                 self.ciphers == ('SIMON',)) else (
                     Task('SIMECK', 'SIMECK64/128', 16, (0, 0x40), 32),)
         if self.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD):
@@ -166,21 +192,34 @@ class Config:
                      'source_root', 'source_run_id', 'source_run_sha256'):
             if value[name] is None:
                 del value[name]
+        if self.capacity_mode in SIMON_CAPACITY_MODES:
+            value['panels'] = _simon_panels()
         return {**value, 'tasks': [asdict(task) for task in self.tasks], 'modes': list(self.modes)}
 
 
 def parse(value: object) -> Config:
     config_fields = {f.name for f in fields(Config)}
-    if not isinstance(value, dict) or set(value) - config_fields:
+    if not isinstance(value, dict):
         raise ValueError('INVALID_CONFIG')
     method = value.get('method', METHOD)
+    simon_capacity = any(method == name for name in (
+        SIMON_STRUCTURE_CAPACITY_METHOD, SIMON_GENERIC_CAPACITY_METHOD))
+    if simon_capacity and 'panels' in value:
+        panels = value['panels']
+        if (panels != _simon_panels()
+                or any(type(pin['bytes']) is not int for pin in panels.values())):
+            raise ValueError('INVALID_CONFIG')
+        value = {k: v for k, v in value.items() if k != 'panels'}
+    if set(value) - config_fields:
+        raise ValueError('INVALID_CONFIG')
     # Equality-based capacity detection: a set-like mapping lookup would raise TypeError
     # for unhashable str subclasses where the old tuple whitelist raised ValueError, and
     # would also miss UserString, which the old equality checks accepted.
     speck_capacity = any(method == name for name in (
         WORD_CAPACITY_SPECK_METHOD, SPECK_STRUCTURE_CAPACITY_METHOD))
-    skinny_capacity = not speck_capacity and any(method == name for name in RAW_CAPACITY_METHODS)
-    capacity = speck_capacity or skinny_capacity
+    skinny_capacity = not (speck_capacity or simon_capacity) and any(
+        method == name for name in RAW_CAPACITY_METHODS)
+    capacity = speck_capacity or skinny_capacity or simon_capacity
     if skinny_capacity and value.get('ciphers') not in (['SKINNY'], ('SKINNY',)):
         raise ValueError('INVALID_CONFIG')
     local = method == LOCAL_STRUCTURAL_METHOD
@@ -192,12 +231,13 @@ def parse(value: object) -> Config:
     cham = method == CHAM_RESNET_METHOD
     backstep = method == BACKSTEP_RESNET_METHOD
     spn = method == SPN_RESNET_METHOD or backstep or local or skinny_capacity
-    feistel = method == FEISTEL_RESNET_METHOD
+    feistel = method == FEISTEL_RESNET_METHOD or simon_capacity
     speck = speck_capacity or any(method == name for name in (
         SPECK_RESNET_METHOD, SPECK_CURRICULUM_METHOD, PUBLIC_RELATIONS_METHOD))
     typed = method == TYPED_RELATIONS_METHOD
     names = (tuple(t.cipher for t in TYPED_TASKS) if typed else
-             ('SPECK',) if speck else ('SIMON', 'SIMECK') if feistel else
+             ('SPECK',) if speck else ('SIMON',) if simon_capacity else
+             ('SIMON', 'SIMECK') if feistel else
              ('SKINNY',) if backstep else ('PRESENT', 'SKINNY') if spn else
              ('CHAM',) if cham else ('LEA',) if resnet else
              ('LEA', 'LED') if card else tuple(t.cipher for t in TASKS))
@@ -281,7 +321,7 @@ def parse(value: object) -> Config:
             config.device != 'cuda:0'
             or (config.train, config.dev, config.test) != (9_000_000, 1_000_000, 262_144)
             or (config.epochs, config.batch, config.eval_batch)
-                != (10 if speck_capacity else 20, 5000, 512)
+                != (10 if speck_capacity or simon_capacity else 20, 5000, 512)
             or (config.init_seed, config.sample_seed, config.shuffle_seed)
                 != (26111741, 26111742, 26111743)
             or config.lr != .001

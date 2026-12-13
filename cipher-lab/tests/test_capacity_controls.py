@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from typing import Any, NoReturn, cast
 
 import pytest
-from cipher_lab_plugins.arx_pairs.config import SKINNY_TASK, TASKS, Config, parse
+from cipher_lab_plugins.arx_pairs.config import SKINNY_TASK, TASKS, Config, Task, parse
 
 SPECK_WORD_METHOD = 'word-capacity-speck-src-v1'
 SPECK_STRUCTURE_METHOD = 'speck-structure-capacity-src-v1'
@@ -40,6 +40,15 @@ R7_PANELS = {
 }
 
 
+SIMON_ARMS = (
+    ('simon-structure', 'simon-structure-capacity-r13.json', 'simon-structure-capacity-src-v1',
+     'simon-word', '120aa72fac23a14c530dcc515971aa15b734aa7b2d65467ae7dfe0cdc1b445a3'),
+    ('simon-generic-word', 'simon-generic-capacity-r13.json', 'simon-generic-capacity-src-v1',
+     'generic-word', WORD_TABLE_SHA),
+)
+SIMON_R13 = Task('SIMON', 'SIMON64/128', 13, (0, 0x40), 32)
+
+
 def _recipe(name: str) -> dict[str, Any]:
     value: dict[str, Any] = json.loads((Path('configs') / name).read_bytes())
     return value
@@ -54,8 +63,10 @@ def test_static_legacy_config_identities() -> None:
     # rejected by this parser (represented by None), and the two released arms.
     recipes: dict[str, object] = {}
     fields: dict[str, object] = {}
+    excluded = {WORD_CONFIG, STRUCTURE_CONFIG, SKINNY_WORD_CONFIG, SPECK_STRUCTURE_CONFIG,
+                *(name for _, name, *_ in SIMON_ARMS)}
     for path in Path('configs').glob('*.json'):
-        if path.name in (WORD_CONFIG, STRUCTURE_CONFIG, SKINNY_WORD_CONFIG, SPECK_STRUCTURE_CONFIG):
+        if path.name in excluded:
             continue
         try:
             config = parse(_recipe(path.name))
@@ -902,3 +913,326 @@ def test_static_capacity_plugin_source_closure() -> None:
     assert _source(spn_panels=True, word_capacity=True) == source | {plugin: digest}
     with pytest.raises(ValueError, match='INVALID_SOURCE_CLOSURE'):
         _source(word_capacity=True)
+
+
+@pytest.mark.parametrize('mode,name,method,table_name,table_sha', SIMON_ARMS)
+def test_static_simon_capacity_recipe(mode: str, name: str, method: str,
+                                      table_name: str, table_sha: str) -> None:
+    from cipher_lab_plugins.arx_pairs import saved_spn
+
+    value = _recipe(name)
+    feistel = _recipe('resnet-simon-r13-matched.json')
+    assert value['method'] == value['namespace'] == method
+    for field in ('source_root', 'source_run_id', 'source_run_sha256'):
+        assert value[field] == feistel[field]
+    for split, pin in zip(('train', 'dev', 'test'), (saved_spn.SIMON_TRAIN,
+                          saved_spn.SIMON_DEV, saved_spn.SIMON_TEST), strict=True):
+        assert value['panels'][split] == dict(
+            root=r'G:\lxy\shared-m-cipher-nd-runs\20261122-four-task-single-pair-01',
+            run_id='innovation1-four-task-single-pair-20261122-01', **asdict(pin))
+    config = parse(value)
+    assert config.modes == (mode,) and config.tasks == (SIMON_R13,)
+    assert config.ciphers == ('SIMON',)
+    assert (config.epochs, config.batch, config.eval_batch) == (10, 5000, 512)
+    assert config.epochs * (config.train // config.batch) == 18_000
+    assert (config.train, config.dev, config.test) == (9_000_000, 1_000_000, 262_144)
+    assert (config.init_seed, config.sample_seed, config.shuffle_seed) == (
+        26111741, 26111742, 26111743)
+    assert (config.lr, config.device, config.wall_seconds, config.cpu_seconds) == (
+        .001, 'cuda:0', 86400, 172800)
+    assert (config.rss_bytes, config.output_bytes, config.cuda_bytes) == (
+        8 << 30, 2 << 30, 20 << 30)
+    assert config.to_dict()['panels'] == value['panels'] and 'panels' not in asdict(config)
+    with pytest.raises(ValueError, match='INVALID_CONFIG'):
+        parse(value | {'epochs': 20})
+    for cipher in ('SKINNY', 'SPECK', 'SIMECK'):
+        with pytest.raises(ValueError, match='INVALID_CONFIG'):
+            parse(value | {'ciphers': [cipher]})
+        wrong = replace(config, ciphers=(cipher,))
+        assert wrong.capacity_mode == mode
+        with pytest.raises(ValueError, match='INVALID_CONFIG'):
+            _ = wrong.tasks
+    for key, wrong_value in (('root', 'elsewhere'), ('run_id', 'elsewhere'),
+                             ('sha256', 'f' * 64), ('bytes', 123)):
+        panels = value['panels'] | {'test': value['panels']['test'] | {key: wrong_value}}
+        with pytest.raises(ValueError, match='INVALID_CONFIG'):
+            parse(value | {'panels': panels})
+    with pytest.raises(ValueError, match='INVALID_CONFIG'):
+        parse(feistel | {'panels': value['panels']})
+
+
+@pytest.mark.parametrize('mode,name,method,table_name,table_sha', SIMON_ARMS)
+def test_fake_simon_capacity_table(mode: str, name: str, method: str, table_name: str,
+                                   table_sha: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    import torch
+    from cipher_lab_plugins.arx_pairs import raw_capacity
+    from cipher_lab_plugins.innovation1.four_single import structure_cards
+
+    from cipher_lab.models.raw_capacity_resnet import RawCapacityResNet
+    from cipher_lab.representations.card_m import generic_table
+
+    tables = structure_cards.verified_word_tables()
+    simon, generic = tables['SIMON'], generic_table('word', 64)
+    assert simon[0] == (0, 1, 8, 2, 24, 27, 30, 31, 32)
+    assert all(a != b for a, b in zip(simon, tables['SIMECK'], strict=True))
+    expected = simon if mode == 'simon-structure' else generic
+    model, _, graph = raw_capacity.assemble(mode, SIMON_R13)
+    assert isinstance(model, RawCapacityResNet)
+    assert torch.equal(model.get_buffer('indices'), torch.tensor(expected, dtype=torch.int64))
+    assert table_sha == sha256(pack('<576q', *(i for row in expected for i in row))).hexdigest()
+    assert graph['architecture'] == 'raw-capacity-resnet-v1'
+    assert graph['input_view'] == f'{table_name}-9slot'
+    assert graph['structure_table'] == table_name and graph['table_sha256'] == table_sha
+    assert graph['head_hidden'] == raw_capacity.spec_for(mode).head_hidden == 66
+    assert model.stem[0].in_channels == 27
+    params = sum(p.numel() for p in model.parameters())
+    assert params == graph['parameter_count'] == graph['executed_parameter_count'] == 1_072_166
+    assert graph['backstep_count'] == graph['backstep_rounds'] == 0
+    assert graph['skinny_backstep'] is graph['xor_after_backstep'] is False
+    for wrong in (TASKS[0], SKINNY_TASK):
+        with pytest.raises(ValueError, match='INVALID_RAW_CAPACITY_ARM'):
+            raw_capacity.assemble(mode, wrong)
+    with monkeypatch.context() as patched:
+        patched.setitem(raw_capacity.HEAD_HIDDEN, mode, 67)
+        with pytest.raises(ValueError, match='RAW_CAPACITY_PARAMETER_COUNT'):
+            raw_capacity.assemble(mode, SIMON_R13)
+    if mode == 'simon-structure':
+        monkeypatch.setattr(structure_cards, 'verified_word_tables', lambda: {'SIMON': generic})
+        error = 'SIMON_TABLE_IDENTITY'
+    else:
+        monkeypatch.setattr(raw_capacity, 'generic_table', lambda *args: simon)
+        error = 'GENERIC_WORD_TABLE_IDENTITY'
+    with pytest.raises(ValueError, match=f'^{error}$'):
+        raw_capacity.assemble(mode, SIMON_R13)
+
+
+def test_fake_simon_capacity_graphs_differ_only_by_table() -> None:
+    from cipher_lab_plugins.arx_pairs.raw_capacity import assemble
+
+    _, _, graph_a = assemble('simon-structure', SIMON_R13)
+    _, _, graph_b = assemble('simon-generic-word', SIMON_R13)
+    table_fields = {'mode', 'input_view', 'structure_table', 'table_sha256', 'sha256'}
+
+    def assert_same_computation(candidate: dict[str, Any]) -> None:
+        assert {k: v for k, v in graph_a.items() if k not in table_fields} == {
+            k: v for k, v in candidate.items() if k not in table_fields
+        }, 'SIMON capacity computation graphs differ'
+
+    assert_same_computation(graph_b)
+    reordered = dict(graph_b, suffix_kernels=graph_b['suffix_kernels'][::-1])
+    with pytest.raises(AssertionError, match='SIMON capacity computation graphs differ'):
+        assert_same_computation(reordered)
+
+
+def test_fake_legacy_capacity_and_local_graph_identities() -> None:
+    from cipher_lab_plugins.arx_pairs.config import PRESENT_TASK
+    from cipher_lab_plugins.arx_pairs.local_structural import assemble as assemble_local
+    from cipher_lab_plugins.arx_pairs.raw_capacity import assemble
+    from cipher_lab_plugins.arx_pairs.word_capacity import assemble_word
+
+    expected = {
+        'raw': 'c86dcab59da550ba0e0de7f17387ea8ad73eab937aac23b11e8eb9fe39568d4a',
+        'window': '71064ade44ea00d04ecb698fa04dad691542cdd0686d72e34def8fed8a5b64ab',
+        'structure': 'eba1bbf3a55b0d44af22fca78407cc9d52be8d50e7994f5cffd68fb79c121557',
+        'word': 'a487570276c9933687f97bbbb7f566cdc496331db09ec8efc763fd385edd0f00',
+        'speck-structure': 'cf95d073937e33e7e8d2e01675bd421b52424bd3687bc307f5c015cae39d62fe',
+    }
+    for mode, digest in expected.items():
+        task = TASKS[0] if mode == 'speck-structure' else SKINNY_TASK
+        assert assemble(mode, task)[2]['sha256'] == digest
+    assert assemble_word('capacity', TASKS[0])[2]['sha256'] == (
+        '6b9a0f11a298470ee24755ae44572a97c02b1594babb90f639241d5be039edac')
+    local_digests = {
+        'PRESENT': (
+            'f0fcfe8cadac024c01919cf2c689362c6ef1f75fa57ff3a8bbfcc7d12d1474f3',
+            '274f2e09cc563ab83303a38222b9f6de0a29f36c7e5de93f02654b619e41ce33',
+            'cb35a317befe6131281e783c1cc70dc71eb3ca9cd3635811b246572906c47d0a',
+        ),
+        'SKINNY': (
+            '0e02d1c3eef248c71296f9e682e3998d09967fb8eabef55c76ee75839e966662',
+            '3e2124cf271401e7db30d92fa2f6ded2de134ae3ef95b362cc377f136a6e115e',
+            '6eececc601fffc4a4027361309a330e64e81f76c424aed849a5f1f4af115ac56',
+        ),
+    }
+    for task in (PRESENT_TASK, SKINNY_TASK):
+        for mode, digest in zip(('legacy', 'structural', 'miswired'), local_digests[task.cipher],
+                                strict=True):
+            assert assemble_local(mode, task)[2]['sha256'] == digest
+
+
+@pytest.mark.parametrize('mode,name,method,table_name,table_sha', SIMON_ARMS)
+@pytest.mark.parametrize('damage', [False, True])
+def test_fake_simon_capacity_lifecycle(mode: str, name: str, method: str, table_name: str,
+                                       table_sha: str, damage: bool, tmp_path: Path,
+                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    from collections.abc import Callable
+
+    import numpy as np
+    import test_spn_resnet_pairs
+    import torch
+    from cipher_lab_plugins.arx_pairs import application, raw_capacity, saved_spn, training
+    from cipher_lab_plugins.innovation1.checkpoint import canonical
+    from test_feistel_resnet_pairs import source_fixture
+
+    import cipher_lab.execution as execution
+    from cipher_lab.artifacts import read_saved
+    from cipher_lab.cli import main
+    from cipher_lab.representations import input as input_repr
+
+    def split_panel(rows: int, split: str, meta: dict[str, Any]) -> tuple[bytes, dict[str, Any]]:
+        # Disjoint byte ranges keep equal-sized DEV and TEST batches distinguishable.
+        offset = {'train': 0, 'dev': 64, 'test': 128}[split]
+        ciphertext = (np.arange(rows * 16, dtype=np.uint8) + offset).reshape(rows, 1, 2, 8)
+        labels = np.tile(np.array([[0], [1]], dtype=np.uint8), (rows // 2, 1))
+        digest = sha256(canonical([meta['namespace'], split, 0, rows]).encode('ascii'))
+        digest.update(ciphertext)
+        digest.update(labels)
+        meta = dict(meta, digest=digest.hexdigest())
+        fields: dict[str, Any] = dict(
+            ciphertext=ciphertext, labels=labels,
+            metadata=np.frombuffer(canonical(meta).encode(), dtype=np.uint8),
+        )
+        if split == 'test':
+            fields['logits'] = np.array(['OPAQUE OLD LOGITS NEVER OPEN'])
+        stream = BytesIO()
+        np.savez(stream, **fields)
+        return stream.getvalue(), meta
+
+    # Reuse Feistel's owner records and pin generation with this test's panel bytes.
+    with monkeypatch.context() as fixture_patch:
+        fixture_patch.setattr(test_spn_resnet_pairs, 'artificial_panel', split_panel)
+        legacy, panels = source_fixture(tmp_path, monkeypatch)
+    recipe = parse(_recipe(name))
+    config = replace(recipe, device='cpu', train=4, dev=2, test=2, batch=2, eval_batch=2,
+                     epochs=2, source_root=legacy.source_root,
+                     source_run_sha256=legacy.source_run_sha256)
+    monkeypatch.setattr(saved_spn, 'M_ROOT', legacy.source_root)
+    monkeypatch.setattr(saved_spn, 'SIMON_PANEL_ROOT', str(tmp_path / 'A'), raising=False)
+    root, run_id = tmp_path / 'new', f'{method}-fake'
+    baseline = saved_spn.SpnSavedPanels.bind(legacy, root, run_id)
+    assert saved_spn.SpnSavedPanels.bind(config, root, run_id).refs == baseline.refs
+    expected: dict[str, torch.Tensor] = {}
+    ciphertext_bytes: dict[str, bytes] = {}
+    for split, raw in panels.items():
+        with np.load(BytesIO(raw), allow_pickle=False) as data:
+            pairs = data['ciphertext'][:, 0]
+            ciphertext_bytes[split] = pairs.tobytes()
+        expected[split] = torch.tensor([
+            [[(int(v) >> shift) & 1 for v in c for shift in range(7, -1, -1)]
+             for c in pair] for pair in pairs], dtype=torch.float32).unsqueeze(1)
+    for left, right in (('dev', 'test'), ('train', 'dev'), ('train', 'test')):
+        assert not torch.equal(expected[left], expected[right]), f'{left} and {right} match'
+        assert ciphertext_bytes[left] != ciphertext_bytes[right]
+
+    original_pinned = getattr(saved_spn, '_pinned')
+    original_decode = getattr(training, 'decode_state')
+    original_encode = getattr(training, 'encode')
+    original_meter = execution.Meter
+    observed: dict[str, list[torch.Tensor]] = {split: [] for split in panels}
+    trace: list[str] = []
+    model: torch.nn.Module
+
+    def pinned(path: Path, *args: Any) -> Any:
+        trace.append(path.name)
+        return original_pinned(path, *args)
+
+    def observe(bits: torch.Tensor) -> torch.Tensor:
+        split = ('train' if model.training else
+                 'dev' if next(model.parameters()).requires_grad else 'test')
+        trace.append(split)
+        observed[split].append(bits.detach().clone())
+        return torch.zeros(len(bits), 1)
+
+    def initialize(factory: Callable[[], torch.nn.Module], seed: int) -> torch.nn.Module:
+        nonlocal model
+        assert seed == config.init_seed
+        model = factory()
+        monkeypatch.setattr(model, 'forward', observe)
+        return model
+
+    def step(net: torch.nn.Module, bits: torch.Tensor, labels: torch.Tensor, task: object,
+             opt: object, meter: execution.Meter, *, device: str,
+             forward: Callable[[torch.Tensor], torch.Tensor]) -> float:
+        assert net is model and device == 'cpu' and task == SIMON_R13
+        net.train()
+        meter.reserve('optimizer_updates', 1)
+        meter.reserve('forward_rows', len(bits))
+        forward(bits)
+        meter.complete('forward_rows', len(bits))
+        meter.complete('optimizer_updates', 1)
+        return .7
+
+    def encode(meta: dict[str, Any], state: dict[str, torch.Tensor]) -> bytes:
+        if damage:
+            state = dict(state, indices=state['indices'].roll(1, dims=1))
+        return bytes(original_encode(meta, state))
+
+    def decode(raw: bytes, *args: Any) -> Any:
+        assert args[-1] == {'indices'}
+        try:
+            state = original_decode(raw, *args)
+        except ValueError as error:
+            assert str(error) == 'CHECKPOINT_INVALID'
+            trace.append('rejected')
+            raise
+        trace.append('accepted')
+        return state
+
+    def forbidden(*args: object, **kwargs: object) -> NoReturn:
+        pytest.fail('unexpected backstep, CUDA request or real sampling')
+
+    def parse_fixture(value: object) -> Config:
+        assert parse(value) == recipe
+        return config
+
+    for owner in (raw_capacity, training, input_repr):
+        monkeypatch.setattr(owner, 'public_backstep', forbidden)
+    monkeypatch.setattr(application, 'parse', parse_fixture)
+    monkeypatch.setattr(raw_capacity, 'initialized_network', initialize)
+    monkeypatch.setattr(training, 'sample_pairs', forbidden)
+    monkeypatch.setattr(training, 'make_optimizer', lambda net, lr: SimpleNamespace(
+        param_groups=[dict(lr=lr)]))
+    monkeypatch.setattr(training, 'train_step', step)
+    monkeypatch.setattr(training, 'encode', encode)
+    monkeypatch.setattr(training, 'decode_state', decode)
+    monkeypatch.setattr(torch, 'set_num_threads', lambda n: None)
+    monkeypatch.setattr(torch.cuda, 'get_device_properties', forbidden)
+    monkeypatch.setattr(execution, 'Meter', lambda policy, clocks, rss: original_meter(
+        policy, clocks, lambda: 1))
+    monkeypatch.setattr(saved_spn, '_pinned', pinned)
+    assert main(['run', '--plugin', 'cipher_lab_plugins.arx_pairs.application', '--config',
+                 f'configs/{name}', '--root', str(root), '--id', run_id]) == (4 if damage else 0)
+    saved = read_saved(root, run_id)
+    summary = cast(dict[str, Any], saved['summary'])
+    [fit] = summary['fits']
+    assert fit['id'] == f'SIMON-{mode}-best' and fit['best_epoch'] == 1
+    graph = summary['models'][fit['id']]
+    assert graph['backstep_count'] == 0 and graph['skinny_backstep'] is False
+    assert graph['table_sha256'] == table_sha
+    assert set(summary['test']) == (set() if damage else {'SIMON'})
+    assert (fit['persisted_reload'] is None) == damage
+    assert trace == (['run.json', 'run.json', 'train-SIMON.npz', 'dev-SIMON.npz']
+                     + ['train', 'train', 'dev'] * 2
+                     + (['rejected'] if damage else ['accepted', 'test-SIMON.npz', 'test']))
+    train_batches: list[torch.Tensor] = []
+    for epoch in range(1, config.epochs + 1):
+        order = np.random.default_rng(np.random.SeedSequence(
+            [config.shuffle_seed, 0, epoch])).permutation(config.train)
+        train_batches.extend(expected['train'][i] for i in order.reshape(-1, config.batch))
+    assert {split: len(batches) for split, batches in observed.items()} == {
+        'train': 4, 'dev': 2, 'test': 0 if damage else 1,
+    }
+    for split, batches in {'train': train_batches, 'dev': [expected['dev']] * 2,
+                           'test': [] if damage else [expected['test']]}.items():
+        for index, (actual, reference) in enumerate(zip(observed[split], batches, strict=True)):
+            assert torch.equal(actual, reference), f'{split} batch {index} differs from source NPZ'
+    assert saved['source'] == application._source(spn_panels=True, raw_capacity=True)
+    for folder, table_source in (
+            ('plugins', 'cipher_lab_plugins/innovation1/four_single/structure_cards.py'),
+            ('src', 'cipher_lab/representations/card_m.py')):
+        digest = sha256(Path(folder, table_source).read_bytes()).hexdigest()
+        assert saved['source'][table_source] == digest
+    report = (root / 'result' / run_id / 'report.md').read_text(encoding='utf-8')
+    assert 'SIMON r13 capacity control' in report and 'SKINNY' not in report
+    assert 'public backstep applications: 0' in report and f'{table_name}-9slot' in report
+    assert ('TEST ACC / BCE: UNKNOWN' in report) == damage
