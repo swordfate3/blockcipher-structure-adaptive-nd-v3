@@ -1,0 +1,134 @@
+"""The filter uses whole-word equality, only for TRAIN, with no replacement."""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, cast
+
+import numpy as np
+import pytest
+import simeck_r3_filtered_arm_fakes as fakes
+from cipher_lab_plugins.direct_block.simeck_r3_filtered_arm import config, data
+from cipher_lab_plugins.direct_block.simeck_r3_predicted_pair import data as base
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+def test_frozen_matrix_is_two_d_three_arms() -> None:
+    assert config.D_ROUNDS == (12, 16)
+    assert config.ANCHOR_ARMS == ('true', 'predicted', 'predicted-correct')
+    assert config.SPLIT_ROWS == {'train': 500_000, 'dev': 8_192, 'test': 65_536}
+    assert config.SLOTS == tuple(f'{key}-d{d}-{arm}' for key in ('k01', 'k02')
+                                 for d in (12, 16) for arm in config.ANCHOR_ARMS)
+    assert len(config.SLOTS) == 12
+
+
+@pytest.mark.parametrize('key_id', ['k01', 'k02'])
+def test_exact_match_filters_train_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                        key_id: str) -> None:
+    # Only split sizes are changed here so this assertion also runs on the old baseline.
+    monkeypatch.setattr(config, 'SPLIT_ROWS', fakes.ROWS)
+    fakes.artificial_archive(tmp_path, monkeypatch)
+    meter = fakes.meter()
+    provider = data._production(meter, key_id, fakes.predictor(key_id), seams=fakes.seams())
+    for split in fakes.ROWS:
+        provider.prepare(split)
+        points, masks, labels = fakes.sample(split)
+        errors = fakes.MISSED[key_id] if split == 'train' else (0, 1)
+        keep = np.array([i for i in range(len(points)) if split != 'train' or i not in errors])
+        for d in (12, 16):
+            filtered = provider.panel(split, d, 'predicted-correct')
+            predicted = provider.panel(split, d, 'predicted')
+            true = provider.panel(split, d, 'true')
+            expected = len(keep)
+            assert len(filtered) == expected and len(true) == len(predicted) == len(points)
+            filtered_x, filtered_y = filtered.batch(np.arange(expected, dtype=np.intp))
+            at = np.arange(len(points), dtype=np.intp)
+            true_x, true_y = true.batch(at)
+            pred_x, pred_y = predicted.batch(at)
+            np.testing.assert_array_equal(true_y, labels)
+            np.testing.assert_array_equal(pred_y, labels)
+            np.testing.assert_array_equal(filtered_y, labels[keep])
+            arm_points = pred_x if split != 'train' else true_x
+            np.testing.assert_array_equal(filtered_x, arm_points[keep])
+            assert np.flatnonzero(np.any(true_x != pred_x, axis=1)).tolist() == list(errors)
+            np.testing.assert_array_equal(base._unpack(filtered_x[:, :64])
+                                          ^ base._unpack(filtered_x[:, 64:]), masks[keep])
+            assert provider.panel(split, d, 'predicted-correct') is filtered
+            if split == 'train':
+                # Odd, naturally imbalanced TRAIN survives without rebalance or padding.
+                assert expected % 2 == 1 and len(set(filtered_y[:, 0])) == 2
+                order = np.array([8, 0, 3, 4, 6, 1, 7, 9, 5, 2], dtype=np.intp)
+                rank = {row: index for index, row in enumerate(keep)}
+                np.testing.assert_array_equal(provider.project_train_order(order),
+                                              [rank[row] for row in order if row in rank])
+    assert provider.audit['filtered_train_rows'] == {
+        'true': 10, 'predicted': 10, 'predicted-correct': fakes.KEPT[key_id]}
+    pairs = cast(dict[str, dict[str, str]], provider.audit['state_pair_sha256'])
+    for d in (12, 16):
+        assert pairs['train'][f'd{d}-predicted-correct'] != pairs['train'][f'd{d}-true']
+        for split in ('dev', 'test'):
+            assert pairs[split][f'd{d}-predicted-correct'] == pairs[split][f'd{d}-predicted']
+    counts = meter.snapshot()
+    expected_blocks = 24 + 4 * (20 + fakes.KEPT[key_id] + 3 * 14)
+    assert counts['completed_real_blocks'] == expected_blocks
+    assert counts['completed_forward_rows'] == 24  # one predictor pass per base row
+
+
+def test_all_correct_train_keeps_every_row(tmp_path: Path,
+                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    fakes.tiny_config(monkeypatch)
+    fakes.artificial_archive(tmp_path, monkeypatch)
+    provider = data._production(fakes.meter(), 'k01', lambda x: x - np.float32(1.),
+                                seams=fakes.seams())
+    provider.prepare('train')
+    points, masks, labels = fakes.sample('train')
+    at = np.arange(len(points), dtype=np.intp)
+    order = np.array([8, 0, 3, 4, 6, 1, 7, 9, 5, 2], dtype=np.intp)
+    projected = provider.project_train_order(order)
+    np.testing.assert_array_equal(projected, order)
+    assert provider.audit['filtered_train_rows'] == dict.fromkeys(config.ANCHOR_ARMS, len(at))
+    for d in config.D_ROUNDS:
+        panel = provider.panel('train', d, config.FILTER_ARM)
+        assert len(panel) == len(at)
+        end = np.uint64(config.ANCHOR_ROUND + d)
+        for indices in (at, projected):
+            x, y = panel.batch(indices)
+            np.testing.assert_array_equal(base._unpack(x[:, :64]), points[indices] ^ end)
+            np.testing.assert_array_equal(base._unpack(x[:, 64:]),
+                                          points[indices] ^ masks[indices] ^ end)
+            np.testing.assert_array_equal(y, labels[indices])
+
+
+def test_no_matches_fails_instead_of_inventing_train_rows(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fakes.tiny_config(monkeypatch)
+    fakes.artificial_archive(tmp_path, monkeypatch)
+    provider = data._production(fakes.meter(), 'k01', lambda x: -x, seams=fakes.seams())
+    with pytest.raises(ValueError, match='no exact TRAIN predictions'):
+        provider.prepare('train')
+    with pytest.raises(ValueError, match='earlier request'):
+        provider.prepare('train')
+    assert provider.audit['split_rows'] == {}
+
+
+def test_full_size_counts_with_artificial_predictors(tmp_path: Path,
+                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    fakes.artificial_archive(tmp_path, monkeypatch)
+    points, _, _ = fakes.sample('train')
+    for key_id, bit in (('k01', 11), ('k02', 10)):
+        def predict(inputs: base.Floats, bits: int = bit) -> base.Floats:
+            logits = inputs - np.float32(1.)
+            missed = np.all(inputs[:, :bits] == 0., axis=1)
+            logits[missed, 63] = -1. - logits[missed, 63]
+            return logits
+
+        meter = fakes.meter()
+        panel = data._production(meter, key_id, predict, seams=fakes.seams())
+        panel.prepare('train')
+        retained = int(np.count_nonzero(points >> np.uint64(64 - bit)))
+        assert 499_000 < retained < 500_000
+        assert panel.audit['filtered_train_rows'] == {
+            'true': 500_000, 'predicted': 500_000, 'predicted-correct': retained}
+        assert meter.snapshot()['completed_real_blocks'] == 500_000
+        assert meter.snapshot()['completed_forward_rows'] == 500_000
+        print(f'{key_id} fake TRAIN 500000 -> {retained}')

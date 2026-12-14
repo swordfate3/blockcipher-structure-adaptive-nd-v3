@@ -1,0 +1,153 @@
+{
+  "amp": false,
+  "anchor_arms": [
+    "true",
+    "predicted",
+    "predicted-correct"
+  ],
+  "anchor_round": 3,
+  "anchors": {
+    "predicted": "frozen R3 output including errors",
+    "predicted-correct": "same as predicted, with TRAIN-only whole-block exact matching",
+    "true": "actual R3"
+  },
+  "architecture": "WordResNet(2)",
+  "batch_size": 256,
+  "checkpoint_bytes": 16777216,
+  "chunk_rows": 65536,
+  "cipher": "simeck",
+  "classifier_input": "FP32 [N,128], left block then right block in MSB0 order",
+  "control_arms": [],
+  "count_caps": {
+    "forward_rows": 122032192,
+    "null_words": 0,
+    "optimizer_updates": 468960,
+    "real_blocks": 14916950
+  },
+  "cpu_seconds": 172800,
+  "cublas_workspace_config": ":16:8",
+  "d_rounds": [
+    12,
+    16
+  ],
+  "design": "A - independent frozen config",
+  "deterministic": true,
+  "dev_selections": 0,
+  "difference": 64,
+  "domain": "cipher-lab/simeck-r3-predicted-pair/v1",
+  "dtype": "FP32",
+  "epochs": 20,
+  "fits": 12,
+  "gpu_device": "cuda:0",
+  "gpu_free_bytes_min": 25165824000,
+  "gpu_uuid": "GPU-f80e8056-5b1a-a0c7-9b34-fb86b20206d5",
+  "grad_clip": null,
+  "init_seed": 73,
+  "input_bits": 128,
+  "kat_blocks_limit": 22,
+  "key_cpu_seconds": 86400,
+  "key_ids": [
+    "k01",
+    "k02"
+  ],
+  "key_wall_seconds": 86400,
+  "label": "balanced before filtering; positives use the fixed R3 XOR difference; negative masks exclude zero and the positive difference",
+  "loss": "mean BCE with logits",
+  "method": "direct-block-simeck-r3-filtered-arm-v1",
+  "optimizer": {
+    "alpha": 0.9,
+    "centered": false,
+    "eps": 1e-07,
+    "foreach": false,
+    "lr": 0.001,
+    "momentum": 0.0,
+    "name": "RMSprop",
+    "weight_decay": 0.0
+  },
+  "order": "shared full TRAIN permutation projected onto retained rows in the filtered arm",
+  "order_seed": 20261201,
+  "output_bytes": 536870912,
+  "pair": "[A, A XOR mask] continued from R3 through round 3+d",
+  "paired": {
+    "alpha": 0.05,
+    "contrasts": [
+      [
+        "predicted",
+        "true"
+      ],
+      [
+        "predicted-correct",
+        "predicted"
+      ],
+      [
+        "predicted-correct",
+        "true"
+      ]
+    ],
+    "family": 24,
+    "method": "simultaneous two-sided Hoeffding with Bonferroni correction",
+    "metric": "pair classification accuracy"
+  },
+  "parameters": 85025,
+  "physical_gpu_index": 1,
+  "prediction": "logits >= 0; ties predict 1",
+  "predictor": {
+    "archive_env": "SIMECK_PREDICTOR_MODEL_ARCHIVE",
+    "packing": "MSB0 64-bit words",
+    "slots": [
+      "simeck-r3-k01",
+      "simeck-r3-k02"
+    ],
+    "source_sha256": "416a53149b85e46dbc888dcd7519d9b08d540fea9985944bf79d5a71414a1fbe",
+    "threshold": "raw logit >= 0"
+  },
+  "retry_count": 0,
+  "rss_bytes": 8589934592,
+  "run_id": "innovation2-simeck-r3-filtered-arm-20261213",
+  "sampling": "fixed SHAKE plaintext anchors, masks and labels per split, shared across arms",
+  "selection": "fixed final epoch strict restore",
+  "slots": [
+    "k01-d12-true",
+    "k01-d12-predicted",
+    "k01-d12-predicted-correct",
+    "k01-d16-true",
+    "k01-d16-predicted",
+    "k01-d16-predicted-correct",
+    "k02-d12-true",
+    "k02-d12-predicted",
+    "k02-d12-predicted-correct",
+    "k02-d16-true",
+    "k02-d16-predicted",
+    "k02-d16-predicted-correct"
+  ],
+  "source_pin_env": "SIMECK_R3_FILTERED_ARM_SOURCE_SHA256",
+  "split_rows": {
+    "dev": 8192,
+    "test": 65536,
+    "train": 500000
+  },
+  "split_seed": 20261213,
+  "test_admission": "global, after all 12 weights pass strict restore and DEV is validated",
+  "tf32": false,
+  "train_filter": {
+    "arm": "predicted-correct",
+    "audited_count": "filtered_train_rows",
+    "condition": "packed predicted R3 == packed true R3 (all 64 bits)",
+    "replacement": false,
+    "split": "train",
+    "uses_labels": false
+  },
+  "train_presentations_expected": "epochs times actual audited rows per fit",
+  "updates_per_fit_cap": 39080,
+  "wall_seconds": 172800,
+  "work_caps": {
+    "anchor_blocks": 1147456,
+    "dev_forward_pairs": 98304,
+    "fits": 12,
+    "kat_blocks": 22,
+    "predictor_rows": 1147456,
+    "suffix_blocks": 13769472,
+    "test_forward_pairs": 786432,
+    "train_presentations": 120000000
+  }
+}
