@@ -18,11 +18,14 @@ from torch import Tensor, nn
 from cipher_lab.models.raw_capacity_resnet import RawCapacityResNet
 from cipher_lab.models.shared_m.spec import SharedMSpec
 from cipher_lab.representations.card_m import card_layout, generic_table
+from cipher_lab.representations.gift64 import permutation_table
 from cipher_lab.representations.input import public_backstep
 from cipher_lab.representations.speck import speck_word_table
 from cipher_lab.training.steps import initialized_network
 
 from .config import (
+    GIFT_MODES,
+    GIFT_TASK,
     LED_MODES,
     LED_TASK,
     RAW_CAPACITY_METHODS,
@@ -37,6 +40,9 @@ from .config import (
     Task,
 )
 
+FP32_PAIR_MODES = (*LED_MODES, *GIFT_MODES)
+NIBBLE_MODES = (*SPN_PAIR_MODES, *FP32_PAIR_MODES)
+
 # Old structure-card M executes top-2 of its three 13,248-parameter stems.
 EXECUTED_TARGET = 1_074_261
 # Tolerance of the capacity match, expressed as an exact integer ratio (1/400 = 0.25%).
@@ -44,7 +50,7 @@ CAPACITY_TOLERANCE_DENOMINATOR = 400
 # head_hidden solved per input path so total parameters match the executed target.
 # raw 3-channel stem: 1,076,008 (+0.163%); window 27-channel stem: 1,072,166 (-0.195%).
 HEAD_HIDDEN: dict[str, int] = {
-    **dict.fromkeys((*SPN_PAIR_MODES, *LED_MODES), 66),
+    **dict.fromkeys(NIBBLE_MODES, 66),
     'raw': 67, 'window': 66, 'structure': 66, 'word': 66, 'speck-structure': 66,
     'speck-generic-word': 66, 'simon-structure': 66, 'simon-generic-word': 66,
 }
@@ -53,6 +59,8 @@ SPECK_TABLE_SHA256 = 'e0e530e07ac1b55336efb31d72baca1078fa35af0626ef8a15b1bce157
 SKINNY_COLUMN_SHA256 = '227afc280e23f090ee6cb1e4a95a83af527bc49f09d852ed783bb8536def2418'
 WORD_TABLE_SHA256 = '986953c34a7a4234a5cf7558d0f69e40a225ae46ffb21ff0a40ed7983d2c3e29'
 INPUT_VIEWS = {
+    'gift-row': 'generic-nibble-row-9slot',
+    'gift-permutation': 'gift-permutation-9slot',
     'row': 'generic-nibble-row-9slot',
     'column': 'led-column-9slot',
     'skinny-row': 'generic-nibble-row-9slot-after-public-backstep',
@@ -87,7 +95,13 @@ SPN_TABLES = {
 }
 LED_TABLES = {'row': ROW_IDENTITY,
               'column': ('led-column', SKINNY_COLUMN_SHA256, 'SPN_PAIR_TABLE_IDENTITY')}
-CHECKED_TABLES = SPECK_TABLES | SIMON_TABLES | SPN_TABLES | LED_TABLES
+GIFT_TABLES = {
+    'gift-row': ROW_IDENTITY,
+    'gift-permutation': ('gift-permutation',
+                         '686241b720dbcb94f597522921f9b6e4b2887766d9b565ec5dd4ce005a012fdc',
+                         'SPN_PAIR_TABLE_IDENTITY'),
+}
+CHECKED_TABLES = SPECK_TABLES | SIMON_TABLES | SPN_TABLES | LED_TABLES | GIFT_TABLES
 SPEC = SharedMSpec(96, 96, 8, (3, 5, 7, 9, 11), 64, 16)
 
 
@@ -145,10 +159,10 @@ def _paired_table(mode: str) -> present.Table:
 
 
 def assemble(mode: str, task: Task) -> tuple[nn.Module, Callable[[Tensor], Tensor], dict[str, Any]]:
-    if mode not in LED_MODES and mode not in RAW_CAPACITY_METHODS.values():
+    if mode not in FP32_PAIR_MODES and mode not in RAW_CAPACITY_METHODS.values():
         raise ValueError('INVALID_RAW_CAPACITY_ARM')
-    if mode in LED_MODES:
-        if task != LED_TASK:
+    if mode in FP32_PAIR_MODES:
+        if task != (GIFT_TASK if mode in GIFT_MODES else LED_TASK):
             raise ValueError('INVALID_RAW_CAPACITY_ARM')
         skinny_backstep = False
     elif mode in SPN_PAIR_MODES:
@@ -168,7 +182,13 @@ def assemble(mode: str, task: Task) -> tuple[nn.Module, Callable[[Tensor], Tenso
     rounds = task.rounds if skinny_backstep else 0
     spec = spec_for(mode)
     try:
-        if mode in LED_MODES:
+        if mode in GIFT_MODES:
+            from cipher_lab.ciphers.gift64 import PBOX
+
+            table = (permutation_table(PBOX) if mode == 'gift-permutation'
+                     else generic_table('nibble'))
+            _check_nibbles(table, GIFT_TABLES[mode][1])
+        elif mode in LED_MODES:
             reference = _paired_table('skinny-column')
             column = dict(card_layout('LED').tables)['nibble']
             _check_nibbles(column, SKINNY_COLUMN_SHA256)
@@ -214,7 +234,7 @@ def assemble(mode: str, task: Task) -> tuple[nn.Module, Callable[[Tensor], Tenso
     state = model.state_dict()
     if buffers.keys() != names or not names <= state.keys():
         raise ValueError('RAW_CAPACITY_BUFFER_SCHEMA')
-    if (mode in SPN_PAIR_MODES or mode in LED_MODES) and any(
+    if mode in NIBBLE_MODES and any(
             indices.dtype != torch.int64 or indices.tolist() != [list(row) for row in table or ()]
             for indices in (buffers['indices'], state['indices'])):
         raise ValueError('SPN_PAIR_TABLE_IDENTITY')
@@ -239,10 +259,12 @@ def assemble(mode: str, task: Task) -> tuple[nn.Module, Callable[[Tensor], Tenso
         graph['structure_table'] = 'generic-word-32'
     elif mode in CHECKED_TABLES:
         graph['structure_table'] = CHECKED_TABLES[mode][0]
-    if mode in LED_MODES:
-        graph.update(cipher='LED', raw_shape=[1, 2, 64], precision='FP32', xor=True,
+    if mode in FP32_PAIR_MODES:
+        graph.update(cipher=task.cipher, raw_shape=[1, 2, 64], precision='FP32', xor=True,
                      pair_count=1, tf32=False)
-    if mode in SPN_PAIR_MODES or mode in LED_MODES:
+    if mode in GIFT_MODES:
+        graph['rounds'] = task.rounds
+    if mode in NIBBLE_MODES:
         graph.update(channels_in=27, block_bits=64, channels=spec.channels,
                      residual_blocks=len(spec.suffix_kernels), routing=False,
                      base_table_sha256=present.DEFAULT_SHA256, sentinel=64, padding_count=116,
@@ -251,13 +273,14 @@ def assemble(mode: str, task: Task) -> tuple[nn.Module, Callable[[Tensor], Tenso
 
     def bound_forward(bits: Tensor) -> Tensor:
         # Only SKINNY applies a keyless backstep before C0/C1/XOR.
-        if mode in LED_MODES and (bits.dtype != torch.float32 or bits.shape[1:] != (1, 2, 64)):
-            raise ValueError('LED_INPUT')
+        if mode in FP32_PAIR_MODES and (
+                bits.dtype != torch.float32 or bits.shape[1:] != (1, 2, 64)):
+            raise ValueError(f'{task.cipher}_INPUT')
         if skinny_backstep:
             bits = public_backstep(bits, rounds, pair_count=1)
         result = cast(Tensor, model(bits))
-        if mode in LED_MODES and result.dtype != torch.float32:
-            raise ValueError('LED_PRECISION')
+        if mode in FP32_PAIR_MODES and result.dtype != torch.float32:
+            raise ValueError(f'{task.cipher}_PRECISION')
         return result
 
     return model, bound_forward, graph

@@ -117,9 +117,11 @@ def test_static_source_closure() -> None:
               for name in ('application', 'config', 'training')}
     for name in shared:
         assert plain[name] == sha256((Path('plugins') / name).read_bytes()).hexdigest()
-    # Scope of the pre-change byte golden excludes the intentionally modified shared files
-    # and the new file included by the existing core walk.
-    baseline = {k: v for k, v in plain.items() if k not in shared | {core}}
+    # Verify additions from the core walk separately from the historical byte golden.
+    gift = {'cipher_lab/ciphers/gift64.py', 'cipher_lab/representations/gift64.py'}
+    for name in gift:
+        assert plain[name] == sha256((Path('src') / name).read_bytes()).hexdigest()
+    baseline = {k: v for k, v in plain.items() if k not in shared | {core} | gift}
     assert len(baseline) == 173
     assert _digest(baseline) == 'af40a2ded1b2e847df32be1fb6fa31cb5fb6efcb3a4fb6dc3fee29117abad950'
     speck = 'cipher_lab/models/dedicated/speck_resnet.py'

@@ -8,6 +8,9 @@ from dataclasses import asdict, dataclass, fields
 from typing import Any, Literal
 
 METHOD = 'arx-pairs-src-v1'
+GIFT_METHOD = 'gift64-spn-pair-src-v1'
+GiftMode = Literal['gift-row', 'gift-permutation']
+GIFT_MODES: tuple[GiftMode, ...] = ('gift-row', 'gift-permutation')
 LED_METHOD = 'led-spn-pair-src-v1'
 LED_MODES: tuple[Literal['row', 'column'], ...] = ('row', 'column')
 CARD_METHOD = 'card-m-pairs-src-v1'
@@ -68,7 +71,7 @@ MODES: tuple[Literal['generic', 'wired'], ...] = ('generic', 'wired')
 
 @dataclass(frozen=True)
 class Task:
-    cipher: Literal['SPECK', 'LEA', 'CHAM', 'LED', 'PRESENT', 'SKINNY', 'SIMON', 'SIMECK']
+    cipher: Literal['SPECK', 'LEA', 'CHAM', 'LED', 'GIFT64', 'PRESENT', 'SKINNY', 'SIMON', 'SIMECK']
     variant: str
     rounds: int
     difference: tuple[int, ...]
@@ -82,6 +85,7 @@ TASKS = (
 )
 
 
+GIFT_TASK = Task('GIFT64', 'GIFT64/128', 5, (0, 0, 0, 1), 16)
 LED_TASK = Task('LED', 'LED64/128', 4, (0, 0, 0, 0x2000), 16)
 PRESENT_TASK = Task('PRESENT', 'PRESENT64/80', 7, (0, 0xD00000), 32)
 SKINNY_TASK = Task('SKINNY', 'SKINNY64/64', 8, (0, 0x2000), 32)
@@ -139,9 +143,11 @@ class Config:
         return None
 
     @property
-    def modes(self) -> tuple[RawCapacityMode | Literal[
+    def modes(self) -> tuple[GiftMode | RawCapacityMode | Literal[
             'generic', 'wired', 'card', 'resnet', 'relation', 'miswired', 'legacy', 'structural',
             'capacity', 'row', 'column'], ...]:
+        if self.method == GIFT_METHOD:
+            return GIFT_MODES
         if self.method == LED_METHOD:
             return LED_MODES
         arm = self.capacity_mode
@@ -159,6 +165,8 @@ class Config:
 
     @property
     def tasks(self) -> tuple[Task, ...]:
+        if self.method == GIFT_METHOD:
+            return (GIFT_TASK,)
         if self.method == LED_METHOD:
             return (LED_TASK,)
         arm = self.capacity_mode
@@ -224,6 +232,18 @@ class Config:
         return {**value, 'tasks': [asdict(task) for task in self.tasks], 'modes': list(self.modes)}
 
 
+@dataclass(frozen=True)
+class GiftConfig(Config):
+    gift_rounds: int = GIFT_TASK.rounds
+    gift_difference: tuple[int, ...] = GIFT_TASK.difference
+
+
+GIFT_CONFIG = GiftConfig(method=GIFT_METHOD, namespace=GIFT_METHOD, ciphers=('GIFT64',),
+    train=9_000_000, dev=1_000_000, test=262_144, epochs=20, batch=5000, eval_batch=512,
+    init_seed=26121341, sample_seed=26121452, shuffle_seed=26121343,
+    wall_seconds=21600, cpu_seconds=43200)
+
+
 LED_CONFIG = Config(method=LED_METHOD, namespace=LED_METHOD, ciphers=('LED',),
     led_rounds=LED_TASK.rounds, led_difference=LED_TASK.difference,
     train=9_000_000, dev=1_000_000, test=262_144, epochs=20, batch=5000, eval_batch=512,
@@ -236,11 +256,12 @@ def parse(value: object) -> Config:
     if not isinstance(value, dict):
         raise ValueError('INVALID_CONFIG')
     method = value.get('method', METHOD)
-    if method == LED_METHOD:
-        expected = {k: v for k, v in asdict(LED_CONFIG).items() if v is not None}
+    if method in (LED_METHOD, GIFT_METHOD):
+        fixed = GIFT_CONFIG if method == GIFT_METHOD else LED_CONFIG
+        expected = {k: v for k, v in asdict(fixed).items() if v is not None}
         if json.dumps(value, sort_keys=True) != json.dumps(expected, sort_keys=True):
             raise ValueError('INVALID_CONFIG')
-        return LED_CONFIG
+        return fixed
     simon_capacity = any(method == name for name in (
         SIMON_STRUCTURE_CAPACITY_METHOD, SIMON_GENERIC_CAPACITY_METHOD))
     if simon_capacity and 'panels' in value:

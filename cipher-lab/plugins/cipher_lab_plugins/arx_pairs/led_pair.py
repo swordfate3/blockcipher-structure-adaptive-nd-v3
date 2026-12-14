@@ -1,4 +1,4 @@
-"""LED-only paired evidence, accounting gates and saved-only Chinese report."""
+"""Shared fresh SPN pair gates and saved-only LED report."""
 from __future__ import annotations
 
 import math
@@ -11,8 +11,8 @@ from cipher_lab_plugins.innovation1.checkpoint import canonical
 from cipher_lab_plugins.innovation1.scoring import score_logits
 
 from . import config, led_device
-from .config import LED_METHOD, LED_MODES, Config
-from .raw_capacity import INPUT_VIEWS, LED_TABLES
+from .config import GIFT_METHOD, Config
+from .raw_capacity import CHECKED_TABLES, INPUT_VIEWS
 
 FIT_SECONDS = 10200
 Record = dict[str, Any]
@@ -27,9 +27,10 @@ def protocol(cfg: Config) -> Record:
 
 
 def validate_run(cfg: Config, saved_panels: object) -> None:
-    if (saved_panels is not None
-            or canonical(cfg.to_dict()) != canonical(config.LED_CONFIG.to_dict())):
-        raise ValueError('INVALID_LED_CONFIG')
+    expected = config.GIFT_CONFIG if cfg.method == GIFT_METHOD else config.LED_CONFIG
+    if saved_panels is not None or canonical(cfg.to_dict()) != canonical(expected.to_dict()):
+        raise ValueError('INVALID_GIFT_CONFIG' if cfg.method == GIFT_METHOD
+                         else 'INVALID_LED_CONFIG')
 
 
 def _ledger(cfg: Config, counts: Record, epochs: int, pairs: int, tests: int = 0) -> None:
@@ -78,16 +79,21 @@ def _delta(row: Record, column: Record) -> Record:
 def finish(cfg: Config, summary: Record, counts: Record,
            row: Any, column: Any, labels: Any) -> None:
     _ledger(cfg, counts, 2*cfg.epochs, cfg.train+cfg.dev+cfg.test, 2)
-    scores = dict(row=score_logits(row, labels), column=score_logits(column, labels))
-    summary['test']['LED'] = dict(modes=scores, column_minus_row=_delta(**scores))
+    baseline, treatment = cfg.modes
+    scores = {baseline: score_logits(row, labels), treatment: score_logits(column, labels)}
+    key = 'permutation_minus_row' if cfg.method == GIFT_METHOD else 'column_minus_row'
+    summary['test'][cfg.tasks[0].cipher] = {
+        'modes': scores, key: _delta(scores[baseline], scores[treatment])}
     summary['rows'] = dict(train=2*cfg.train*cfg.epochs, dev=2*cfg.dev*cfg.epochs, test=2*cfg.test)
 
 
-def _verify(saved: Record) -> None:
-    cfg, summary = config.LED_CONFIG, saved['summary']
+def verify_pair(saved: Record, cfg: Config) -> None:
+    summary = saved['summary']
+    cipher = cfg.tasks[0].cipher
+    baseline, treatment = cfg.modes
     pairs = cfg.train+cfg.dev+cfg.test
     _ledger(cfg, saved['counts'], 2*cfg.epochs, pairs, 2)
-    if (canonical(saved['recipe']) != canonical(cfg.to_dict()) or summary['method'] != LED_METHOD
+    if (canonical(saved['recipe']) != canonical(cfg.to_dict()) or summary['method'] != cfg.method
             or summary['matched_policy'] != protocol(cfg) or len(summary['fits']) != 2
             or len(summary['device_checks']) != 2 or len(summary['models']) != 2
             or summary['rows'] != dict(train=2*cfg.train*cfg.epochs, dev=2*cfg.dev*cfg.epochs,
@@ -102,20 +108,21 @@ def _verify(saved: Record) -> None:
             or summary['source_sha256'] != sha256(canonical(saved['source']).encode()).hexdigest()):
         raise ValueError('LED_PROVENANCE')
     artifacts = saved['artifacts']
-    panels = {s: artifacts[f'dataset/LED-{s}.npz']['sha256'] for s in ('train', 'dev', 'test')}
-    test = summary['test']['LED']
-    for i, mode in enumerate(LED_MODES):
-        slot = f'LED-{mode}-best'
+    panels = {s: artifacts[f'dataset/{cipher}-{s}.npz']['sha256']
+              for s in ('train', 'dev', 'test')}
+    test = summary['test'][cipher]
+    for i, mode in enumerate(cfg.modes):
+        slot = f'{cipher}-{mode}-best'
         graph = summary['models'][slot]
         fit = summary['fits'][i]
         led_device.validate_record(summary['device_checks'][i])
         led_device.validate_record(fit['device_check'])
         ref = f'model/{slot}.pt'
         digest = artifacts[ref]['sha256']
-        table, pin, _ = LED_TABLES[mode]
-        expected = dict(mode=mode, cipher='LED', structure_table=table, table_sha256=pin,
+        table, pin, _ = CHECKED_TABLES[mode]
+        expected = dict(mode=mode, cipher=cipher, structure_table=table, table_sha256=pin,
                         input_view=INPUT_VIEWS[mode], architecture='raw-capacity-resnet-v1',
-                        base_table_sha256=LED_TABLES['row'][1], raw_shape=[1, 2, 64],
+                        base_table_sha256=CHECKED_TABLES[baseline][1], raw_shape=[1, 2, 64],
                         xor=True, pair_count=1, precision='FP32', tf32=False, channels_in=27,
                         channels=96, block_bits=64, head_hidden=66, routing=False,
                         backstep_count=0, backstep_rounds=0, skinny_backstep=False,
@@ -149,7 +156,9 @@ def _verify(saved: Record) -> None:
                 or score['groups'] != cfg.test or not 0 <= score['accuracy'] <= 1
                 or not math.isfinite(score['bce']) or score['bce'] < 0):
             raise ValueError('LED_SCORE')
-    if test['column_minus_row'] != _delta(**test['modes']):
+    key = 'permutation_minus_row' if cfg.method == GIFT_METHOD else 'column_minus_row'
+    scores = test['modes']
+    if set(scores) != set(cfg.modes) or test[key] != _delta(scores[baseline], scores[treatment]):
         raise ValueError('LED_DELTA')
 
 
@@ -163,7 +172,7 @@ def render_led_pair(saved: Record) -> dict[str, bytes]:
     bars = ''
     if status == 'SUCCEEDED':
         try:
-            _verify(saved)
+            verify_pair(saved, config.LED_CONFIG)
         except (KeyError, TypeError, IndexError, ValueError) as error:
             raise ValueError('LED_REPORT_MISMATCH') from error
         cfg = config.LED_CONFIG
