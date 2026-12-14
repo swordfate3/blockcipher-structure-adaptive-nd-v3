@@ -13,6 +13,7 @@ from .config import (
     CARD_METHOD,
     CHAM_RESNET_METHOD,
     FEISTEL_RESNET_METHOD,
+    LED_METHOD,
     LOCAL_STRUCTURAL_METHOD,
     PUBLIC_RELATIONS_METHOD,
     RAW_CAPACITY_METHODS,
@@ -31,7 +32,7 @@ if TYPE_CHECKING:
     from .saved_spn import SpnSavedPanels
 
 
-def _source(*, saved_panels: bool = False, spn_panels: bool = False,
+def _source(*, led_pair: bool = False, saved_panels: bool = False, spn_panels: bool = False,
             curriculum_panels: bool = False, local_structural: bool = False,
             raw_capacity: bool = False, word_capacity: bool = False) -> dict[str, str]:
     from hashlib import sha256
@@ -41,6 +42,11 @@ def _source(*, saved_panels: bool = False, spn_panels: bool = False,
     names = ('config', 'application', 'training') + (
         ('saved_spn', 'curriculum_panels') if curriculum_panels else
         ('saved_spn',) if spn_panels else ('saved',) if saved_panels else ())
+    if led_pair:
+        if any((saved_panels, spn_panels, curriculum_panels, local_structural,
+                raw_capacity, word_capacity)):
+            raise ValueError('INVALID_SOURCE_CLOSURE')
+        names += ('raw_capacity', 'led_pair', 'led_device')
     if local_structural:
         if not spn_panels or saved_panels or curriculum_panels:
             raise ValueError('INVALID_SOURCE_CLOSURE')
@@ -61,6 +67,14 @@ def _source(*, saved_panels: bool = False, spn_panels: bool = False,
 def _run(config: Config, root: Path, run_id: str) -> int:
     from datetime import UTC, datetime, timedelta
 
+    led_pair = config.method == LED_METHOD
+    if led_pair:
+        started = datetime.now(UTC)
+        if config.device.startswith('cuda'):
+            # Admission must precede even torch backend setup and device queries.
+            from .led_device import check_led_device
+            check_led_device()
+
     import torch
     from cipher_lab_plugins.innovation1.report import (
         render_arx,
@@ -75,7 +89,7 @@ def _run(config: Config, root: Path, run_id: str) -> int:
 
     from cipher_lab.artifacts import RunStore, read_saved
     from cipher_lab.config import Policy
-    from cipher_lab.execution import Clocks, Meter
+    from cipher_lab.execution import Clocks, Meter, Stopped
 
     from .training import run
 
@@ -115,8 +129,9 @@ def _run(config: Config, root: Path, run_id: str) -> int:
         total = torch.cuda.get_device_properties(config.device).total_memory
         torch.cuda.set_per_process_memory_fraction(
             min(1., config.cuda_bytes / total), config.device)
+    origin = started if led_pair else datetime.now(UTC)
     policy = Policy(schema=2, wall_seconds=config.wall_seconds, cpu_seconds=config.cpu_seconds,
-        deadline_utc=(datetime.now(UTC) + timedelta(seconds=config.wall_seconds)).isoformat(),
+        deadline_utc=(origin + timedelta(seconds=config.wall_seconds)).isoformat(),
         real_blocks=2 * (config.train + config.dev) if curriculum else
             0 if resnet else 2 * len(tasks) * (
                 config.train + config.dev + config.test), null_words=0,
@@ -127,7 +142,8 @@ def _run(config: Config, root: Path, run_id: str) -> int:
     meter = Meter(policy, Clocks(), production_rss_bytes)
     store = RunStore.claim(root, run_id, output_bytes=config.output_bytes, needs_models=True,
                            model_slots=slots,
-                           source_supplier=(lambda: _source(spn_panels=True, local_structural=True))
+                           source_supplier=(lambda: _source(led_pair=True)) if led_pair
+                           else (lambda: _source(spn_panels=True, local_structural=True))
                            if local else (lambda: _source(spn_panels=True,
                                raw_capacity=raw_capacity, word_capacity=word_capacity))
                            if capacity else (lambda: _source(curriculum_panels=True)) if curriculum
@@ -170,8 +186,25 @@ def _run(config: Config, root: Path, run_id: str) -> int:
             oracles['LED'] = led.encrypt_word_rows
         result = run(config, store, meter, device=config.device,
                      oracles=oracles, private_bytes=secrets.token_bytes)
-        render = render_card_m_pairs if config.method == CARD_METHOD else render_arx
-    store.write_report_files(render(read_saved(root, run_id)))
+        if led_pair:
+            from .led_pair import render_led_pair
+            render = render_led_pair
+        else:
+            render = render_card_m_pairs if config.method == CARD_METHOD else render_arx
+    if led_pair and result['status'] == 'SUCCEEDED':
+        # The immutable training terminal precedes report I/O. Only the native
+        # log can attest to this later boundary without changing RunStore.
+        try:
+            meter.check()
+            saved = read_saved(root, run_id)
+            store.write_report_files(render(saved))
+            meter.check()
+        except Stopped as error:
+            print(f'arx-pairs: {error.reason}', file=sys.stderr)
+            return 3
+        print(f'LED_FINAL_BUDGET_OK id={run_id} run_sha256={saved["run_sha256"]}', flush=True)
+    else:
+        store.write_report_files(render(read_saved(root, run_id)))
     return {'SUCCEEDED': 0, 'STOPPED': 3, 'FAILED': 4}[result['status']]
 
 

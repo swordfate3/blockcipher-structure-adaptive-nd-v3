@@ -1,12 +1,15 @@
 """Static future capability, not authorization; no scientific dependencies."""
 from __future__ import annotations
 
+import json
 import math
 import re
 from dataclasses import asdict, dataclass, fields
 from typing import Any, Literal
 
 METHOD = 'arx-pairs-src-v1'
+LED_METHOD = 'led-spn-pair-src-v1'
+LED_MODES: tuple[Literal['row', 'column'], ...] = ('row', 'column')
 CARD_METHOD = 'card-m-pairs-src-v1'
 RESNET_METHOD = 'lea-resnet-pairs-src-v1'
 CHAM_RESNET_METHOD = 'cham-resnet-pairs-src-v1'
@@ -79,6 +82,7 @@ TASKS = (
 )
 
 
+LED_TASK = Task('LED', 'LED64/128', 4, (0, 0, 0, 0x2000), 16)
 PRESENT_TASK = Task('PRESENT', 'PRESENT64/80', 7, (0, 0xD00000), 32)
 SKINNY_TASK = Task('SKINNY', 'SKINNY64/64', 8, (0, 0x2000), 32)
 SIMON_TASK = Task('SIMON', 'SIMON64/128', 13, (0, 0x40), 32)
@@ -137,7 +141,9 @@ class Config:
     @property
     def modes(self) -> tuple[RawCapacityMode | Literal[
             'generic', 'wired', 'card', 'resnet', 'relation', 'miswired', 'legacy', 'structural',
-            'capacity'], ...]:
+            'capacity', 'row', 'column'], ...]:
+        if self.method == LED_METHOD:
+            return LED_MODES
         arm = self.capacity_mode
         if arm is not None:
             return (arm,)
@@ -153,6 +159,8 @@ class Config:
 
     @property
     def tasks(self) -> tuple[Task, ...]:
+        if self.method == LED_METHOD:
+            return (LED_TASK,)
         arm = self.capacity_mode
         if arm in SPN_PAIR_MODES:
             task = SPN_PAIR_TASKS[arm]
@@ -216,11 +224,23 @@ class Config:
         return {**value, 'tasks': [asdict(task) for task in self.tasks], 'modes': list(self.modes)}
 
 
+LED_CONFIG = Config(method=LED_METHOD, namespace=LED_METHOD, ciphers=('LED',),
+    led_rounds=LED_TASK.rounds, led_difference=LED_TASK.difference,
+    train=9_000_000, dev=1_000_000, test=262_144, epochs=20, batch=5000, eval_batch=512,
+    init_seed=26121341, sample_seed=26121442, shuffle_seed=26121343,
+    wall_seconds=21600, cpu_seconds=43200)
+
+
 def parse(value: object) -> Config:
     config_fields = {f.name for f in fields(Config)}
     if not isinstance(value, dict):
         raise ValueError('INVALID_CONFIG')
     method = value.get('method', METHOD)
+    if method == LED_METHOD:
+        expected = {k: v for k, v in asdict(LED_CONFIG).items() if v is not None}
+        if json.dumps(value, sort_keys=True) != json.dumps(expected, sort_keys=True):
+            raise ValueError('INVALID_CONFIG')
+        return LED_CONFIG
     simon_capacity = any(method == name for name in (
         SIMON_STRUCTURE_CAPACITY_METHOD, SIMON_GENERIC_CAPACITY_METHOD))
     if simon_capacity and 'panels' in value:

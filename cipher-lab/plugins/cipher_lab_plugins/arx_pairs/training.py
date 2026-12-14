@@ -46,6 +46,7 @@ from .config import (
     CARD_METHOD,
     CHAM_RESNET_METHOD,
     FEISTEL_RESNET_METHOD,
+    LED_METHOD,
     LOCAL_FIT_CPU_SECONDS,
     LOCAL_FIT_WALL_SECONDS,
     LOCAL_STRUCTURAL_METHOD,
@@ -80,6 +81,9 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
         saved_panels: SavedPanels | SpnSavedPanels | CurriculumPanels | None = None
         ) -> dict[str, Any]:
     tasks = config.tasks
+    led = config.method == LED_METHOD
+    if led:
+        from . import led_device, led_pair
     card = config.method == CARD_METHOD
     backstep = config.method == BACKSTEP_RESNET_METHOD
     curriculum = config.method == SPECK_CURRICULUM_METHOD
@@ -100,13 +104,17 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
            or (typed and config.ciphers in (('PRESENT',), ('SKINNY',))))
     feistel = config.method == FEISTEL_RESNET_METHOD
     cham = config.method == CHAM_RESNET_METHOD
-    resnet = spn or feistel or cham or speck or local or capacity or config.method == RESNET_METHOD
+    resnet = (led or spn or feistel or cham or speck or local or capacity
+              or config.method == RESNET_METHOD)
     recipe, source = config.to_dict(), store.source_snapshot()
     frozen = canonical(recipe)
     summary: dict[str, Any] = dict(method=config.method, fits=[], test={}, wiring={}, reason='',
         crash_progress='Hard crash: unflushed in-memory batch progress is UNKNOWN, never zero.')
     if card or resnet:
         summary['models'] = {}
+    if led:
+        summary.update(panels={}, device_checks=[], matched_policy=led_pair.protocol(config),
+                       source_sha256=sha256(canonical(source).encode()).hexdigest())
     if resnet and saved_panels is not None:
         summary['reuse'] = saved_panels.reuse
     if relations:
@@ -158,7 +166,7 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
 
     def panel(task: Task, task_index: int, split_index: int) -> tuple[Any, Any, str]:
         split = ('train', 'dev', 'test')[split_index]
-        if resnet and not (curriculum and task.rounds == 4):
+        if resnet and not led and not (curriculum and task.rounds == 4):
             if saved_panels is None:
                 raise ValueError('SAVED_PANELS_REQUIRED')
             if curriculum:
@@ -188,9 +196,13 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
         if card or resnet:
             bits = np.ascontiguousarray(bits[:, :, :len(task.difference), :task.word_bits]
                                         ).reshape(len(bits), 1, 2, -1)
+        if led:
+            led_pair.bind_panel(config, summary, split, bits, labels, digest, meter.snapshot())
         return bits, labels, digest
 
     def domain(task: Task) -> int:
+        if led:
+            return 1  # LED domain, as for card-m.
         if speck or speck_capacity:
             return 0
         if cham:
@@ -225,7 +237,7 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
 
     def check_fixed(model: Any, trusted: dict[str, Any]) -> None:
         state = dict(model.named_buffers())
-        if any(name not in state or ((local or capacity) and (
+        if any(name not in state or ((led or local or capacity) and (
                    state[name].shape != value.shape or state[name].dtype != value.dtype))
                or not torch.equal(state[name].detach().cpu(), value)
                for name, value in trusted.items()):
@@ -236,6 +248,8 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
     try:
         if torch.get_default_dtype() != torch.float32:
             raise ValueError('DEFAULT_DTYPE_NOT_FP32')
+        if led:
+            led_pair.validate_run(config, saved_panels)
         if device != config.device:
             raise ValueError('DEVICE_MISMATCH')
         guard()
@@ -251,7 +265,10 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                 dev, dev_labels, dev_digest = panel(task, task_index, 1)
             for mode in config.modes:
                 timing = None
-                if local:
+                if led:
+                    timing = meter.cumulative_budget(wall_seconds=led_pair.FIT_SECONDS,
+                                                     cpu_seconds=2 * led_pair.FIT_SECONDS)
+                elif local:
                     timing = meter.cumulative_budget(wall_seconds=LOCAL_FIT_WALL_SECONDS,
                                                      cpu_seconds=LOCAL_FIT_CPU_SECONDS)
                 elif capacity:
@@ -267,7 +284,12 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                         fixed_names = structural_fixed_names(mode)
                         summary['models'][slot] = graph
                         meter.check()
-                    elif capacity:
+                    elif led or capacity:
+                        if led:
+                            guard()
+                            summary['device_checks'].append(led_device.check_led_device())
+                            snapshot()
+                            meter.check()
                         if word_capacity:
                             from .word_capacity import initialize_arm as initialize_word_capacity
 
@@ -282,8 +304,9 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                         summary['models'][slot] = graph
                         meter.check()
                         # Check capacity before opening any saved binary panel for this fit.
-                        train, labels, train_digest = panel(task, task_index, 0)
-                        dev, dev_labels, dev_digest = panel(task, task_index, 1)
+                        if not led:
+                            train, labels, train_digest = panel(task, task_index, 0)
+                            dev, dev_labels, dev_digest = panel(task, task_index, 1)
                     elif resnet:
                         relation_metadata = None
                         fixed_names = frozenset()
@@ -384,7 +407,8 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                         model.to(device=device, dtype=torch.float32)
                     if curriculum:
                         model.train()  # Previous best reload leaves eval, never frozen mid-chain.
-                    forward: Callable[..., Any] = bound_forward if local or capacity else model
+                    forward: Callable[..., Any] = (bound_forward if led or local or capacity
+                                                   else model)
                     if backstep:
                         def backstepped(bits: Any, _model: Any = model,
                                         _rounds: int = task.rounds) -> Any:
@@ -405,7 +429,10 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                     optimizers.append(optimizer)
                     fixed_states.append(trusted)
                     fit: dict[str, Any] = dict(id=slot, curves=[], best_epoch=None)
-                    if local or capacity:
+                    if led:
+                        fit.update(device_check=summary['device_checks'][-1],
+                                   panels=dict(summary['panels']))
+                    if led or local or capacity:
                         fit.update(mode=mode, graph_sha256=graph['sha256'], persisted_reload=None)
                     if curriculum:
                         fit.update(stage=f'r{task.rounds}', task=asdict(task),
@@ -422,6 +449,8 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                         order = shuffle.permutation(np.arange(len(train)))
                         online: dict[str, Any] = dict(completed=0, loss_sum=0., unknown_losses=0)
                         curve: dict[str, Any] = dict(epoch=epoch, train=online, dev=None)
+                        if led:
+                            led_pair.bind_order(summary, curve, order)
                         fit['curves'].append(curve)
                         for start in range(0, len(order), config.batch):
                             indices = order[start:start + config.batch]
@@ -432,7 +461,7 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                                 loss = train_step(model, tensor(train[indices]),
                                     tensor(labels[indices]), task, optimizer, meter, device=device,
                                     **({'forward': forward}
-                                       if card or backstep or local or capacity else {}))
+                                       if led or card or backstep or local or capacity else {}))
                             except BaseException:
                                 after = cast(int, meter.snapshot()['completed_optimizer_updates'])
                                 delta = after - before
@@ -444,6 +473,8 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                             online['loss_sum'] += loss
                             meter.check()
                         curve['dev'] = score_logits(predict(model, dev, forward), dev_labels)
+                        if led:
+                            led_pair.check_epoch(config, summary, meter.snapshot(), epoch)
                         guard()  # End of epoch, never inside its batch loop.
                         if best.consider(epoch, curve['dev']['bce']):
                             check_fixed(model, trusted)
@@ -473,7 +504,7 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                     model.load_state_dict(state, strict=True)
                     check_fixed(model, trusted)
                     model.eval()
-                    if curriculum or relations or local or capacity:
+                    if led or curriculum or relations or local or capacity:
                         fit['persisted_reload'] = dict(ref=ref, sha256=model_sha, epoch=best.epoch)
                     if curriculum:
                         upstream_sha = model_sha
@@ -495,7 +526,10 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
             test, test_labels, _ = panel(task, task_index, 2)
             index = len(models) - 1 if curriculum else len(config.modes) * selected_index
             logits = predict(models[index], test, forwards[index])
-            if relations or local:
+            if led:
+                column = predict(models[index + 1], test, forwards[index + 1])
+                led_pair.finish(config, summary, meter.snapshot(), logits, column, test_labels)
+            elif relations or local:
                 b_logits = predict(models[index + 1], test, forwards[index + 1])
                 c_logits = predict(models[index + 2], test, forwards[index + 2])
                 ba = paired_scores(logits, b_logits, test_labels)
