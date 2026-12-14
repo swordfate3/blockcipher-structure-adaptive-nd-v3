@@ -18,6 +18,7 @@ RESNET_METHOD = 'lea-resnet-pairs-src-v1'
 CHAM_RESNET_METHOD = 'cham-resnet-pairs-src-v1'
 SPN_RESNET_METHOD = 'spn-resnet-pairs-src-v1'
 FEISTEL_RESNET_METHOD = 'feistel-resnet-pairs-src-v1'
+FEISTEL_TRIPLE_METHOD = 'feistel-triple-src-v1'
 SPECK_RESNET_METHOD = 'speck-resnet-pairs-src-v1'
 PUBLIC_RELATIONS_METHOD = 'public-relations-resnet-src-v1'
 TYPED_RELATIONS_METHOD = 'public-relations-resnet-src-v2'
@@ -145,7 +146,9 @@ class Config:
     @property
     def modes(self) -> tuple[GiftMode | RawCapacityMode | Literal[
             'generic', 'wired', 'card', 'resnet', 'relation', 'miswired', 'legacy', 'structural',
-            'capacity', 'row', 'column'], ...]:
+            'capacity', 'row', 'column', 'A', 'B', 'C'], ...]:
+        if self.method == FEISTEL_TRIPLE_METHOD:
+            return ('A', 'B', 'C')
         if self.method == GIFT_METHOD:
             return GIFT_MODES
         if self.method == LED_METHOD:
@@ -201,7 +204,9 @@ class Config:
                          for r in range(4, 9))
         if self.method == SPECK_RESNET_METHOD:
             return (Task('SPECK', 'SPECK64/128', 8, (0x80, 0x80000000), 32),)
-        if self.method == FEISTEL_RESNET_METHOD:
+        if self.method in (FEISTEL_RESNET_METHOD, FEISTEL_TRIPLE_METHOD):
+            if self.ciphers not in (('SIMON',), ('SIMECK',)):
+                raise ValueError('INVALID_CONFIG')
             return (SIMON_TASK,) if (
                 self.ciphers == ('SIMON',)) else (
                     Task('SIMECK', 'SIMECK64/128', 16, (0, 0x40), 32),)
@@ -251,11 +256,25 @@ LED_CONFIG = Config(method=LED_METHOD, namespace=LED_METHOD, ciphers=('LED',),
     wall_seconds=21600, cpu_seconds=43200)
 
 
+FEISTEL_CONFIGS = tuple(Config(method=FEISTEL_TRIPLE_METHOD, namespace=FEISTEL_TRIPLE_METHOD,
+    ciphers=(cipher,), train=9_000_000, dev=1_000_000, batch=5000,
+    init_seed=26121461, sample_seed=26111742, shuffle_seed=26121463,
+    wall_seconds=7200, cpu_seconds=14400, source_root=SPN_SOURCE_ROOT,
+    source_run_id=SPN_SOURCE_ID, source_run_sha256=SPN_SOURCE_SHA256)
+    for cipher in ('SIMECK', 'SIMON'))
+
+
 def parse(value: object) -> Config:
     config_fields = {f.name for f in fields(Config)}
     if not isinstance(value, dict):
         raise ValueError('INVALID_CONFIG')
     method = value.get('method', METHOD)
+    if method == FEISTEL_TRIPLE_METHOD:
+        for candidate in FEISTEL_CONFIGS:
+            expected = {k: v for k, v in asdict(candidate).items() if v is not None}
+            if json.dumps(value, sort_keys=True) == json.dumps(expected, sort_keys=True):
+                return candidate
+        raise ValueError('INVALID_CONFIG')
     if method in (LED_METHOD, GIFT_METHOD):
         fixed = GIFT_CONFIG if method == GIFT_METHOD else LED_CONFIG
         expected = {k: v for k, v in asdict(fixed).items() if v is not None}

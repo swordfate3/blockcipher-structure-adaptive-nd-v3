@@ -13,6 +13,7 @@ from .config import (
     CARD_METHOD,
     CHAM_RESNET_METHOD,
     FEISTEL_RESNET_METHOD,
+    FEISTEL_TRIPLE_METHOD,
     GIFT_METHOD,
     LED_METHOD,
     LOCAL_STRUCTURAL_METHOD,
@@ -33,7 +34,7 @@ if TYPE_CHECKING:
     from .saved_spn import SpnSavedPanels
 
 
-def _source(*, led_pair: bool = False, gift_pair: bool = False,
+def _source(*, led_pair: bool = False, gift_pair: bool = False, triple: bool = False,
             saved_panels: bool = False, spn_panels: bool = False,
             curriculum_panels: bool = False, local_structural: bool = False,
             raw_capacity: bool = False, word_capacity: bool = False) -> dict[str, str]:
@@ -44,6 +45,13 @@ def _source(*, led_pair: bool = False, gift_pair: bool = False,
     names = ('config', 'application', 'training') + (
         ('saved_spn', 'curriculum_panels') if curriculum_panels else
         ('saved_spn',) if spn_panels else ('saved',) if saved_panels else ())
+    if triple:
+        if any((led_pair, gift_pair, saved_panels, spn_panels, curriculum_panels,
+                local_structural, raw_capacity, word_capacity)) or not {
+                'cipher_lab/models/feistel_pair.py',
+                'cipher_lab/representations/feistel_pair.py'} <= result.keys():
+            raise ValueError('INVALID_SOURCE_CLOSURE')
+        names += ('saved', 'saved_spn', 'feistel_pair', 'led_device')
     if gift_pair:
         if led_pair or not {'cipher_lab/ciphers/gift64.py',
                             'cipher_lab/representations/gift64.py'} <= result.keys():
@@ -76,12 +84,14 @@ def _run(config: Config, root: Path, run_id: str) -> int:
 
     gift = config.method == GIFT_METHOD
     paired = gift or config.method == LED_METHOD
-    if paired:
+    triple = config.method == FEISTEL_TRIPLE_METHOD
+    gated = paired or triple
+    if gated:
         started = datetime.now(UTC)
-        if config.device.startswith('cuda'):
+        if triple or config.device.startswith('cuda'):
             # Admission must precede even torch backend setup and device queries.
             from .led_device import check_led_device
-            check_led_device()
+            admission = check_led_device()
 
     import torch
     from cipher_lab_plugins.innovation1.report import (
@@ -113,12 +123,15 @@ def _run(config: Config, root: Path, run_id: str) -> int:
     backstep = config.method == BACKSTEP_RESNET_METHOD
     spn = config.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD, SPECK_RESNET_METHOD)
     feistel = config.method == FEISTEL_RESNET_METHOD
-    spn_panels = spn or feistel or relations or local or capacity
+    spn_panels = spn or feistel or relations or local or capacity or triple
     resnet = curriculum or spn_panels or config.method in (RESNET_METHOD, CHAM_RESNET_METHOD)
     panels: SavedPanels | SpnSavedPanels | CurriculumPanels | None = None
     if curriculum:
         from .curriculum_panels import CurriculumPanels
         panels = CurriculumPanels.bind(config, root, run_id)
+    elif triple:
+        from .saved import bind_feistel
+        panels = bind_feistel(config, root, run_id)
     elif spn_panels:
         from .saved_spn import SpnSavedPanels
         panels = SpnSavedPanels.bind(config, root, run_id)
@@ -137,7 +150,7 @@ def _run(config: Config, root: Path, run_id: str) -> int:
         total = torch.cuda.get_device_properties(config.device).total_memory
         torch.cuda.set_per_process_memory_fraction(
             min(1., config.cuda_bytes / total), config.device)
-    origin = started if paired else datetime.now(UTC)
+    origin = started if gated else datetime.now(UTC)
     policy = Policy(schema=2, wall_seconds=config.wall_seconds, cpu_seconds=config.cpu_seconds,
         deadline_utc=(origin + timedelta(seconds=config.wall_seconds)).isoformat(),
         real_blocks=2 * (config.train + config.dev) if curriculum else
@@ -150,7 +163,8 @@ def _run(config: Config, root: Path, run_id: str) -> int:
     meter = Meter(policy, Clocks(), production_rss_bytes)
     store = RunStore.claim(root, run_id, output_bytes=config.output_bytes, needs_models=True,
                            model_slots=slots,
-                           source_supplier=(lambda: _source(gift_pair=True)) if gift
+                           source_supplier=(lambda: _source(triple=True)) if triple
+                           else (lambda: _source(gift_pair=True)) if gift
                            else (lambda: _source(led_pair=True)) if paired
                            else (lambda: _source(spn_panels=True, local_structural=True))
                            if local else (lambda: _source(spn_panels=True,
@@ -168,9 +182,15 @@ def _run(config: Config, root: Path, run_id: str) -> int:
             result = run(config, store, meter, device=config.device, saved_panels=panels,
                          oracles={'SPECK': speck64.encrypt_word_rows},
                          private_bytes=secrets.token_bytes)
+        elif triple:
+            result = run(config, store, meter, device=config.device, saved_panels=panels,
+                         admission=admission)
         else:
             result = run(config, store, meter, device=config.device, saved_panels=panels)
-        if local:
+        if triple:
+            from .feistel_pair import render_feistel
+            render = render_feistel
+        elif local:
             from .structural_report import render_local_structural
             render = render_local_structural
         elif word_capacity:
@@ -206,7 +226,7 @@ def _run(config: Config, root: Path, run_id: str) -> int:
             render = render_led_pair
         else:
             render = render_card_m_pairs if config.method == CARD_METHOD else render_arx
-    if paired and result['status'] == 'SUCCEEDED':
+    if gated and result['status'] == 'SUCCEEDED':
         # The immutable training terminal precedes report I/O. Only the native
         # log can attest to this later boundary without changing RunStore.
         try:
@@ -217,7 +237,8 @@ def _run(config: Config, root: Path, run_id: str) -> int:
         except Stopped as error:
             print(f'arx-pairs: {error.reason}', file=sys.stderr)
             return 3
-        receipt = 'GIFT_FINAL_BUDGET_OK' if gift else 'LED_FINAL_BUDGET_OK'
+        receipt = ('FEISTEL_FINAL_BUDGET_OK' if triple else
+                   'GIFT_FINAL_BUDGET_OK' if gift else 'LED_FINAL_BUDGET_OK')
         print(f'{receipt} id={run_id} run_sha256={saved["run_sha256"]}', flush=True)
     else:
         store.write_report_files(render(read_saved(root, run_id)))

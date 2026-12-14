@@ -5,10 +5,10 @@ import io
 import json
 import math
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 from cipher_lab_plugins.innovation1.source import no_reparse
@@ -18,7 +18,38 @@ from cipher_lab.artifacts import _decode, _location, _validate, read_binary, rea
 
 from .config import CARD_METHOD, CHAM_RESNET_METHOD, METHOD, RESNET_METHOD, Config, parse
 
+if TYPE_CHECKING:
+    from .saved_spn import SpnSavedPanels
+
 SPLITS = ('train', 'dev', 'test')
+
+
+def bind_feistel(config: Config, destination: Path, run_id: str) -> SpnSavedPanels:
+    """Reuse the matched reader and its pinned M → A records, not the historical model."""
+    from .config import FEISTEL_CONFIGS, FEISTEL_RESNET_METHOD
+    from .saved_spn import SpnSavedPanels
+
+    if config not in FEISTEL_CONFIGS:
+        raise ValueError('INVALID_CONFIG')
+    matched = replace(config, method=FEISTEL_RESNET_METHOD, namespace=FEISTEL_RESNET_METHOD)
+    panels = SpnSavedPanels.bind(matched, destination, run_id)
+    for root, _ in panels.records:
+        target = no_reparse(destination)
+        if root.is_relative_to(target) or target.is_relative_to(root):
+            raise ValueError('SOURCE_DESTINATION_ALIAS')
+    for split, (_, _, rows, metadata) in zip(SPLITS, panels.refs, strict=True):
+        expected = json.loads(metadata)
+        recipe = expected['recipe']
+        cipher = config.ciphers[0]
+        if (rows != getattr(config, split) or expected['split'] != split
+                or expected['cipher'] != cipher or expected['namespace'] != recipe['namespace']
+                or recipe['seeds']['sample'] != config.sample_seed
+                or recipe['data'][cipher] != dict(protocol='fresh-fixed-stratified-90-10-v1',
+                                                   namespace=recipe['namespace'])):
+            raise ValueError('INVALID_SOURCE')
+    return panels
+
+
 KEYS = ('ciphertext', 'labels', 'method', 'task', 'split', 'word_bits', 'rounds')
 # Specific public source identity, not an extensible source registry.
 CHAM_RUN_ID = 'arx-pairs-src-v1-20261205-02'

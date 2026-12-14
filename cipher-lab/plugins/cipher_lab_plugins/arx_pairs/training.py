@@ -46,6 +46,7 @@ from .config import (
     CARD_METHOD,
     CHAM_RESNET_METHOD,
     FEISTEL_RESNET_METHOD,
+    FEISTEL_TRIPLE_METHOD,
     GIFT_METHOD,
     LED_METHOD,
     LOCAL_FIT_CPU_SECONDS,
@@ -79,6 +80,7 @@ ENCODING = 'uint8-pair-big-endian-MSB0-2x4x32-v1'
 def run(config: Config, store: RunStore, meter: Meter, *, device: str,
         oracles: Mapping[str, Callable[..., Any]] | None = None,
         private_bytes: Callable[[int], bytes] | None = None,
+        admission: dict[str, object] | None = None,
         saved_panels: SavedPanels | SpnSavedPanels | CurriculumPanels | None = None
         ) -> dict[str, Any]:
     tasks = config.tasks
@@ -106,7 +108,10 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
              or (typed and config.ciphers == ('SPECK',)))
     spn = (config.method in (SPN_RESNET_METHOD, BACKSTEP_RESNET_METHOD)
            or (typed and config.ciphers in (('PRESENT',), ('SKINNY',))))
-    feistel = config.method == FEISTEL_RESNET_METHOD
+    triple = config.method == FEISTEL_TRIPLE_METHOD
+    if triple:
+        from . import feistel_pair, led_device
+    feistel = triple or config.method == FEISTEL_RESNET_METHOD
     cham = config.method == CHAM_RESNET_METHOD
     resnet = (paired or spn or feistel or cham or speck or local or capacity
               or config.method == RESNET_METHOD)
@@ -121,6 +126,9 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                        source_sha256=sha256(canonical(source).encode()).hexdigest())
     if resnet and saved_panels is not None:
         summary['reuse'] = saved_panels.reuse
+    if triple:
+        summary.update(admission=admission, device_checks=[], panels={},
+                       matched_policy=feistel_pair.protocol(config))
     if relations:
         summary['matched_policy'] = dict(modes=list(config.modes), fits_per_mode=1,
             start='scratch, same constructor seed, backbone first',
@@ -193,6 +201,9 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                      task=task.cipher, split=split, word_bits=task.word_bits, rounds=task.rounds)
             raw = stream.getvalue()
             digest = sha256(raw).hexdigest()  # Once at saved split boundary, never per batch.
+        if triple:
+            feistel_pair.bind_panel(summary, split, digest, len(labels))
+            labels.flags.writeable = False
         dataset = f'{task.cipher}-r{task.rounds}' if curriculum else task.cipher
         store.write_dataset(f'{dataset}-{split}', raw)
         del raw
@@ -202,6 +213,8 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                                         ).reshape(len(bits), 1, 2, -1)
         if paired:
             led_pair.bind_panel(config, summary, split, bits, labels, digest, meter.snapshot())
+        if triple:
+            bits.flags.writeable = False
         return bits, labels, digest
 
     def domain(task: Task) -> int:
@@ -254,6 +267,8 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
             raise ValueError('DEFAULT_DTYPE_NOT_FP32')
         if paired:
             led_pair.validate_run(config, saved_panels)
+        if triple:
+            feistel_pair.validate_run(config, summary)
         if device != config.device:
             raise ValueError('DEVICE_MISMATCH')
         guard()
@@ -267,9 +282,30 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
             if not capacity:
                 train, labels, train_digest = panel(task, task_index, 0)
                 dev, dev_labels, dev_digest = panel(task, task_index, 1)
+            if triple:
+                # Charge each CPU preparation and the later fit to the same active budget.
+                budgets = {m: meter.cumulative_budget(wall_seconds=feistel_pair.FIT_SECONDS,
+                    cpu_seconds=2 * feistel_pair.FIT_SECONDS) for m in config.modes}
+                prepared = {}
+                initial = {}
+                for mode in config.modes:
+                    with budgets[mode]:
+                        arm = feistel_pair.initialize_arm(mode, task, config.init_seed)
+                        prepared[mode] = arm
+                        initial[mode] = feistel_pair.initial_parameters(arm[0])
+                summary['initial_parameters_sha256'] = initial
+                if (len(set(initial.values())) != 1
+                        or len({id(a[0]) for a in prepared.values()}) != 3):
+                    raise ValueError('FEISTEL_INITIAL_MISMATCH')
+                summary['order_plan_sha256'] = feistel_pair.order_plan(
+                    config, task_index, summary['matched_policy'], meter.check)
+                guard()
+                snapshot()
             for mode in config.modes:
                 timing = None
-                if paired:
+                if triple:
+                    timing = budgets[mode]
+                elif paired:
                     timing = meter.cumulative_budget(wall_seconds=led_pair.FIT_SECONDS,
                                                      cpu_seconds=2 * led_pair.FIT_SECONDS)
                 elif local:
@@ -283,7 +319,19 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                             f'{task.cipher}-{mode}-best')
                     model: Any
                     fixed_names: frozenset[str]
-                    if local:
+                    if triple:
+                        guard()
+                        summary['device_checks'].append(led_device.check_led_device())
+                        snapshot()
+                        meter.check()
+                        model, bound_forward, graph = prepared[mode]
+                        initial_sha = feistel_pair.initial_parameters(model)
+                        if initial_sha != initial[mode]:
+                            raise ValueError('FEISTEL_INITIAL_MISMATCH')
+                        fixed_names = frozenset()
+                        summary['models'][slot] = graph
+                        meter.check()
+                    elif local:
                         model, bound_forward, graph = initialize_arm(mode, task, config.init_seed)
                         fixed_names = structural_fixed_names(mode)
                         summary['models'][slot] = graph
@@ -413,8 +461,8 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                         model.to(device=device, dtype=torch.float32)
                     if curriculum:
                         model.train()  # Previous best reload leaves eval, never frozen mid-chain.
-                    forward: Callable[..., Any] = (bound_forward if paired or local or capacity
-                                                   else model)
+                    forward: Callable[..., Any] = (
+                        bound_forward if triple or paired or local or capacity else model)
                     if backstep:
                         def backstepped(bits: Any, _model: Any = model,
                                         _rounds: int = task.rounds) -> Any:
@@ -435,12 +483,12 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                     optimizers.append(optimizer)
                     fixed_states.append(trusted)
                     fit: dict[str, Any] = dict(id=slot, curves=[], best_epoch=None)
-                    if gift:
+                    if gift or triple:
                         fit['initial_parameters_sha256'] = initial_sha
-                    if paired:
+                    if paired or triple:
                         fit.update(device_check=summary['device_checks'][-1],
                                    panels=dict(summary['panels']))
-                    if paired or local or capacity:
+                    if paired or local or capacity or triple:
                         fit.update(mode=mode, graph_sha256=graph['sha256'], persisted_reload=None)
                     if curriculum:
                         fit.update(stage=f'r{task.rounds}', task=asdict(task),
@@ -459,6 +507,9 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                         curve: dict[str, Any] = dict(epoch=epoch, train=online, dev=None)
                         if paired:
                             led_pair.bind_order(summary, curve, order)
+                        if triple:
+                            feistel_pair.bind_order(summary['fits'], curve, order,
+                                                    summary['order_plan_sha256'][epoch-1])
                         fit['curves'].append(curve)
                         for start in range(0, len(order), config.batch):
                             indices = order[start:start + config.batch]
@@ -469,7 +520,8 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                                 loss = train_step(model, tensor(train[indices]),
                                     tensor(labels[indices]), task, optimizer, meter, device=device,
                                     **({'forward': forward}
-                                       if paired or card or backstep or local or capacity else {}))
+                                       if triple or paired or card or backstep or local or capacity
+                                       else {}))
                             except BaseException:
                                 after = cast(int, meter.snapshot()['completed_optimizer_updates'])
                                 delta = after - before
@@ -483,6 +535,9 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                         curve['dev'] = score_logits(predict(model, dev, forward), dev_labels)
                         if paired:
                             led_pair.check_epoch(config, summary, meter.snapshot(), epoch)
+                        if triple:
+                            feistel_pair.ledger(config, meter.snapshot(),
+                                (len(models)-1)*config.epochs + epoch)
                         guard()  # End of epoch, never inside its batch loop.
                         if best.consider(epoch, curve['dev']['bce']):
                             check_fixed(model, trusted)
@@ -497,6 +552,9 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                             if curriculum:
                                 metadata.update(stage=f'r{task.rounds}',
                                                 upstream_selected_sha256=upstream_sha)
+                            if triple:
+                                metadata.update(initial_parameters_sha256=initial_sha,
+                                                order_sha256=curve['order_sha256'])
                             content = encode(metadata, model.state_dict())
                             guard()
                             ref = store.write_model(slot, content, replace=bool(ref))
@@ -512,7 +570,7 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
                     model.load_state_dict(state, strict=True)
                     check_fixed(model, trusted)
                     model.eval()
-                    if paired or curriculum or relations or local or capacity:
+                    if triple or paired or curriculum or relations or local or capacity:
                         fit['persisted_reload'] = dict(ref=ref, sha256=model_sha, epoch=best.epoch)
                     if curriculum:
                         upstream_sha = model_sha
@@ -528,6 +586,11 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
             check_fixed(model, trusted)
             if model.training or any(p.requires_grad for p in model.parameters()):
                 raise ValueError('NOT_FROZEN')
+        if triple:
+            feistel_pair.verify_fits(config, summary)
+            summary['frozen_before_test'] = [fit['id'] for fit in summary['fits']]
+            snapshot()
+            guard()
         # All selected fits, registered reloads and freeze checks precede TEST generation.
         for selected_index, task in enumerate(tasks[-1:] if curriculum else tasks):
             task_index = domain(task)
@@ -537,12 +600,14 @@ def run(config: Config, store: RunStore, meter: Meter, *, device: str,
             if paired:
                 treatment = predict(models[index + 1], test, forwards[index + 1])
                 led_pair.finish(config, summary, meter.snapshot(), logits, treatment, test_labels)
-            elif relations or local:
+            elif triple or relations or local:
                 b_logits = predict(models[index + 1], test, forwards[index + 1])
                 c_logits = predict(models[index + 2], test, forwards[index + 2])
                 ba = paired_scores(logits, b_logits, test_labels)
                 bc = paired_scores(c_logits, b_logits, test_labels)
-                if local:
+                if triple:
+                    feistel_pair.finish(config, summary, meter.snapshot(), ba, bc)
+                elif local:
                     summary['test'][task.cipher] = dict(
                         modes=dict(legacy=ba['generic'], structural=ba['wired'],
                                    miswired=bc['generic']), paired={'B-L': ba, 'B-C': bc})
