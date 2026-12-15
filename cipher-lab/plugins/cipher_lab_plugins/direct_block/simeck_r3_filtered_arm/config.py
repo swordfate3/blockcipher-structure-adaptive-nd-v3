@@ -26,7 +26,9 @@ SPLIT_SEED, DOMAIN = base.SPLIT_SEED, base.DOMAIN  # Same TRAIN and TEST panels 
 INIT_SEED, ORDER_SEED = base.INIT_SEED, base.ORDER_SEED
 PARAMETERS, INPUT_BITS = base.PARAMETERS, base.INPUT_BITS
 KAT_BLOCK_LIMIT = base.KAT_BLOCK_LIMIT
-GPU_DEVICE, GPU_UUID, GPU_FREE_BYTES = base.GPU_DEVICE, base.GPU_UUID, base.GPU_FREE_BYTES
+GPU_PHYSICAL_INDEX = 0
+GPU_UUID = 'GPU-171dfbbe-c1a7-d93b-549d-8824cb8a18c7'
+GPU_DEVICE, GPU_FREE_BYTES = base.GPU_DEVICE, base.GPU_FREE_BYTES
 CUBLAS_WORKSPACE_CONFIG = base.CUBLAS_WORKSPACE_CONFIG
 WALL_SECONDS, CPU_SECONDS = base.WALL_SECONDS, base.CPU_SECONDS
 KEY_WALL_SECONDS, KEY_CPU_SECONDS = base.KEY_WALL_SECONDS, base.KEY_CPU_SECONDS
@@ -120,5 +122,5 @@ def recipe() -> dict[str, object]:
         'key_wall_seconds': KEY_WALL_SECONDS, 'key_cpu_seconds': KEY_CPU_SECONDS,
         'rss_bytes': RSS_BYTES, 'output_bytes': OUTPUT_BYTES, 'checkpoint_bytes': CHECKPOINT_BYTES,
         'gpu_device': GPU_DEVICE, 'gpu_uuid': GPU_UUID,
-        'physical_gpu_index': base.GPU_PHYSICAL_INDEX, 'gpu_free_bytes_min': GPU_FREE_BYTES,
+        'physical_gpu_index': GPU_PHYSICAL_INDEX, 'gpu_free_bytes_min': GPU_FREE_BYTES,
     }

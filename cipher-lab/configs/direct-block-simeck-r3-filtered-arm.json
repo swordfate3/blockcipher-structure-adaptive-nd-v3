@@ -40,7 +40,7 @@
   "fits": 12,
   "gpu_device": "cuda:0",
   "gpu_free_bytes_min": 25165824000,
-  "gpu_uuid": "GPU-f80e8056-5b1a-a0c7-9b34-fb86b20206d5",
+  "gpu_uuid": "GPU-171dfbbe-c1a7-d93b-549d-8824cb8a18c7",
   "grad_clip": null,
   "init_seed": 73,
   "input_bits": 128,
@@ -89,7 +89,7 @@
     "metric": "pair classification accuracy"
   },
   "parameters": 85025,
-  "physical_gpu_index": 1,
+  "physical_gpu_index": 0,
   "prediction": "logits >= 0; ties predict 1",
   "predictor": {
     "archive_env": "SIMECK_PREDICTOR_MODEL_ARCHIVE",

@@ -22,7 +22,11 @@ _OLD_JSON = _ROOT / 'configs' / 'direct-block-simeck-r3-predicted-pair.json'
 
 
 def test_frozen_config_and_old_batch_binding() -> None:
-    assert json.loads(_JSON.read_text(encoding='utf-8')) == config.recipe()
+    recipe = config.recipe()
+    assert recipe['gpu_device'] == 'cuda:0'
+    assert (recipe['physical_gpu_index'], recipe['gpu_uuid']) == (
+        0, 'GPU-171dfbbe-c1a7-d93b-549d-8824cb8a18c7')
+    assert json.loads(_JSON.read_text(encoding='utf-8')) == recipe
     assert config.SOURCE_PIN_ENV != old_config.SOURCE_PIN_ENV
     assert sha256(_OLD_JSON.read_bytes()).hexdigest() == (
         '900988b19b96d78742bf6966f6d4f63b363cf9f8b0c7dfea0b7847322487ee3b')
