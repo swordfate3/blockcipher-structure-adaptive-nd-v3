@@ -8,11 +8,19 @@ import sys
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 import torch
-from cipher_lab_plugins.direct_block.simeck_r3_filtered_arm import cli, config, runtime, score
+from cipher_lab_plugins.direct_block.simeck_r3_filtered_arm import (
+    cli,
+    config,
+    runtime,
+    score,
+    training,
+)
 from cipher_lab_plugins.direct_block.simeck_r3_predicted_pair import cli as old_cli
 from cipher_lab_plugins.direct_block.simeck_r3_predicted_pair import config as old_config
 
@@ -23,6 +31,7 @@ _OLD_JSON = _ROOT / 'configs' / 'direct-block-simeck-r3-predicted-pair.json'
 
 def test_frozen_config_and_old_batch_binding() -> None:
     recipe = config.recipe()
+    assert recipe['run_id'] == 'innovation2-simeck-r3-filtered-arm-20261213-r1'
     assert recipe['gpu_device'] == 'cuda:0'
     assert (recipe['physical_gpu_index'], recipe['gpu_uuid']) == (
         0, 'GPU-171dfbbe-c1a7-d93b-549d-8824cb8a18c7')
@@ -36,6 +45,48 @@ def test_frozen_config_and_old_batch_binding() -> None:
     identity = cli.source_identity()
     assert len(identity) > len(old_identity)
     assert old_identity.items() <= identity.items()
+
+
+@pytest.mark.parametrize('wrong_uuid', [False, True], ids=['configured-card', 'wrong-uuid'])
+def test_production_device_admission(monkeypatch: pytest.MonkeyPatch, wrong_uuid: bool) -> None:
+    monkeypatch.setenv('CUDA_VISIBLE_DEVICES', config.GPU_UUID)
+    monkeypatch.setenv('CUBLAS_WORKSPACE_CONFIG', config.CUBLAS_WORKSPACE_CONFIG)
+    cuda_uuid = ('00000000-0000-0000-0000-000000000000' if wrong_uuid
+                 else config.GPU_UUID.removeprefix('GPU-').upper())
+    free = config.GPU_FREE_BYTES
+    props = Mock(return_value=SimpleNamespace(
+        uuid=cuda_uuid, name='Fake CUDA', total_memory=2 * free))
+    memory = Mock(return_value=(free, 2 * free))
+    monkeypatch.setattr(torch.cuda, 'device_count', lambda: 1)
+    monkeypatch.setattr(torch.cuda, 'get_device_properties', props)
+    monkeypatch.setattr(torch.cuda, 'mem_get_info', memory)
+    configure = Mock(return_value={'device': config.GPU_DEVICE})
+    start_run = Mock()
+    monkeypatch.setattr(runtime, 'configure', configure)
+    monkeypatch.setattr(training, 'run', start_run)
+    summary: dict[str, object] = {}
+    meter, store = Mock(), Mock()
+
+    if wrong_uuid:
+        with pytest.raises(ValueError, match='GPU_IDENTITY'):
+            training.production(meter, store, summary)
+        assert summary == {'phase': 'DEVICE'}
+        memory.assert_not_called()
+        configure.assert_not_called()
+        start_run.assert_not_called()
+    else:
+        training.production(meter, store, summary)
+        assert summary == {
+            'phase': 'RUNTIME', 'runtime': {'device': config.GPU_DEVICE},
+            'device': {'logical_device': config.GPU_DEVICE,
+                       'physical_gpu_index': config.GPU_PHYSICAL_INDEX,
+                       'uuid': config.GPU_UUID, 'name': 'Fake CUDA', 'total_bytes': 2 * free,
+                       'visible_count': 1, 'free_bytes': free},
+        }
+        memory.assert_called_once_with(config.GPU_DEVICE)
+        configure.assert_called_once_with(torch.device(config.GPU_DEVICE))
+        start_run.assert_called_once()
+    props.assert_called_once_with(config.GPU_DEVICE)
 
 
 def test_check_is_stdlib_and_old_config_is_rejected() -> None:

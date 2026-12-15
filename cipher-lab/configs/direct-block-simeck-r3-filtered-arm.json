@@ -103,7 +103,7 @@
   },
   "retry_count": 0,
   "rss_bytes": 8589934592,
-  "run_id": "innovation2-simeck-r3-filtered-arm-20261213",
+  "run_id": "innovation2-simeck-r3-filtered-arm-20261213-r1",
   "sampling": "fixed SHAKE plaintext anchors, masks and labels per split, shared across arms",
   "selection": "fixed final epoch strict restore",
   "slots": [

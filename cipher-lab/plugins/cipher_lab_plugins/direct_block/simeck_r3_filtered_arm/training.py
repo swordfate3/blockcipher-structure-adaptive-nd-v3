@@ -329,17 +329,28 @@ def production(meter: Meter, store: RunStore, summary: dict[str, object]) -> Non
         raise ValueError('unexpected cuBLAS workspace configuration')
     import torch
 
-    from ..cube_compare.resources import device_identity
     from . import data, runtime
 
     visible = torch.cuda.device_count()
     if type(visible) is not int or visible != 1:
         raise ValueError('unexpected CUDA device count')
-    identity = device_identity()
+    try:
+        props = torch.cuda.get_device_properties(config.GPU_DEVICE)
+        uuid = str(props.uuid).lower().removeprefix('gpu-')
+        if (uuid != config.GPU_UUID.lower().removeprefix('gpu-')
+                or not isinstance(props.name, str) or not props.name
+                or type(props.total_memory) is not int or props.total_memory <= 0):
+            raise ValueError
+    except Exception:
+        raise ValueError('GPU_IDENTITY') from None
     free, _ = torch.cuda.mem_get_info(config.GPU_DEVICE)
     if type(free) is not int or free < config.GPU_FREE_BYTES:
         raise ValueError('insufficient CUDA memory')
-    summary['device'] = {**identity, 'visible_count': visible, 'free_bytes': free}
+    summary['device'] = {
+        'logical_device': config.GPU_DEVICE, 'physical_gpu_index': config.GPU_PHYSICAL_INDEX,
+        'uuid': config.GPU_UUID, 'name': props.name, 'total_bytes': props.total_memory,
+        'visible_count': visible, 'free_bytes': free,
+    }
     meter.check()
 
     summary['phase'] = 'RUNTIME'

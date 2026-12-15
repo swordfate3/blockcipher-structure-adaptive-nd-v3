@@ -13,9 +13,12 @@ from cipher_lab.models.dedicated.speck_resnet import WordResNet
 from ..fit import Engine
 from ..simeck_r3_predicted_pair.runtime import _ClassifierEngine
 from ..simeck_r3_predicted_pair.runtime import configure as configure
-from ..simeck_r3_predicted_pair.runtime import device as device
 from ..simeck_r3_predicted_pair.runtime import load_predictor_for as load_predictor_for
 from . import config
+
+
+def device() -> torch.device:
+    return torch.device(config.GPU_DEVICE)
 
 
 def _validated_state(model: nn.Module, raw: bytes, *, identity: str, max_bytes: int,
