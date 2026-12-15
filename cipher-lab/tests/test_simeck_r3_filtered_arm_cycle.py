@@ -101,7 +101,7 @@ def run_cycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 
         def read(store: RunStore, ref: str, digest: str, limit: int) -> bytes:
             reads.append(ref)
-            if fault == 'readback' and len(reads) == 13:
+            if fault == 'readback' and len(reads) == len(config.SLOTS) + 1:
                 raise ValueError('private fixture detail')
             return real_read(store, ref, digest, limit)
 
@@ -163,7 +163,7 @@ def run_cycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
             assert saved['summary']['keys'] == {}
             assert '# SIMECK' in markdown
         else:
-            assert opens == ['k01', 'k02'] and len(saved['artifacts']) == 12
+            assert opens == ['k01', 'k02'] and len(saved['artifacts']) == 6
             assert saved['status'] == 'SUCCEEDED'
             assert set(engines) == set(config.SLOTS)
             for slot, engine in engines.items():
@@ -172,9 +172,12 @@ def run_cycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
                                  if name == 'predicted-correct' else [4, 4, 2])
                 assert engine.batches == epoch_batches * 2
                 assert engine.updates == len(epoch_batches) * 2
-            for field in ('predicted-correct', '选择偏差', '预测正确子集'):
+            for field in ('predicted-correct', '选择偏差', '预测正确子集', '仅包含 d=16，每钥 3 槽',
+                          '区间族共 12 项'):
                 assert field in markdown
-            assert 'accuracy-chart' in (folder / 'index.html').read_text(encoding='utf-8')
+            html = (folder / 'index.html').read_text(encoding='utf-8')
+            assert 'accuracy-chart' in html
+            assert all('d=12' not in page for page in (markdown, html))
         return saved
 
     return run
@@ -184,11 +187,11 @@ def test_cycle_counts_from_saved_receipts(run_cycle: Callable[[str], dict[str, A
     saved = run_cycle('')
     summary, counts = saved['summary'], saved['counts']
     work = summary['work']
-    expected_work = {'fits': 12, 'train_presentations': 200, 'dev_forward_pairs': 72,
-                     'test_forward_pairs': 96, 'anchor_blocks': 48, 'predictor_rows': 48,
-                     'suffix_blocks': 536, 'kat_blocks': 22}
-    expected_counts = {'real_blocks': 606, 'null_words': 0,
-                       'optimizer_updates': 60, 'forward_rows': 416}
+    expected_work = {'fits': 6, 'train_presentations': 100, 'dev_forward_pairs': 36,
+                     'test_forward_pairs': 48, 'anchor_blocks': 48, 'predictor_rows': 48,
+                     'suffix_blocks': 268, 'kat_blocks': 22}
+    expected_counts = {'real_blocks': 338, 'null_words': 0,
+                       'optimizer_updates': 30, 'forward_rows': 232}
     for status in ('attempted', 'completed'):
         assert {unit: work[f'{status}_{unit}'] for unit in expected_work} == expected_work
         assert {unit: counts[f'{status}_{unit}'] for unit in expected_counts} == expected_counts
@@ -229,8 +232,8 @@ def test_faults_stop_before_test(run_cycle: Callable[[str], dict[str, Any]], fau
 
 @pytest.mark.parametrize(
     ('base_rows', 'retained', 'base_batches', 'filtered_batches', 'updates', 'presentations'),
-    [pytest.param(516, 513, [256, 256, 4], [256, 255, 2], 72, 12_360, id='singleton-tail'),
-     pytest.param(332, 321, [256, 76], [256, 65], 48, 7_880, id='ordinary-tail-65'),
+    [pytest.param(516, 513, [256, 256, 4], [256, 255, 2], 36, 6_180, id='singleton-tail'),
+     pytest.param(332, 321, [256, 76], [256, 65], 24, 3_940, id='ordinary-tail-65'),
      pytest.param(516, 1, [], [], 0, 0, id='singleton-panel')],
 )
 def test_train_batch_boundaries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,

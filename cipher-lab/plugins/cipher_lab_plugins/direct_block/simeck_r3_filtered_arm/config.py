@@ -10,10 +10,10 @@ MODEL_ARCHIVE_ENV = base.MODEL_ARCHIVE_ENV
 optimizer_options = base.optimizer_options
 
 METHOD = 'direct-block-simeck-r3-filtered-arm-v1'
-RUN_ID = 'innovation2-simeck-r3-filtered-arm-20261213-r1'
+RUN_ID = 'innovation2-simeck-r3-d16-5m-20261215'
 SOURCE_PIN_ENV = 'SIMECK_R3_FILTERED_ARM_SOURCE_SHA256'
 CIPHER, DIFFERENCE, ANCHOR_ROUND = base.CIPHER, base.DIFFERENCE, base.ANCHOR_ROUND
-D_ROUNDS = (12, 16)
+D_ROUNDS = (16,)
 KEY_IDS = base.KEY_IDS
 FILTER_ARM = 'predicted-correct'
 ANCHOR_ARMS = ('true', 'predicted', FILTER_ARM)
@@ -21,8 +21,8 @@ SLOTS = tuple(f'{key}-d{d}-{arm}' for key in KEY_IDS for d in D_ROUNDS for arm i
 PAIRED = (('predicted', 'true'), (FILTER_ARM, 'predicted'), (FILTER_ARM, 'true'))
 CI_FAMILY = len(KEY_IDS) * len(D_ROUNDS) * (len(ANCHOR_ARMS) + len(PAIRED))
 EPOCHS, BATCH_SIZE, CHUNK_ROWS = base.EPOCHS, base.BATCH_SIZE, base.CHUNK_ROWS
-SPLIT_ROWS = {'train': base.TRAIN_ROWS, 'dev': base.DEV_ROWS, 'test': base.TEST_ROWS}
-SPLIT_SEED, DOMAIN = base.SPLIT_SEED, base.DOMAIN  # Same TRAIN and TEST panels as the old run.
+SPLIT_ROWS = {'train': 5_000_000, 'dev': base.DEV_ROWS, 'test': base.TEST_ROWS}
+SPLIT_SEED, DOMAIN = base.SPLIT_SEED, base.DOMAIN
 INIT_SEED, ORDER_SEED = base.INIT_SEED, base.ORDER_SEED
 PARAMETERS, INPUT_BITS = base.PARAMETERS, base.INPUT_BITS
 KAT_BLOCK_LIMIT = base.KAT_BLOCK_LIMIT
@@ -111,7 +111,8 @@ def recipe() -> dict[str, object]:
         'prediction': 'logits >= 0; ties predict 1',
         'selection': 'fixed final epoch strict restore',
         'retry_count': 0, 'dev_selections': 0,
-        'test_admission': 'global, after all 12 weights pass strict restore and DEV is validated',
+        'test_admission': (f'global, after all {len(SLOTS)} weights pass strict restore '
+                           'and DEV is validated'),
         'paired': {'metric': 'pair classification accuracy', 'contrasts': [list(p) for p in PAIRED],
                    'family': CI_FAMILY, 'alpha': .05,
                    'method': 'simultaneous two-sided Hoeffding with Bonferroni correction'},

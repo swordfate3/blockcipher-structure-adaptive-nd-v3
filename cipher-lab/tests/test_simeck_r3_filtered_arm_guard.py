@@ -31,7 +31,20 @@ _OLD_JSON = _ROOT / 'configs' / 'direct-block-simeck-r3-predicted-pair.json'
 
 def test_frozen_config_and_old_batch_binding() -> None:
     recipe = config.recipe()
-    assert recipe['run_id'] == 'innovation2-simeck-r3-filtered-arm-20261213-r1'
+    assert recipe['run_id'] == 'innovation2-simeck-r3-d16-5m-20261215'
+    assert recipe['test_admission'] == (
+        'global, after all 6 weights pass strict restore and DEV is validated')
+    assert config.CI_FAMILY == 12
+    assert recipe['updates_per_fit_cap'] == 390_640
+    assert recipe['count_caps'] == {
+        'forward_rows': 610_589_824, 'null_words': 0,
+        'optimizer_updates': 2_343_840, 'real_blocks': 71_032_214,
+    }
+    assert recipe['work_caps'] == {
+        'fits': 6, 'train_presentations': 600_000_000, 'dev_forward_pairs': 49_152,
+        'test_forward_pairs': 393_216, 'anchor_blocks': 10_147_456,
+        'predictor_rows': 10_147_456, 'suffix_blocks': 60_884_736, 'kat_blocks': 22,
+    }
     assert recipe['gpu_device'] == 'cuda:0'
     assert (recipe['physical_gpu_index'], recipe['gpu_uuid']) == (
         0, 'GPU-171dfbbe-c1a7-d93b-549d-8824cb8a18c7')
@@ -110,9 +123,10 @@ raise SystemExit(main())
 
 
 def test_checkpoint_restore_receipt_checks_dynamic_bn_count() -> None:
-    rows = 499_521
+    rows = 4_999_521
     expected_steps = config.steps_per_fit(rows)
-    assert expected_steps == 39_040 < config.steps_per_fit(500_000)
+    full_steps = config.steps_per_fit(config.SPLIT_ROWS['train'])
+    assert expected_steps == 390_600 < full_steps
     model = torch.nn.Sequential(torch.nn.BatchNorm1d(2))
     state = dict(model.state_dict())
     state['0.num_batches_tracked'].fill_(expected_steps)
@@ -125,7 +139,7 @@ def test_checkpoint_restore_receipt_checks_dynamic_bn_count() -> None:
                                          identity=identity, max_bytes=limit)
     assert validated['0.num_batches_tracked'].item() == expected_steps
     with pytest.raises(ValueError, match='batch norm batch count'):
-        runtime._validated_state(model, raw, expected_steps=config.steps_per_fit(500_000),
+        runtime._validated_state(model, raw, expected_steps=full_steps,
                                  identity=identity, max_bytes=limit)
     with pytest.raises(ValueError, match='checkpoint identity'):
         runtime._validated_state(model, raw, identity=identity + '-old',
@@ -137,7 +151,7 @@ def test_old_source_pin_cannot_admit_new_run(tmp_path: Path, monkeypatch: pytest
     old_pin = old_cli.release_source_sha256(old_cli.source_identity())
     monkeypatch.setenv(config.SOURCE_PIN_ENV, old_pin)
     assert cli.main(['run', '--config', str(_JSON), '--root', str(tmp_path), '--run-id',
-                     config.RUN_ID, '--deadline-utc', '2026-12-14T00:00:00Z']) == 4
+                     config.RUN_ID, '--deadline-utc', '2026-12-16T00:00:00Z']) == 4
     assert json.loads(capsys.readouterr().err)['reason'] == 'SOURCE_CHANGED'
     assert list(tmp_path.iterdir()) == []
 
@@ -153,7 +167,7 @@ def test_test_scores_are_paired_on_the_same_labels() -> None:
     outcome = score.test(labels, {d: arms for d in config.D_ROUNDS})
     assert score.valid_test(outcome, len(labels))
     endpoints = outcome['endpoints']
-    assert isinstance(endpoints, list) and [endpoint['d'] for endpoint in endpoints] == [12, 16]
+    assert isinstance(endpoints, list) and [endpoint['d'] for endpoint in endpoints] == [16]
     pairs = endpoints[0]['paired']
     assert {contrast: (entry['wins'], entry['losses'], entry['difference'])
             for contrast, entry in pairs.items()} == {

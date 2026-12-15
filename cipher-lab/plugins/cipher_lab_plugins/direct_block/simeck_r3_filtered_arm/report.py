@@ -30,7 +30,7 @@ _FLOW = (
     '冻结预测器的 64 个 logit 按 ≥0 阈值和 MSB0 顺序打包',
     '三臂共享固定 Δ=0x40／随机非零非 Δ 掩码与标签',
     '仅 predicted-correct 的 TRAIN 以 64 位整块相等筛选',
-    '两侧续算 d=12 或 d=16，拼接两块作为 WordResNet(2) 输入',
+    f'两侧续算 d={config.D_ROUNDS[0]}，拼接两块作为 WordResNet(2) 输入',
     '每槽固定 e20，全部权重严格回读且 DEV 验证成功后才领取 TEST',
 )
 _FILTER_SCOPE = ('筛臂成绩仅代表「预测正确子集」训练出的模型在全量 TEST 上的表现。'
@@ -338,7 +338,8 @@ def report_files(saved: Record) -> dict[str, bytes]:
     page.text(f'{status} / {reason} · 保存来源 {binding["run_ref"]} '
               f'· SHA-256 {binding["run_sha256"]}')
     page.heading('方法与范围')
-    page.text('方案 A 的独立配置仅包含 d=12 与 d=16，每钥 6 槽。')
+    page.text(f'方案 A 的独立配置仅包含 d={config.D_ROUNDS[0]}，'
+              f'每钥 {len(config.ANCHOR_ARMS)} 槽。')
     page.graph('method-flow', '方法与门禁流程', _flow_svg())
     page.text('true 使用实际第三轮状态。predicted 使用预测第三轮状态，保留错误行。'
               'predicted-correct 使用同一预测锚点，仅 TRAIN 按 64 位整块相等筛选。'
@@ -346,7 +347,7 @@ def report_files(saved: Record) -> dict[str, bytes]:
     page.text(_FILTER_SCOPE)
     page.text('本结果限于同钥和给定第三轮锚点的 d 轮后缀，不能外推至完整密码或跨钥。')
     split = config.SPLIT_ROWS
-    page.text(f'原始 TRAIN {split["train"]:,} 对。三臂均使用全量 DEV {split["dev"]:,} 对'
+    page.text(f'每钥筛前 TRAIN {split["train"]:,} 对。三臂均使用全量 DEV {split["dev"]:,} 对'
               f'与同序 TEST {split["test"]:,} 对。')
     if claimed:
         page.heading('每钥 TRAIN 实际行数')

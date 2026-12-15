@@ -19,15 +19,14 @@
   "classifier_input": "FP32 [N,128], left block then right block in MSB0 order",
   "control_arms": [],
   "count_caps": {
-    "forward_rows": 122032192,
+    "forward_rows": 610589824,
     "null_words": 0,
-    "optimizer_updates": 468960,
-    "real_blocks": 14916950
+    "optimizer_updates": 2343840,
+    "real_blocks": 71032214
   },
   "cpu_seconds": 172800,
   "cublas_workspace_config": ":16:8",
   "d_rounds": [
-    12,
     16
   ],
   "design": "A - independent frozen config",
@@ -37,7 +36,7 @@
   "domain": "cipher-lab/simeck-r3-predicted-pair/v1",
   "dtype": "FP32",
   "epochs": 20,
-  "fits": 12,
+  "fits": 6,
   "gpu_device": "cuda:0",
   "gpu_free_bytes_min": 25165824000,
   "gpu_uuid": "GPU-171dfbbe-c1a7-d93b-549d-8824cb8a18c7",
@@ -84,7 +83,7 @@
         "true"
       ]
     ],
-    "family": 24,
+    "family": 12,
     "method": "simultaneous two-sided Hoeffding with Bonferroni correction",
     "metric": "pair classification accuracy"
   },
@@ -103,19 +102,13 @@
   },
   "retry_count": 0,
   "rss_bytes": 8589934592,
-  "run_id": "innovation2-simeck-r3-filtered-arm-20261213-r1",
+  "run_id": "innovation2-simeck-r3-d16-5m-20261215",
   "sampling": "fixed SHAKE plaintext anchors, masks and labels per split, shared across arms",
   "selection": "fixed final epoch strict restore",
   "slots": [
-    "k01-d12-true",
-    "k01-d12-predicted",
-    "k01-d12-predicted-correct",
     "k01-d16-true",
     "k01-d16-predicted",
     "k01-d16-predicted-correct",
-    "k02-d12-true",
-    "k02-d12-predicted",
-    "k02-d12-predicted-correct",
     "k02-d16-true",
     "k02-d16-predicted",
     "k02-d16-predicted-correct"
@@ -124,10 +117,10 @@
   "split_rows": {
     "dev": 8192,
     "test": 65536,
-    "train": 500000
+    "train": 5000000
   },
   "split_seed": 20261213,
-  "test_admission": "global, after all 12 weights pass strict restore and DEV is validated",
+  "test_admission": "global, after all 6 weights pass strict restore and DEV is validated",
   "tf32": false,
   "train_filter": {
     "arm": "predicted-correct",
@@ -138,16 +131,16 @@
     "uses_labels": false
   },
   "train_presentations_expected": "epochs times actual audited rows per fit",
-  "updates_per_fit_cap": 39080,
+  "updates_per_fit_cap": 390640,
   "wall_seconds": 172800,
   "work_caps": {
-    "anchor_blocks": 1147456,
-    "dev_forward_pairs": 98304,
-    "fits": 12,
+    "anchor_blocks": 10147456,
+    "dev_forward_pairs": 49152,
+    "fits": 6,
     "kat_blocks": 22,
-    "predictor_rows": 1147456,
-    "suffix_blocks": 13769472,
-    "test_forward_pairs": 786432,
-    "train_presentations": 120000000
+    "predictor_rows": 10147456,
+    "suffix_blocks": 60884736,
+    "test_forward_pairs": 393216,
+    "train_presentations": 600000000
   }
 }

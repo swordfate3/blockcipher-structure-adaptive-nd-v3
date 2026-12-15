@@ -40,6 +40,9 @@ def _production(meter: Meter, key_id: str, predict: base.Predict, *,
             or type(chunk) is not int or not 0 < chunk <= base._CHUNK_LIMIT
             or type(batch) is not int or batch <= 0):
         raise ValueError('invalid filtered-arm batching')
+    # The shared packer stages 64 booleans per row. Bound that staging buffer
+    # without changing the predictor's original batch boundaries.
+    pack_rows = max(1, chunk // batch) * batch
     seam = base._seams() if seams is None else seams
     key, key_sha = seam.read_key(key_id)
     if (type(key) is not bytes or len(key) != base._KEY_BYTES
@@ -83,7 +86,11 @@ def _production(meter: Meter, key_id: str, predict: base.Predict, *,
                    for other in parts.values()):
                 raise ValueError('plaintext anchors overlap an earlier split')
             true = base._call(meter, 'real_blocks', points, lambda x: seam.anchor(x, key), chunk)
-            predicted = base._predict_words(meter, predict, points, batch)
+            predicted = np.empty(len(points), dtype=np.uint64)
+            for start in range(0, len(points), pack_rows):
+                stop = min(start + pack_rows, len(points))
+                predicted[start:stop] = base._predict_words(
+                    meter, predict, points[start:stop], batch)
             meter.check()
             if split == 'train':
                 # Each packed word contains precisely the 64 thresholded MSB0 bits.

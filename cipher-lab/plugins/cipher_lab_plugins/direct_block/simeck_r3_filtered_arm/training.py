@@ -1,4 +1,4 @@
-"""Fixed-epoch training and global readback gate for the 12-slot experiment."""
+"""Fixed-epoch training and global readback gate for the filtered-arm experiment."""
 from __future__ import annotations
 
 from collections.abc import Callable
