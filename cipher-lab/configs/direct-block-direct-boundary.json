@@ -1,0 +1,166 @@
+{
+  "amp": false,
+  "architecture": "WordResNet(2)",
+  "archive_digest_suffix": "_SHA256",
+  "archives": {
+    "ROUTED64_COMPLETION_KEY_ARCHIVE": 64,
+    "ROUTED64_KEY_ARCHIVE": 80
+  },
+  "batch_size": 256,
+  "caps": {
+    "forward_rows": 4010813440,
+    "null_words": 0,
+    "optimizer_updates": 15625600,
+    "real_blocks": 421627050
+  },
+  "cham_variant": "original CHAM-64/128",
+  "checkpoint": "fixed final epoch; strict restore then one DEV diagnostic per slot",
+  "checkpoint_bytes": 16777216,
+  "chunk_rows": 65536,
+  "cpu_seconds": 259200,
+  "differences": {
+    "cham": 9223442405598953472,
+    "simeck": 64,
+    "simon": 64,
+    "skinny": 8192,
+    "speck": 551903297536
+  },
+  "domain": "cipher-lab/direct-boundary/v1",
+  "dtype": "FP32",
+  "epochs": 20,
+  "fits": 40,
+  "gpu": {
+    "cublas_workspace_config": ":16:8",
+    "device": "cuda:0",
+    "minimum_free_bytes": 25165824000,
+    "physical_index": 0,
+    "uuid": "GPU-171dfbbe-c1a7-d93b-549d-8824cb8a18c7"
+  },
+  "init_seed": 73,
+  "input": "single ciphertext pair from plaintext round zero, left then right, MSB0 FP32",
+  "key_ids": [
+    "k01",
+    "k02"
+  ],
+  "loss": "mean BCE with logits",
+  "method": "direct-block-direct-boundary-v1",
+  "optimizer": {
+    "alpha": 0.9,
+    "centered": false,
+    "eps": 1e-07,
+    "foreach": false,
+    "lr": 0.001,
+    "momentum": 0.0,
+    "name": "RMSprop",
+    "weight_decay": 0.0
+  },
+  "order_seed": 20261201,
+  "output_bytes": 536870912,
+  "parameters": 85025,
+  "retry_count": 0,
+  "rounds": {
+    "cham": [
+      24,
+      25,
+      26,
+      27
+    ],
+    "simeck": [
+      15,
+      16,
+      17,
+      18
+    ],
+    "simon": [
+      12,
+      13,
+      14,
+      15
+    ],
+    "skinny": [
+      7,
+      8,
+      9,
+      10
+    ],
+    "speck": [
+      7,
+      8,
+      9,
+      10
+    ]
+  },
+  "rss_bytes": 8589934592,
+  "run_id": "innovation2-direct-boundary-20261216",
+  "sampling": "SHAKE per cipher, split and purpose, balanced; negative masks exclude 0 and Δ",
+  "slots": [
+    "simeck-r15-k01",
+    "simeck-r15-k02",
+    "simeck-r16-k01",
+    "simeck-r16-k02",
+    "simeck-r17-k01",
+    "simeck-r17-k02",
+    "simeck-r18-k01",
+    "simeck-r18-k02",
+    "simon-r12-k01",
+    "simon-r12-k02",
+    "simon-r13-k01",
+    "simon-r13-k02",
+    "simon-r14-k01",
+    "simon-r14-k02",
+    "simon-r15-k01",
+    "simon-r15-k02",
+    "skinny-r7-k01",
+    "skinny-r7-k02",
+    "skinny-r8-k01",
+    "skinny-r8-k02",
+    "skinny-r9-k01",
+    "skinny-r9-k02",
+    "skinny-r10-k01",
+    "skinny-r10-k02",
+    "speck-r7-k01",
+    "speck-r7-k02",
+    "speck-r8-k01",
+    "speck-r8-k02",
+    "speck-r9-k01",
+    "speck-r9-k02",
+    "speck-r10-k01",
+    "speck-r10-k02",
+    "cham-r24-k01",
+    "cham-r24-k02",
+    "cham-r25-k01",
+    "cham-r25-k02",
+    "cham-r26-k01",
+    "cham-r26-k02",
+    "cham-r27-k01",
+    "cham-r27-k02"
+  ],
+  "source_pin_env": "DIRECT_BOUNDARY_SOURCE_SHA256",
+  "split_rows": {
+    "dev": 8192,
+    "test": 262144,
+    "train": 5000000
+  },
+  "split_seed": 20261213,
+  "test_ci": {
+    "alpha": 0.05,
+    "equivalence": [
+      0.495,
+      0.505
+    ],
+    "family": 40,
+    "method": "Hoeffding–Bonferroni"
+  },
+  "test_gate": "all final checkpoints restored, DEV complete, global readback and accounting",
+  "tf32": false,
+  "wall_seconds": 259200,
+  "work_caps": {
+    "dev_forward_pairs": 327680,
+    "fits": 40,
+    "kat_blocks": 170,
+    "optimizer_updates": 15625600,
+    "panel_blocks": 421626880,
+    "test_forward_pairs": 10485760,
+    "train_presentations": 4000000000
+  }
+}
