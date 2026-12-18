@@ -1,0 +1,194 @@
+{
+  "method": "direct-block-speck-r1-pair-v1",
+  "run_id": "innovation2-speck-r1-d7-5m-20261218",
+  "source_pin_env": "SPECK_R1_PAIR_SOURCE_SHA256",
+  "cipher": "speck",
+  "slots": [
+    "k01-d7-true",
+    "k01-d7-predicted",
+    "k01-d7-predicted-correct",
+    "k02-d7-true",
+    "k02-d7-predicted",
+    "k02-d7-predicted-correct"
+  ],
+  "key_ids": [
+    "k01",
+    "k02"
+  ],
+  "design": "SPECK64/128 R1 + seven-round state-pair suffix, three arms per key",
+  "d_rounds": [
+    7
+  ],
+  "anchor_arms": [
+    "true",
+    "predicted",
+    "predicted-correct"
+  ],
+  "control_arms": [],
+  "anchor_round": 1,
+  "difference": 551903297536,
+  "split_rows": {
+    "train": 5000000,
+    "dev": 8192,
+    "test": 262144
+  },
+  "split_seed": 20261218,
+  "domain": "cipher-lab/speck-r1-pair/v1",
+  "chunk_rows": 65536,
+  "sampling": "fixed SHAKE plaintext anchors, masks and labels per split, shared across arms",
+  "label": "balanced before filtering; positives use the fixed R1 XOR difference; negative masks exclude zero and the positive difference",
+  "anchors": {
+    "true": "actual R1",
+    "predicted": "frozen R1 output including errors",
+    "predicted-correct": "same as predicted, with TRAIN-only whole-block exact matching"
+  },
+  "train_filter": {
+    "arm": "predicted-correct",
+    "split": "train",
+    "condition": "packed predicted R1 == packed true R1 (all 64 bits)",
+    "uses_labels": false,
+    "replacement": false,
+    "audited_count": "filtered_train_rows"
+  },
+  "key_archive": {
+    "id": "routed64-v1",
+    "bytes": 80,
+    "sha256": "9457dbe37887472862a236a8000c8b8dc1d7136e7ad39b4cdcf7523e2a1ad6e6",
+    "archive_env": "ROUTED64_KEY_ARCHIVE",
+    "sha256_env": "ROUTED64_KEY_ARCHIVE_SHA256",
+    "speck_byte_range": [
+      48,
+      80
+    ],
+    "key_bytes": 16
+  },
+  "predictor": {
+    "source_sha256": "416a53149b85e46dbc888dcd7519d9b08d540fea9985944bf79d5a71414a1fbe",
+    "archive_env": "SPECK_R1_PREDICTOR_MODEL_ARCHIVE",
+    "slots": [
+      "speck-r1-k01",
+      "speck-r1-k02"
+    ],
+    "archive_bytes": 4429445,
+    "archive_sha256": {
+      "k01": "6cb87e2fade1ba6ad351b5552f054781796b2cebb9a8479f276bc72e4bc0de57",
+      "k02": "954038a6d11f4481494213a8f17c3dd396c9e84c00bb35e85eb28f671f33af42"
+    },
+    "descriptor": "direct-block-routed64-completion-v1/checkpoint-v1/<descriptor SHA256>",
+    "architecture": {
+      "lstm_layers": 2,
+      "lstm_width": 300,
+      "dropout": 0,
+      "round_blocks": 1,
+      "parameters": 1106464,
+      "readout": "head(hidden[-1])"
+    },
+    "device": "cpu",
+    "weights_only": true,
+    "frozen": true,
+    "input_bits": 64,
+    "threshold": "raw logit >= 0",
+    "packing": "MSB0 64-bit words"
+  },
+  "state_encoding": "high-X/low-Y uint32; ROR8/ROL3; low-word-first key schedule",
+  "pair": "[A, A XOR mask] continued over zero-based half-open [1,8)",
+  "suffix_round_range": [
+    1,
+    8
+  ],
+  "classifier_input": "FP32 [N,128], left block then right block in MSB0 order",
+  "architecture": "WordResNet(2)",
+  "parameters": 85025,
+  "input_bits": 128,
+  "fits": 6,
+  "epochs": 20,
+  "batch_size": 256,
+  "init_seed": 73,
+  "order_seed": 20261201,
+  "order": "shared full TRAIN permutation projected onto retained rows in the filtered arm",
+  "optimizer": {
+    "name": "RMSprop",
+    "lr": 0.001,
+    "alpha": 0.9,
+    "eps": 1e-07,
+    "momentum": 0.0,
+    "centered": false,
+    "weight_decay": 0.0,
+    "foreach": false
+  },
+  "grad_clip": null,
+  "loss": "mean BCE with logits",
+  "dtype": "FP32",
+  "amp": false,
+  "tf32": false,
+  "deterministic": true,
+  "cublas_workspace_config": ":16:8",
+  "prediction": "logits >= 0; ties predict 1",
+  "selection": "fixed final epoch strict restore",
+  "retry_count": 0,
+  "dev_selections": 0,
+  "test_admission": "global, after all 6 weights pass strict restore and DEV is validated",
+  "paired": {
+    "metric": "pair classification accuracy",
+    "contrasts": [
+      [
+        "predicted",
+        "true"
+      ],
+      [
+        "predicted-correct",
+        "predicted"
+      ],
+      [
+        "predicted-correct",
+        "true"
+      ]
+    ],
+    "aggregate_schema": 2,
+    "joint_correctness": "labels 0/1 x cells 000..111 in anchor_arms order; 1=correct",
+    "family": 12,
+    "alpha": 0.05,
+    "method": "simultaneous two-sided Hoeffding with Bonferroni correction"
+  },
+  "count_caps": {
+    "real_blocks": 73784718,
+    "null_words": 0,
+    "optimizer_updates": 2343840,
+    "forward_rows": 612162688
+  },
+  "work_caps": {
+    "fits": 6,
+    "train_presentations": 600000000,
+    "dev_forward_pairs": 49152,
+    "test_forward_pairs": 1572864,
+    "anchor_blocks": 10540672,
+    "predictor_rows": 10540672,
+    "suffix_blocks": 63244032,
+    "kat_blocks": 14
+  },
+  "train_presentations_expected": "epochs times actual audited rows per fit",
+  "updates_per_fit_cap": 390640,
+  "kat_blocks_limit": 14,
+  "wall_seconds": 259200,
+  "cpu_seconds": 259200,
+  "key_wall_seconds": 259200,
+  "key_cpu_seconds": 259200,
+  "rss_bytes": 8589934592,
+  "output_bytes": 536870912,
+  "checkpoint_bytes": 16777216,
+  "gpu_device": "cuda:0",
+  "gpu_uuid": "GPU-171dfbbe-c1a7-d93b-549d-8824cb8a18c7",
+  "physical_gpu_index": 0,
+  "gpu_free_bytes_min": 25165824000,
+  "gpu_utilization_max_percent": 30,
+  "historical_baseline": {
+    "run_id": "innovation2-direct-boundary-20261216",
+    "correct": {
+      "k01": 131072,
+      "k02": 131002
+    },
+    "rows": 262144,
+    "paired_with_this_run": false
+  },
+  "claim_scope": "fixed reduced-round keys/panels/models only; no full-cipher inference"
+}
