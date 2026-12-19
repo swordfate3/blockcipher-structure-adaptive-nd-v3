@@ -1,0 +1,380 @@
+{
+  "amp": false,
+  "anchor_arms": [
+    "true",
+    "predicted",
+    "predicted-correct"
+  ],
+  "anchor_round": {
+    "simon": 3,
+    "skinny": 1
+  },
+  "anchors": {
+    "predicted": "frozen per-algorithm predictor output including errors",
+    "predicted-correct": "same as predicted, with TRAIN-only whole-block exact matching",
+    "true": "actual anchor state: SIMON R3 or SKINNY R1"
+  },
+  "architecture": "WordResNet(2)",
+  "batch_size": 256,
+  "cells": {
+    "simon-r12-k01": {
+      "anchor_round": 3,
+      "cipher": "simon",
+      "d": 12,
+      "difference": 64,
+      "endpoint_round": 15,
+      "key_id": "k01",
+      "slots": [
+        "simon-r12-k01-true",
+        "simon-r12-k01-predicted",
+        "simon-r12-k01-predicted-correct"
+      ],
+      "suffix_round_range": [
+        3,
+        15
+      ]
+    },
+    "simon-r12-k02": {
+      "anchor_round": 3,
+      "cipher": "simon",
+      "d": 12,
+      "difference": 64,
+      "endpoint_round": 15,
+      "key_id": "k02",
+      "slots": [
+        "simon-r12-k02-true",
+        "simon-r12-k02-predicted",
+        "simon-r12-k02-predicted-correct"
+      ],
+      "suffix_round_range": [
+        3,
+        15
+      ]
+    },
+    "skinny-r7-k01": {
+      "anchor_round": 1,
+      "cipher": "skinny",
+      "d": 7,
+      "difference": 8192,
+      "endpoint_round": 8,
+      "key_id": "k01",
+      "slots": [
+        "skinny-r7-k01-true",
+        "skinny-r7-k01-predicted",
+        "skinny-r7-k01-predicted-correct"
+      ],
+      "suffix_round_range": [
+        1,
+        8
+      ]
+    },
+    "skinny-r7-k02": {
+      "anchor_round": 1,
+      "cipher": "skinny",
+      "d": 7,
+      "difference": 8192,
+      "endpoint_round": 8,
+      "key_id": "k02",
+      "slots": [
+        "skinny-r7-k02-true",
+        "skinny-r7-k02-predicted",
+        "skinny-r7-k02-predicted-correct"
+      ],
+      "suffix_round_range": [
+        1,
+        8
+      ]
+    }
+  },
+  "checkpoint_bytes": 16777216,
+  "chunk_rows": 65536,
+  "ciphers": {
+    "simon": {
+      "anchor_round": 3,
+      "d_rounds": [
+        12
+      ],
+      "difference": 64,
+      "key_bytes": 16,
+      "suffix_round_range": [
+        3,
+        15
+      ],
+      "variant": "SIMON64/128"
+    },
+    "skinny": {
+      "anchor_round": 1,
+      "d_rounds": [
+        7
+      ],
+      "difference": 8192,
+      "key_bytes": 8,
+      "suffix_round_range": [
+        1,
+        8
+      ],
+      "variant": "SKINNY-64/64"
+    }
+  },
+  "claim_scope": "fixed reduced-round keys/panels/models only; candidate SIMON R3+12 and SKINNY R1+7; r13/r9 boundary not confirmed; no full-cipher inference",
+  "classifier_input": "FP32 [N,128], left block then right block in MSB0 order",
+  "control_arms": [],
+  "count_caps": {
+    "forward_rows": 1224325376,
+    "null_words": 0,
+    "optimizer_updates": 4687680,
+    "real_blocks": 147569436
+  },
+  "cpu_seconds": 259200,
+  "cublas_workspace_config": ":16:8",
+  "d_rounds": {
+    "simon": [
+      12
+    ],
+    "skinny": [
+      7
+    ]
+  },
+  "design": "SIMON64/128 R3+12 and SKINNY-64/64 R1+7 state-pair suffix, three arms per algorithm-key cell",
+  "deterministic": true,
+  "dev_selections": 0,
+  "difference": {
+    "simon": 64,
+    "skinny": 8192
+  },
+  "domain": "cipher-lab/simon-skinny-pair/v1",
+  "dtype": "FP32",
+  "epochs": 20,
+  "fits": 12,
+  "gpu_device": "cuda:0",
+  "gpu_free_bytes_min": 25165824000,
+  "gpu_utilization_max_percent": 30,
+  "gpu_uuid": "GPU-171dfbbe-c1a7-d93b-549d-8824cb8a18c7",
+  "grad_clip": null,
+  "historical_baseline": {
+    "boundary_bracketed": false,
+    "paired_with_this_run": false,
+    "protocol": "plaintext direct-round boundary scan",
+    "run_id": "innovation2-direct-boundary-20261216"
+  },
+  "init_seed": 73,
+  "input_bits": 128,
+  "kat_blocks_limit": 28,
+  "key_archive": {
+    "archive_env": "ROUTED64_KEY_ARCHIVE",
+    "bytes": 80,
+    "id": "routed64-v1",
+    "key_bytes": {
+      "simon": 16,
+      "skinny": 8
+    },
+    "ranges": {
+      "simon": {
+        "k01": [
+          0,
+          16
+        ],
+        "k02": [
+          16,
+          32
+        ]
+      },
+      "skinny": {
+        "k01": [
+          32,
+          40
+        ],
+        "k02": [
+          40,
+          48
+        ]
+      }
+    },
+    "sha256": "9457dbe37887472862a236a8000c8b8dc1d7136e7ad39b4cdcf7523e2a1ad6e6",
+    "sha256_env": "ROUTED64_KEY_ARCHIVE_SHA256"
+  },
+  "key_cells": [
+    "simon-r12-k01",
+    "simon-r12-k02",
+    "skinny-r7-k01",
+    "skinny-r7-k02"
+  ],
+  "key_cpu_seconds": 259200,
+  "key_ids": [
+    "k01",
+    "k02"
+  ],
+  "key_wall_seconds": 259200,
+  "label": "balanced before filtering; positives use each cipher state XOR difference; negatives exclude zero and that positive difference",
+  "loss": "mean BCE with logits",
+  "method": "direct-block-simon-skinny-pair-v1",
+  "optimizer": {
+    "alpha": 0.9,
+    "centered": false,
+    "eps": 1e-07,
+    "foreach": false,
+    "lr": 0.001,
+    "momentum": 0.0,
+    "name": "RMSprop",
+    "weight_decay": 0.0
+  },
+  "order": "shared full TRAIN permutation projected onto retained rows in the filtered arm",
+  "order_seed": 20261201,
+  "output_bytes": 536870912,
+  "pair": "[A, A XOR mask] continued over zero-based half-open SIMON [3,15) and SKINNY [1,8)",
+  "paired": {
+    "aggregate_schema": 2,
+    "alpha": 0.05,
+    "contrasts": [
+      [
+        "predicted",
+        "true"
+      ],
+      [
+        "predicted-correct",
+        "predicted"
+      ],
+      [
+        "predicted-correct",
+        "true"
+      ]
+    ],
+    "family": 24,
+    "joint_correctness": "labels 0/1 x cells 000..111 in anchor_arms order; 1=correct",
+    "method": "simultaneous two-sided Hoeffding with Bonferroni correction",
+    "metric": "pair classification accuracy"
+  },
+  "parameters": 85025,
+  "physical_gpu_index": 0,
+  "prediction": "logits >= 0; ties predict 1",
+  "predictors": {
+    "simon": {
+      "architecture": {
+        "dropout": 0,
+        "lanes": 2,
+        "lstm_layers": 2,
+        "lstm_width": 300,
+        "parameters": 4131364,
+        "readout": "head(hidden[-1] + last routed token residual)",
+        "rounds": 3
+      },
+      "archive_bytes": 16534281,
+      "archive_env": "SIMON_R3_PREDICTOR_MODEL_ARCHIVE",
+      "archive_sha256": {
+        "k01": "6dd67f386cc3269aee152faa3b8e9d21ddaf8ee059b2cea44357143a947b896a",
+        "k02": "f8ed179eeee7031e922e6936964082421253454277701a4f9b404782da0b0b61"
+      },
+      "binding": "legacy checkpoint literal carries no source SHA; caller pins old source closure and wiring and validates old model structure before strict restore",
+      "checkpoint_identity": {
+        "k01": "direct-block-routed64-r3-v1/simon-r3-k01",
+        "k02": "direct-block-routed64-r3-v1/simon-r3-k02"
+      },
+      "device": "cpu",
+      "frozen": true,
+      "input_bits": 64,
+      "loader": "routed64_frontier.model.build('simon', 3, 73) + cube_compare.checkpoint.restore(weights_only=True)",
+      "packing": "MSB0 64-bit words",
+      "parameters": 4131364,
+      "slots": [
+        "simon-r3-k01",
+        "simon-r3-k02"
+      ],
+      "source_closure_sha256": "30c5168f510d51f6b169236033f083ae53fbda07c69b1d15e1f05f8c3b2566a5",
+      "threshold": "raw logit >= 0",
+      "weights_only": true,
+      "wiring_sha256": "7a3532049f6e050f2ed89cc78f918339193f5504e85ff8684a56638a93a07ae0"
+    },
+    "skinny": {
+      "architecture": {
+        "dropout": 0,
+        "lanes": 4,
+        "lstm_layers": 2,
+        "lstm_width": 300,
+        "parameters": 1108864,
+        "readout": "head(hidden[-1]); no residual",
+        "round_blocks": 1,
+        "tokens": 16
+      },
+      "archive_bytes": 4439045,
+      "archive_env": "SKINNY_R1_PREDICTOR_MODEL_ARCHIVE",
+      "archive_sha256": {
+        "k01": "1ecec772f410ba49e9ad7e517dc776739a7adfa678e45f43066f7be638354cfc",
+        "k02": "e2efbc54238471f038c9846ebb8a9ee709a82af71ab9111310cd49c5dd2b3112"
+      },
+      "descriptor": "direct-block-routed64-completion-v1/checkpoint-v1/<descriptor SHA256>",
+      "device": "cpu",
+      "frozen": true,
+      "input_bits": 64,
+      "loader": "routed64_completion.runtime.load_predictor(raw, cpu, slot=..., key_sha256=..., source_sha256=old pin)",
+      "packing": "MSB0 64-bit words",
+      "parameters": 1108864,
+      "slots": [
+        "skinny-r1-k01",
+        "skinny-r1-k02"
+      ],
+      "source_sha256": "416a53149b85e46dbc888dcd7519d9b08d540fea9985944bf79d5a71414a1fbe",
+      "threshold": "raw logit >= 0",
+      "weights_only": true
+    }
+  },
+  "retry_count": 0,
+  "rss_bytes": 8589934592,
+  "run_id": "innovation2-simon3-d12-skinny1-d7-5m-20261219",
+  "sampling": "fixed SHAKE plaintext anchors, masks and labels per cipher+split, shared across arms; positive fixed delta and negative masks exclude zero and the positive delta",
+  "selection": "fixed final epoch strict restore",
+  "slots": [
+    "simon-r12-k01-true",
+    "simon-r12-k01-predicted",
+    "simon-r12-k01-predicted-correct",
+    "simon-r12-k02-true",
+    "simon-r12-k02-predicted",
+    "simon-r12-k02-predicted-correct",
+    "skinny-r7-k01-true",
+    "skinny-r7-k01-predicted",
+    "skinny-r7-k01-predicted-correct",
+    "skinny-r7-k02-true",
+    "skinny-r7-k02-predicted",
+    "skinny-r7-k02-predicted-correct"
+  ],
+  "source_pin_env": "SIMON_SKINNY_PAIR_SOURCE_SHA256",
+  "split_rows": {
+    "dev": 8192,
+    "test": 262144,
+    "train": 5000000
+  },
+  "split_seed": 20261219,
+  "state_encoding": "MSB0 packed uint64 in canonical cipher word order; SIMON high-X/low-Y uint32; SKINNY row-major nibbles",
+  "suffix_round_ranges": {
+    "simon": [
+      3,
+      15
+    ],
+    "skinny": [
+      1,
+      8
+    ]
+  },
+  "test_admission": "global, after all 12 weights pass strict restore and DEV is validated",
+  "tf32": false,
+  "train_filter": {
+    "arm": "predicted-correct",
+    "audited_count": "filtered_train_rows",
+    "condition": "packed predicted anchor == packed true anchor (all 64 bits)",
+    "replacement": false,
+    "split": "train",
+    "uses_labels": false
+  },
+  "train_presentations_expected": "epochs times actual audited rows per fit",
+  "updates_per_fit_cap": 390640,
+  "wall_seconds": 259200,
+  "work_caps": {
+    "anchor_blocks": 21081344,
+    "dev_forward_pairs": 98304,
+    "fits": 12,
+    "kat_blocks": 28,
+    "predictor_rows": 21081344,
+    "suffix_blocks": 126488064,
+    "test_forward_pairs": 3145728,
+    "train_presentations": 1200000000
+  }
+}
