@@ -5,6 +5,7 @@ import io
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import time
@@ -131,8 +132,24 @@ def _verify_cuda_uuid(expected: str) -> None:
         raise RuntimeError('GPU_VISIBLE_MISMATCH')
     props = torch.cuda.get_device_properties(0)
     actual = getattr(props, 'uuid', None)
-    if actual is not None and str(actual).lower() != expected.lower():
-        raise RuntimeError('GPU_UUID_MISMATCH')
+    if actual is not None:
+        if isinstance(actual, bytes):
+            actual_text = actual.decode('ascii', errors='replace')
+        else:
+            actual_text = str(actual)
+        if actual_text.lower().startswith('gpu-'):
+            actual_text = actual_text[4:]
+        expected_text = expected.lower()
+        if expected_text.startswith('gpu-'):
+            expected_text = expected_text[4:]
+        if actual_text.lower() != expected_text:
+            raise RuntimeError('GPU_UUID_MISMATCH')
+        # Verify the UUID identity is a valid CUDA UUID string.
+        if not re.fullmatch(
+            r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
+            actual_text.lower(),
+        ):
+            raise RuntimeError('GPU_UUID_UNVERIFIED')
 
 
 def _sha256(path: Path) -> str:
