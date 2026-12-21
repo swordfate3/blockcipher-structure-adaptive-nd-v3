@@ -211,6 +211,9 @@ def test_device_gate_allows_verified_desktop_and_rejects_python(
         r'C:\Program Files\WindowsApps\Microsoft.YourPhone_1.25072.81.0_x64__8wekyb3d8bbwe'
         r'\PhoneExperienceHost.exe',
         f'{uuid}, 19704, F:\\uuRemote\\GameViewer\\bin\\GameViewerServer.exe',
+        f'{uuid}, 55480, '
+        r'C:\Users\1304Lijinlin\AppData\Local\Kingsoft\WPS Office\12.1.0.30321'
+        r'\office6\promecefpluginhost.exe',
     ]
     monkeypatch.setattr(subprocess, 'run', make_runner(41840, 12, verified_apps))
     rec = device_gate.check_device()

@@ -18,6 +18,8 @@ _DESKTOP = frozenset(path.lower() for path in (
     r'C:\Program Files\WindowsApps\Microsoft.YourPhone_1.25072.81.0_x64__8wekyb3d8bbwe'
     r'\PhoneExperienceHost.exe',
     r'F:\uuRemote\GameViewer\bin\GameViewerServer.exe',
+    r'C:\Users\1304Lijinlin\AppData\Local\Kingsoft\WPS Office\12.1.0.30321'
+    r'\office6\promecefpluginhost.exe',
 ))
 
 
