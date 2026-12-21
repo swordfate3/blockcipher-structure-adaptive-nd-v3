@@ -1,0 +1,669 @@
+"""Artificial protocol, subprocess isolation, CLI delivery and tamper tests for cross_rep."""
+from __future__ import annotations
+
+import copy
+import json
+import os
+import subprocess
+import sys
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+from unittest.mock import Mock
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).parents[1]
+CONFIG_DIR = ROOT / 'configs' / 'cross-rep'
+EXPECTED_CONFIGS = (
+    'skinny-r7-screen.json',
+    'skinny-r8-screen.json',
+    'present-r7.json',
+    'skinny-r7.json',
+    'simon-r13.json',
+    'simeck-r16.json',
+    'speck-r7.json',
+    'cham-r25.json',
+)
+
+
+@pytest.mark.parametrize('filename', EXPECTED_CONFIGS)
+def test_static_configs_parse_and_reject_mutations(filename: str) -> None:
+    from cipher_lab_plugins.cross_rep import config
+
+    raw = json.loads((CONFIG_DIR / filename).read_text(encoding='utf-8'))
+    cfg = config.parse(raw)
+    assert cfg.method == cfg.namespace == config.METHOD
+    assert cfg.modes == ('R0', 'R0+', 'R1', 'R2', 'R3')
+    assert cfg.device == 'cuda:0'
+    assert cfg.train % cfg.batch == 0 and cfg.train % 2 == 0
+    assert cfg.dev % 2 == 0 and cfg.test % 2 == 0
+
+    for key in raw:
+        with pytest.raises(ValueError):
+            config.parse({k: v for k, v in raw.items() if k != key})
+    for bad in (
+        {'extra': 1},
+        {'device': 'cpu'},
+        {'modes': ['R0', 'R1']},
+        {'train': raw['train'] + 1},
+        {'batch': raw['train'] + 2},
+        {'epochs': 100},
+        {'lr': 0.1},
+        {'weight_decay': 0.0},
+        {'init_seed': (1 << 63) - 1},
+        {'init_seed': True},
+        {'rounds': 999},
+    ):
+        with pytest.raises(ValueError):
+            config.parse(raw | bad)
+    if filename == 'skinny-r7-screen.json':
+        with pytest.raises(ValueError, match='INVALID_CROSS_REP_OFFICIAL_BUDGET'):
+            config.parse(raw | {'cipher': 'PRESENT', 'rounds': 7})
+
+
+@pytest.mark.parametrize('filename', EXPECTED_CONFIGS)
+def test_subprocess_check_blocks_science_imports_writes_and_processes(filename: str) -> None:
+    child = r'''
+import importlib.abc, os, sys
+class Guard(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        head = fullname.split('.')[0]
+        if (head in {'torch', 'numpy', 'subprocess', 'multiprocessing', 'secrets'}
+                or fullname.startswith(('cipher_lab.ciphers', 'cipher_lab.execution',
+                                        'cipher_lab.models', 'cipher_lab.data',
+                                        'cipher_lab.training.', 'cipher_lab_plugins.innovation1',
+                                        'cipher_lab_plugins.arx_pairs'))
+                or fullname in {'cipher_lab.training',
+                                'cipher_lab_plugins.cross_rep.training',
+                                'cipher_lab_plugins.cross_rep.model',
+                                'cipher_lab_plugins.cross_rep.representations',
+                                'cipher_lab_plugins.cross_rep.oracles',
+                                'cipher_lab_plugins.cross_rep.report',
+                                'cipher_lab_plugins.cross_rep.device_gate'}):
+            raise AssertionError('FORBIDDEN_IMPORT:' + fullname)
+sys.meta_path.insert(0, Guard())
+def no_entropy(*args, **kwargs):
+    raise AssertionError('FORBIDDEN_ENTROPY')
+os.urandom = no_entropy
+def audit(event, args):
+    if event == 'open':
+        mode, flags = args[1:3]
+        if (isinstance(mode, str) and any(c in mode for c in 'wax+')) or (
+            isinstance(flags, int) and flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT)):
+            raise AssertionError('FORBIDDEN_WRITE')
+    if event.startswith(('subprocess.', 'os.system', 'os.fork', 'os.exec', 'socket.')):
+        raise AssertionError('FORBIDDEN_PROCESS:' + event)
+sys.addaudithook(audit)
+from cipher_lab.cli import main
+raise SystemExit(main(['--plugin', 'cipher_lab_plugins.cross_rep.application',
+                       'check', '--config', sys.argv[1]]))
+'''
+    env = dict(
+        os.environ,
+        PYTHONDONTWRITEBYTECODE='1',
+        PYTHONPATH=f"{ROOT / 'src'}:{ROOT / 'plugins'}",
+    )
+    result = subprocess.run(
+        [sys.executable, '-c', child, str(CONFIG_DIR / filename)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert 'cross-rep check ok:' in result.stdout
+
+
+def test_remote_root_boundary_and_device_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from cipher_lab_plugins.cross_rep import application, device_gate
+
+    assert application.validate_output_root(
+        Path(r'G:\lxy\cross-rep-01'),
+        enforce_windows_boundary=True,
+        check_filesystem=False,
+    ) == Path(r'G:\lxy\cross-rep-01')
+    for bad in (Path(r'G:\lxy'), Path(r'G:\other\run'), Path(r'C:\lxy\run'), Path('rel/path')):
+        with pytest.raises(ValueError, match='CROSS_REP_ROOT_OUTSIDE_BOUNDARY'):
+            application.validate_output_root(
+                bad, enforce_windows_boundary=True, check_filesystem=False
+            )
+    with pytest.raises(ValueError, match='CROSS_REP_UNSAFE_ROOT'):
+        application.validate_output_root(
+            Path(r'G:\lxy\..\other'),
+            enforce_windows_boundary=True,
+            check_filesystem=False,
+        )
+
+    # Reject existing root when fresh root is required.
+    with pytest.raises(ValueError, match='CROSS_REP_ROOT_ALREADY_EXISTS'):
+        application.validate_output_root(
+            tmp_path, enforce_windows_boundary=False, require_fresh_root=True
+        )
+
+    # Reject real symlink directory.
+    target = tmp_path / 'outside'
+    target.mkdir()
+    link = tmp_path / 'linked'
+    link.symlink_to(target, target_is_directory=True)
+    with pytest.raises(ValueError, match='CROSS_REP_UNSAFE_ROOT'):
+        application.validate_output_root(
+            link, enforce_windows_boundary=False, require_fresh_root=False
+        )
+
+    # Reject simulated Windows NTFS junction (FILE_ATTRIBUTE_REPARSE_POINT = 0x400).
+    junction = tmp_path / 'junction'
+    junction.mkdir()
+    orig_lstat = Path.lstat
+
+    def fake_lstat(self: Path) -> Any:
+        info = orig_lstat(self)
+        if self == junction:
+            return SimpleNamespace(st_mode=info.st_mode, st_file_attributes=0x400)
+        return info
+
+    monkeypatch.setattr(Path, 'lstat', fake_lstat)
+    with pytest.raises(ValueError, match='CROSS_REP_UNSAFE_ROOT'):
+        application.validate_output_root(
+            junction, enforce_windows_boundary=False, require_fresh_root=False
+        )
+    monkeypatch.setattr(Path, 'lstat', orig_lstat)
+
+    gate = Mock(side_effect=RuntimeError('CROSS_REP_DEVICE_DENIED'))
+    monkeypatch.setattr(device_gate, 'check_device', gate)
+    args = ['--config', str(CONFIG_DIR / 'present-r7.json')]
+    assert application.main(['check', *args]) == 0
+    gate.assert_not_called()
+    assert application.main(['run', *args, '--root', '.', '--id', 'cross-rep-denied']) == 4
+    gate.assert_called_once_with()
+
+
+def test_device_gate_allows_verified_desktop_and_rejects_python(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from cipher_lab_plugins.cross_rep import device_gate
+
+    uuid = 'GPU-171dfbbe-c1a7-d93b-549d-8824cb8a18c7'
+    monkeypatch.setenv('CUDA_VISIBLE_DEVICES', uuid)
+
+    def make_runner(free_mib: int, util: int, apps: list[str]) -> Any:
+        def fake_run(cmd: list[str], **_kw: Any) -> Any:
+            if '--query-gpu=' in cmd[3]:
+                stdout = f'0, {uuid}, {free_mib}, {util}\n'
+            else:
+                stdout = '\n'.join(apps) + ('\n' if apps else '')
+            return SimpleNamespace(returncode=0, stdout=stdout, stderr='')
+
+        return fake_run
+
+    verified_apps = [
+        f'{uuid}, 27060, C:\\Windows\\explorer.exe',
+        f'{uuid}, 25020, '
+        r'C:\Windows\SystemApps\ShellExperienceHost_cw5n1h2txyewy\ShellExperienceHost.exe',
+        f'{uuid}, 51340, '
+        r'C:\Program Files\WindowsApps\Microsoft.YourPhone_1.25072.81.0_x64__8wekyb3d8bbwe'
+        r'\PhoneExperienceHost.exe',
+        f'{uuid}, 19704, F:\\uuRemote\\GameViewer\\bin\\GameViewerServer.exe',
+    ]
+    monkeypatch.setattr(subprocess, 'run', make_runner(41840, 12, verified_apps))
+    rec = device_gate.check_device()
+    assert rec == {
+        'physical_index': 0,
+        'uuid': uuid,
+        'free_mib': 41840,
+        'utilization_pct': 12,
+    }
+
+    with_python = verified_apps + [f'{uuid}, 1828, C:\\Python313\\python.exe']
+    for free_mib, util, apps in (
+        (41840, 12, with_python),
+        (41840, 32, verified_apps),
+        (23999, 5, verified_apps),
+    ):
+        monkeypatch.setattr(subprocess, 'run', make_runner(free_mib, util, apps))
+        with pytest.raises(RuntimeError, match='CROSS_REP_DEVICE_DENIED'):
+            device_gate.check_device()
+
+
+def test_scalar_oracle_adapter_word_packing_and_key_masks() -> None:
+    from cipher_lab_plugins.cross_rep.oracles import _scalar_word_adapter
+
+    seen: list[tuple[tuple[int, ...], tuple[int, ...], int]] = []
+
+    def fake_encrypt(
+        points: tuple[int, ...], key_words: tuple[int, ...], rounds: int
+    ) -> tuple[int, ...]:
+        seen.append((points, key_words, rounds))
+        return (points[0] ^ key_words[0] ^ rounds,)
+
+    adapter = _scalar_word_adapter(fake_encrypt, key_words=3, last_word_mask=0xFFFF)
+    state = np.array([[0x11223344, 0x55667788]], dtype=np.uint32)
+    keys = np.array([[0x01020304, 0x05060708, 0xAABBCCDD, 0xEEFF0011]], dtype=np.uint32)
+    out = adapter(state, keys, 7)
+    assert out.dtype == np.uint32 and out.shape == (1, 2)
+    assert seen == [((0x1122334455667788,), (0x01020304, 0x05060708, 0x0000CCDD), 7)]
+    expected_block = 0x1122334455667788 ^ 0x01020304 ^ 7
+    assert int(out[0, 0]) == (expected_block >> 32)
+    assert int(out[0, 1]) == (expected_block & 0xFFFFFFFF)
+
+
+def test_paired_statistics_mcnemar_and_intervals() -> None:
+    from cipher_lab_plugins.cross_rep.training import paired_summary
+
+    labels = np.array([[1], [1], [1], [1], [0], [0], [0], [0]], dtype=np.uint8)
+    base_logits = np.array([[1.], [1.], [-1.], [-1.], [-1.], [-1.], [1.], [1.]], dtype=np.float64)
+    treat_logits = np.array([[2.], [2.], [2.], [-1.], [-2.], [-2.], [-2.], [-2.]], dtype=np.float64)
+
+    result = paired_summary(base_logits, treat_logits, labels)
+    assert result['accuracy_pp'] == pytest.approx(37.5)
+    assert result['correctness']['treatment_only'] == 3
+    assert result['correctness']['baseline_only'] == 0
+    assert result['mcnemar_chi2_cc'] == pytest.approx((abs(3 - 0) - 1) ** 2 / 3)
+    assert result['bce_paired_mean_se'] is not None and result['bce_m2'] >= 0.0
+    lo, hi = result['accuracy_pp_ci95']
+    assert lo < result['accuracy_pp'] < hi
+    assert result['bce'] < 0.0
+
+
+def _install_fake_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    device_fail_on: int | None = None,
+    late_source_drift: bool = False,
+) -> dict[str, int]:
+    import torch
+    from cipher_lab_plugins.cross_rep import application, device_gate, oracles, training
+
+    counters = {'device_calls': 0, 'test_predicts': 0}
+
+    def fake_oracle(state: Any, keys: Any, rounds: int) -> Any:
+        return np.bitwise_xor(state, keys[:, : state.shape[1]] ^ np.uint32(rounds))
+
+    def fake_device_check() -> dict[str, object]:
+        counters['device_calls'] += 1
+        if device_fail_on is not None and counters['device_calls'] == device_fail_on:
+            raise RuntimeError('CROSS_REP_DEVICE_DENIED')
+        return {
+            'physical_index': 0,
+            'uuid': 'GPU-171dfbbe-c1a7-d93b-549d-8824cb8a18c7',
+            'free_mib': 40000,
+            'utilization_pct': 5,
+        }
+
+    def fake_train_batch(
+        model: Any,
+        optimizer: Any,
+        x: Any,
+        y: Any,
+        meter: Any,
+        *,
+        lr: float,
+    ) -> float:
+        meter.reserve('optimizer_updates', 1)
+        meter.reserve('forward_rows', int(y.shape[0]))
+        with torch.no_grad():
+            for param in model.parameters():
+                param.add_(1e-4)
+                break
+        meter.complete('forward_rows', int(y.shape[0]))
+        meter.complete('optimizer_updates', 1)
+        meter.check()
+        return 0.65 - 0.01 * lr
+
+    def fake_predict(model: Any, bits: Any, encode_fn: Any, meter: Any, eval_batch: int) -> Any:
+        counters['test_predicts'] += 1
+        out = []
+        for start in range(0, len(bits), eval_batch):
+            section = bits[start : start + eval_batch]
+            meter.reserve('forward_rows', len(section))
+            encoded = encode_fn(torch.tensor(section, dtype=torch.float32))
+            assert encoded.shape == (len(section), model.channels_in, model.length)
+            score = encoded.mean(dim=(1, 2), keepdim=False).reshape(-1, 1).double().numpy()
+            meter.complete('forward_rows', len(section))
+            out.append(score)
+            meter.check()
+        return np.concatenate(out)
+
+    monkeypatch.setattr(device_gate, 'check_device', fake_device_check)
+    monkeypatch.setattr(oracles, 'build_oracle', lambda _cipher: fake_oracle)
+    monkeypatch.setattr(training, '_make_optimizer', lambda _model, _cfg: object())
+    monkeypatch.setattr(training, '_train_batch', fake_train_batch)
+    monkeypatch.setattr(training, '_predict_panel', fake_predict)
+
+    if late_source_drift:
+        orig_source = application._source
+
+        def drifting_source() -> dict[str, str]:
+            snap = orig_source()
+            # Trigger drift during the final post-TEST guard (after 10 DEV + 5 TEST predicts).
+            if counters['test_predicts'] >= 15:
+                snap = dict(snap)
+                snap['cipher_lab_plugins/cross_rep/training.py'] = '0' * 64
+            return snap
+
+        monkeypatch.setattr(application, '_source', drifting_source)
+    return counters
+
+
+def test_cli_full_success_writes_three_report_files_and_preserves_rng(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import secrets
+
+    import torch
+    from cipher_lab_plugins.cross_rep import application, config, report
+    from cipher_lab_plugins.innovation1 import resources
+
+    from cipher_lab.artifacts import read_saved
+
+    monkeypatch.setattr(resources, 'production_rss_bytes', lambda: 1024)
+
+    base = json.loads((CONFIG_DIR / 'simon-r13.json').read_text(encoding='utf-8'))
+    cfg = replace(
+        config.parse(base),
+        device='cuda:0',
+        train=4,
+        dev=4,
+        test=4,
+        batch=2,
+        eval_batch=2,
+        epochs=2,
+    )
+    monkeypatch.setattr(application, 'load_config', lambda _p: cfg)
+    monkeypatch.setattr(secrets, 'token_bytes', lambda n: bytes(range(n)))
+    # Redirect CUDA hooks on CPU-only test host while keeping real cuda:0 admission path.
+    monkeypatch.setattr(
+        torch.cuda, 'get_device_properties', lambda _d: Mock(total_memory=48 * 1024**3)
+    )
+    monkeypatch.setattr(torch.cuda, 'set_per_process_memory_fraction', lambda _f, _d: None)
+    monkeypatch.setattr(torch.nn.Module, 'to', lambda self, *_a, **_kw: self)
+    orig_tensor = torch.tensor
+
+    def cpu_tensor(data: Any, *args: Any, **kwargs: Any) -> Any:
+        kwargs['device'] = 'cpu'
+        return orig_tensor(data, *args, **kwargs)
+
+    monkeypatch.setattr(torch, 'tensor', cpu_tensor)
+    _install_fake_runtime(monkeypatch)
+
+    rng_before = torch.random.get_rng_state().clone()
+    rc = application.main([
+        'run',
+        '--config',
+        str(CONFIG_DIR / 'simon-r13.json'),
+        '--root',
+        str(tmp_path),
+        '--id',
+        'cross-rep-cli-ok',
+    ])
+    rng_after = torch.random.get_rng_state()
+    assert rc == 0
+    assert 'CROSS_REP_FINAL_BUDGET_OK' in capsys.readouterr().out
+    assert torch.equal(rng_before, rng_after)
+
+    res_dir = tmp_path / 'result' / 'cross-rep-cli-ok'
+    assert {p.name for p in res_dir.iterdir()} == {'report.md', 'index.html', 'source.json'}
+    saved = read_saved(tmp_path, 'cross-rep-cli-ok')
+    assert saved['status'] == 'SUCCEEDED'
+    report.verify_saved(saved, cfg)
+
+    # Tamper audit checks: every critical mutation must be rejected by verify_saved.
+    tamper_cases: list[Any] = [
+        lambda s: s['summary'].pop('frozen_before_test'),
+        lambda s: s['summary'].pop('panels'),
+        lambda s: [f.pop('trunk_readout_sha256') for f in s['summary']['fits']],
+        lambda s: s['summary']['fits'][0].__setitem__('best_epoch', 99),
+        lambda s: s['summary']['test']['SIMON']['pairwise']['R1_minus_R0'].__setitem__(
+            'accuracy_pp', 99.0
+        ),
+        lambda s: s['counts'].__setitem__('completed_forward_rows', 0),
+        lambda s: (
+            s['summary']['test']['SIMON'].__setitem__(
+                'correctness_ref', 'dataset/SIMON-train.npz'
+            ),
+            s['summary']['test']['SIMON'].__setitem__(
+                'correctness_sha256', s['artifacts']['dataset/SIMON-train.npz']['sha256']
+            ),
+        ),
+        lambda s: s['summary']['test']['SIMON']['modes']['R0'].__setitem__('accuracy', 1.1),
+        lambda s: s['summary']['test']['SIMON']['pairwise']['R1_minus_R0'].__setitem__(
+            'bce_ci95', [10.0, -10.0]
+        ),
+        lambda s: s['summary']['test']['SIMON']['pairwise']['R1_minus_R0'].__setitem__(
+            'bce_m2', -1.0
+        ),
+        lambda s: s['summary']['test']['SIMON']['pairwise']['R1_minus_R0'].pop('bce_sum'),
+        lambda s: s['summary']['test']['SIMON']['pairwise']['R1_minus_R0'].pop(
+            'bce_paired_mean_se'
+        ),
+        lambda s: s['summary']['task'].__setitem__('rounds', 99),
+        lambda s: s['summary']['task'].__setitem__('difference', [0, 1]),
+        lambda s: s['summary']['test']['SIMON'].__setitem__(
+            'no_signal_flag', not s['summary']['test']['SIMON']['no_signal_flag']
+        ),
+        lambda s: s['summary'].__setitem__('run_id', 'other-run'),
+        lambda s: s['summary'].__setitem__('recipe_sha256', '0' * 64),
+        lambda s: s['summary'].__setitem__('backend', 'unknown'),
+        lambda s: s['summary']['test']['SIMON']['modes']['R0'].__setitem__('tpr', 2.0),
+        lambda s: s['summary']['test']['SIMON']['modes']['R0'].pop('tnr'),
+        lambda s: s['summary']['test']['SIMON']['modes']['R0'].__setitem__('wilson95', [0.0, 1.0]),
+        lambda s: s['summary']['fits'][0]['curves'][0].__setitem__('train_bce', -0.1),
+        lambda s: s['summary']['fits'][0].__setitem__(
+            'loss_locked_ln2', not s['summary']['fits'][0]['loss_locked_ln2']
+        ),
+    ]
+    for mutate in tamper_cases:
+        corrupted = copy.deepcopy(saved)
+        mutate(corrupted)
+        with pytest.raises(ValueError):
+            report.verify_saved(corrupted, cfg)
+
+
+@pytest.mark.parametrize(
+    'fault', ['device_denied', 'trunk_mismatch', 'shuffle_drift', 'late_source_drift']
+)
+def test_fault_injection_persists_failed_terminal_and_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    import torch
+    from cipher_lab_plugins.cross_rep import application, config, device_gate, training
+
+    from cipher_lab.artifacts import RunStore, read_saved
+    from cipher_lab.config import Policy
+    from cipher_lab.execution import Clocks, Meter
+
+    base = json.loads((CONFIG_DIR / 'simon-r13.json').read_text(encoding='utf-8'))
+    cfg = replace(
+        config.parse(base),
+        device='cpu',
+        train=4,
+        dev=4,
+        test=4,
+        batch=2,
+        eval_batch=2,
+        epochs=2,
+    )
+    _install_fake_runtime(
+        monkeypatch,
+        device_fail_on=2 if fault == 'device_denied' else None,
+        late_source_drift=(fault == 'late_source_drift'),
+    )
+    if fault == 'trunk_mismatch':
+        orig_init = training._initialize_arm
+
+        def broken_init(mode: Any, task: Any, cfg_: Any, idx: int) -> Any:
+            model, enc, graph = orig_init(mode, task, cfg_, idx)
+            if idx == 1:
+                with torch.no_grad():
+                    next(model.trunk.parameters()).add_(1.0)
+            return model, enc, graph
+
+        monkeypatch.setattr(training, '_initialize_arm', broken_init)
+
+    if fault == 'shuffle_drift':
+        orig_order = training._epoch_order
+
+        def broken_order(cfg_: Any, domain: int, epoch: int, arm_index: int) -> Any:
+            order = orig_order(cfg_, domain, epoch, arm_index)
+            if arm_index == 2 and epoch == 1:
+                return order[::-1].copy()
+            return order
+
+        monkeypatch.setattr(training, '_epoch_order', broken_order)
+
+    policy = Policy(
+        schema=2,
+        real_blocks=2 * (cfg.train + cfg.dev + cfg.test),
+        null_words=0,
+        optimizer_updates=len(cfg.modes) * cfg.epochs * (cfg.train // cfg.batch),
+        forward_rows=len(cfg.modes) * (cfg.epochs * (cfg.train + cfg.dev) + cfg.test),
+        wall_seconds=cfg.wall_seconds,
+        cpu_seconds=cfg.cpu_seconds,
+        deadline_utc=(datetime.now(UTC) + timedelta(seconds=cfg.wall_seconds)).isoformat(),
+        rss_stop_bytes=cfg.rss_bytes,
+        output_bytes=cfg.output_bytes,
+    )
+    slots = tuple(config.model_slot(cfg.cipher, mode) for mode in cfg.modes)
+    store = RunStore.claim(
+        tmp_path,
+        f'cross-rep-fault-{fault}',
+        output_bytes=cfg.output_bytes,
+        needs_models=True,
+        model_slots=slots,
+        source_supplier=application._source,
+    )
+    store.write_snapshot({'policy': policy.to_dict()})
+    meter = Meter(policy, Clocks(wall=lambda: 1.0, cpu=lambda: 0.5), lambda: 1024)
+
+    def fake_oracle(state: Any, keys: Any, rounds: int) -> Any:
+        return np.bitwise_xor(state, keys[:, : state.shape[1]] ^ np.uint32(rounds))
+
+    with pytest.raises((ValueError, RuntimeError)):
+        training.run(
+            cfg,
+            store,
+            meter,
+            device='cpu',
+            oracles={'SIMON': fake_oracle},
+            private_bytes=lambda size: bytes(range(size)),
+            admission=device_gate.check_device(),
+            run_id=f'cross-rep-fault-{fault}',
+            backend='artificial',
+        )
+    saved = read_saved(tmp_path, f'cross-rep-fault-{fault}')
+    assert saved['status'] == 'FAILED'
+    assert isinstance(saved.get('counts'), dict)
+
+
+@pytest.mark.parametrize(
+    ('case', 'expected_status', 'expected_reason'),
+    [
+        ('stopped_wall', 'STOPPED', 'WALL_LIMIT'),
+        ('missing_oracle', 'FAILED', 'MISSING_CROSS_REP_ORACLE'),
+        ('bad_admission', 'FAILED', 'INVALID_CROSS_REP_DEVICE_RECORD'),
+        ('path_leak', 'FAILED', 'CROSS_REP_INTERNAL_ERROR'),
+    ],
+)
+def test_entry_and_stopped_terminal_persistence_sanitizes_reason(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    expected_status: str,
+    expected_reason: str,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from cipher_lab_plugins.cross_rep import application, config, training
+
+    from cipher_lab.artifacts import RunStore, read_saved
+    from cipher_lab.config import Policy
+    from cipher_lab.execution import Clocks, Meter, Stopped
+
+    base = json.loads((CONFIG_DIR / 'simon-r13.json').read_text(encoding='utf-8'))
+    cfg = replace(
+        config.parse(base),
+        device='cpu',
+        train=4,
+        dev=4,
+        test=4,
+        batch=2,
+        eval_batch=2,
+        epochs=2,
+    )
+    policy = Policy(
+        schema=2,
+        real_blocks=2 * (cfg.train + cfg.dev + cfg.test),
+        null_words=0,
+        optimizer_updates=len(cfg.modes) * cfg.epochs * (cfg.train // cfg.batch),
+        forward_rows=len(cfg.modes) * (cfg.epochs * (cfg.train + cfg.dev) + cfg.test),
+        wall_seconds=cfg.wall_seconds,
+        cpu_seconds=cfg.cpu_seconds,
+        deadline_utc=(datetime.now(UTC) + timedelta(seconds=cfg.wall_seconds)).isoformat(),
+        rss_stop_bytes=cfg.rss_bytes,
+        output_bytes=cfg.output_bytes,
+    )
+    run_id = f'cross-rep-term-{case}'
+    slots = tuple(config.model_slot(cfg.cipher, mode) for mode in cfg.modes)
+    store = RunStore.claim(
+        tmp_path,
+        run_id,
+        output_bytes=cfg.output_bytes,
+        needs_models=True,
+        model_slots=slots,
+        source_supplier=application._source,
+    )
+    store.write_snapshot({'policy': policy.to_dict()})
+    meter = Meter(policy, Clocks(wall=lambda: 1.0, cpu=lambda: 0.5), lambda: 1024)
+
+    def fake_oracle(state: Any, keys: Any, rounds: int) -> Any:
+        return np.bitwise_xor(state, keys[:, : state.shape[1]] ^ np.uint32(rounds))
+
+    if case == 'stopped_wall':
+        def stop_now(*_a: Any, **_kw: Any) -> Any:
+            raise Stopped('WALL_LIMIT')
+
+        monkeypatch.setattr(training, '_order_plan', stop_now)
+    elif case == 'path_leak':
+        def leak_now(*_a: Any, **_kw: Any) -> Any:
+            raise RuntimeError('/secret/path/file.py boom')
+
+        monkeypatch.setattr(training, '_order_plan', leak_now)
+
+    oracles_map: dict[str, Any] = {} if case == 'missing_oracle' else {'SIMON': fake_oracle}
+    admission_rec: dict[str, object] = (
+        {'physical_index': 99}
+        if case == 'bad_admission'
+        else {
+            'physical_index': 0,
+            'uuid': 'GPU-171dfbbe-c1a7-d93b-549d-8824cb8a18c7',
+            'free_mib': 40000,
+            'utilization_pct': 5,
+        }
+    )
+
+    with pytest.raises((ValueError, RuntimeError, Stopped)):
+        training.run(
+            cfg,
+            store,
+            meter,
+            device='cpu',
+            oracles=oracles_map,
+            private_bytes=lambda size: bytes(range(size)),
+            admission=admission_rec,
+            run_id=run_id,
+            backend='artificial',
+        )
+    saved = read_saved(tmp_path, run_id)
+    assert saved['status'] == expected_status
+    summary = saved['summary']
+    assert isinstance(summary, dict) and summary['reason'] == expected_reason
+    assert isinstance(saved.get('counts'), dict)

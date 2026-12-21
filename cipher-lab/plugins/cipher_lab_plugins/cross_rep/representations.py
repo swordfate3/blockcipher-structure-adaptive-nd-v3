@@ -1,0 +1,148 @@
+"""Unified single-pair 64-bit input representations across SPN, Feistel and ARX.
+
+All mappings operate deterministically on public single-pair MSB0 ciphertext bits
+[B, 1, 2, 64] without accessing keys, plaintexts or internal states.
+"""
+from __future__ import annotations
+
+from hashlib import sha256
+from json import dumps
+from struct import pack
+from typing import Any, Literal
+
+import torch
+from torch import Tensor
+
+from cipher_lab.present_public import PRESENT_P_LAYER
+from cipher_lab.representations.feistel_pair import features as feistel_features
+from cipher_lab.representations.input import validate_bits
+
+RepresentationKind = Literal['R0', 'R0+', 'R1', 'R2', 'R3']
+REPRESENTATION_KINDS: tuple[RepresentationKind, ...] = ('R0', 'R0+', 'R1', 'R2', 'R3')
+REPRESENTATION_SHAPES: dict[RepresentationKind, tuple[int, int]] = {
+    'R0': (2, 64),
+    'R0+': (3, 64),
+    'R1': (3, 64),
+    'R2': (6, 32),
+    'R3': (7, 32),
+}
+
+
+def validate_permutation(permutation: object) -> tuple[int, ...]:
+    """Validate a 64-element MSB0 bijection over 0..63."""
+    if (type(permutation) is not tuple or len(permutation) != 64
+            or any(type(index) is not int or not 0 <= index < 64 for index in permutation)
+            or len(set(permutation)) != 64):
+        raise ValueError('INVALID_REPRESENTATION_PERMUTATION')
+    return permutation
+
+
+def _validate_rotations(rotations: object) -> tuple[int, int, int]:
+    if (type(rotations) is not tuple or len(rotations) != 3
+            or any(type(shift) is not int or not 0 <= shift < 32 for shift in rotations)):
+        raise ValueError('INVALID_FEISTEL_ROTATIONS')
+    return rotations
+
+
+def present_bit_permutation() -> tuple[int, ...]:
+    """MSB0 source-to-destination coordinates for the public PRESENT P-layer."""
+    pbox = PRESENT_P_LAYER.source_to_destination
+    return validate_permutation(tuple(63 - pbox[63 - i] for i in range(64)))
+
+
+def column_scan_permutation() -> tuple[int, ...]:
+    """MSB0 bit coordinates for a 4x4 nibble state matrix scanned column-by-column."""
+    cells = tuple(4 * row + col for col in range(4) for row in range(4))
+    return validate_permutation(tuple(4 * cell + bit for cell in cells for bit in range(4)))
+
+
+def encode_representation(
+    bits: Tensor,
+    kind: RepresentationKind,
+    *,
+    permutation: tuple[int, ...] | None = None,
+    rotations: tuple[int, int, int] | None = None,
+) -> Tensor:
+    """Encode dense FP32 [B, 1, 2, 64] bits into one of R0, R0+, R1, R2 or R3."""
+    validate_bits(bits, pair_count=1)
+    if bits.dtype != torch.float32:
+        raise ValueError('expected FP32 bits')
+    if kind not in REPRESENTATION_SHAPES:
+        raise ValueError('INVALID_REPRESENTATION_KIND')
+
+    if kind in ('R0', 'R0+', 'R2'):
+        if permutation is not None or rotations is not None:
+            raise ValueError('UNEXPECTED_REPRESENTATION_PARAMETERS')
+    elif kind == 'R1':
+        if permutation is None or rotations is not None:
+            raise ValueError('R1_REQUIRES_PERMUTATION_ONLY')
+        perm = validate_permutation(permutation)
+    else:
+        if permutation is not None:
+            raise ValueError('R3_FORBIDS_PERMUTATION')
+        if rotations is not None:
+            _validate_rotations(rotations)
+
+    raw = bits[:, 0]
+    if kind == 'R0':
+        return raw.clone()
+    if kind == 'R0+':
+        xor = (raw[:, :1] != raw[:, 1:]).to(raw.dtype)
+        return torch.cat((raw, xor), dim=1)
+    if kind == 'R1':
+        xor = (raw[:, :1] != raw[:, 1:]).to(raw.dtype)
+        stacked = torch.cat((raw, xor), dim=1)
+        index = torch.tensor(perm, dtype=torch.long, device=bits.device)
+        return stacked.index_select(-1, index)
+    if kind == 'R2':
+        left, right, other_left, other_right = bits.bool().reshape(-1, 4, 32).unbind(1)
+        dl, dr = left ^ other_left, right ^ other_right
+        return torch.stack((left, right, other_left, other_right, dl, dr), dim=1).float()
+
+    # R3: Feistel 7-channel representation (branch diff D or zero 7th channel).
+    if rotations is not None:
+        return feistel_features(bits, rotations, 'B')
+    left, right, other_left, other_right = bits.bool().reshape(-1, 4, 32).unbind(1)
+    dl, dr = left ^ other_left, right ^ other_right
+    zero = torch.zeros_like(dl)
+    return torch.stack((left, right, other_left, other_right, dl, dr, zero), dim=1).float()
+
+
+def _permutation_sha256(permutation: tuple[int, ...]) -> str:
+    return sha256(pack('<64q', *permutation)).hexdigest()
+
+
+def representation_identity(
+    kind: RepresentationKind,
+    *,
+    permutation: tuple[int, ...] | None = None,
+    rotations: tuple[int, int, int] | None = None,
+) -> dict[str, Any]:
+    """Canonical JSON-serializable identity and SHA-256 for a representation spec."""
+    if kind not in REPRESENTATION_SHAPES:
+        raise ValueError('INVALID_REPRESENTATION_KIND')
+    channels_in, length = REPRESENTATION_SHAPES[kind]
+    record: dict[str, Any] = {
+        'kind': kind,
+        'shape': [channels_in, length],
+        'explicit_xor': kind != 'R0',
+    }
+    if kind == 'R1':
+        if permutation is None or rotations is not None:
+            raise ValueError('R1_REQUIRES_PERMUTATION_ONLY')
+        perm = validate_permutation(permutation)
+        record['permutation_sha256'] = _permutation_sha256(perm)
+    elif kind == 'R3':
+        if permutation is not None:
+            raise ValueError('R3_FORBIDS_PERMUTATION')
+        if rotations is not None:
+            rot = _validate_rotations(rotations)
+            record['seventh_channel'] = 'feistel-branch-diff'
+            record['rotations'] = list(rot)
+        else:
+            record['seventh_channel'] = 'zero'
+    else:
+        if permutation is not None or rotations is not None:
+            raise ValueError('UNEXPECTED_REPRESENTATION_PARAMETERS')
+    body = dumps(record, sort_keys=True, separators=(',', ':')).encode('ascii')
+    return dict(record, sha256=sha256(body).hexdigest())
