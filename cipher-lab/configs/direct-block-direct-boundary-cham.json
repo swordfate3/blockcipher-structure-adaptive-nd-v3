@@ -1,0 +1,112 @@
+{
+  "amp": false,
+  "architecture": "WordResNet(2)",
+  "archive_digest_suffix": "_SHA256",
+  "archives": {
+    "ROUTED64_COMPLETION_KEY_ARCHIVE": 64,
+    "ROUTED64_KEY_ARCHIVE": 80
+  },
+  "batch_size": 256,
+  "caps": {
+    "forward_rows": 1203244032,
+    "null_words": 0,
+    "optimizer_updates": 4687680,
+    "real_blocks": 126488098
+  },
+  "cham_variant": "original CHAM-64/128",
+  "checkpoint": "fixed final epoch; strict restore then one DEV diagnostic per slot",
+  "checkpoint_bytes": 16777216,
+  "chunk_rows": 65536,
+  "cpu_seconds": 259200,
+  "differences": {
+    "cham": 9223442405598953472
+  },
+  "domain": "cipher-lab/direct-boundary/v1",
+  "dtype": "FP32",
+  "epochs": 20,
+  "fits": 12,
+  "gpu": {
+    "cublas_workspace_config": ":16:8",
+    "device": "cuda:0",
+    "minimum_free_bytes": 25165824000,
+    "physical_index": 0,
+    "uuid": "GPU-171dfbbe-c1a7-d93b-549d-8824cb8a18c7"
+  },
+  "init_seed": 73,
+  "input": "single ciphertext pair from plaintext round zero, left then right, MSB0 FP32",
+  "key_ids": [
+    "k01",
+    "k02"
+  ],
+  "loss": "mean BCE with logits",
+  "method": "direct-block-direct-boundary-cham-v1",
+  "optimizer": {
+    "alpha": 0.9,
+    "centered": false,
+    "eps": 1e-07,
+    "foreach": false,
+    "lr": 0.001,
+    "momentum": 0.0,
+    "name": "RMSprop",
+    "weight_decay": 0.0
+  },
+  "order_seed": 20261201,
+  "output_bytes": 536870912,
+  "parameters": 85025,
+  "retry_count": 0,
+  "rounds": {
+    "cham": [
+      27,
+      28,
+      29,
+      30,
+      31,
+      32
+    ]
+  },
+  "rss_bytes": 8589934592,
+  "run_id": "innovation2-cham-boundary-20261220",
+  "sampling": "SHAKE per cipher, split and purpose, balanced; negative masks exclude 0 and \u0394",
+  "slots": [
+    "cham-r27-k01",
+    "cham-r27-k02",
+    "cham-r28-k01",
+    "cham-r28-k02",
+    "cham-r29-k01",
+    "cham-r29-k02",
+    "cham-r30-k01",
+    "cham-r30-k02",
+    "cham-r31-k01",
+    "cham-r31-k02",
+    "cham-r32-k01",
+    "cham-r32-k02"
+  ],
+  "source_pin_env": "DIRECT_BOUNDARY_CHAM_SOURCE_SHA256",
+  "split_rows": {
+    "dev": 8192,
+    "test": 262144,
+    "train": 5000000
+  },
+  "split_seed": 20261213,
+  "test_ci": {
+    "alpha": 0.05,
+    "equivalence": [
+      0.495,
+      0.505
+    ],
+    "family": 12,
+    "method": "Hoeffding\u2013Bonferroni"
+  },
+  "test_gate": "all final checkpoints restored, DEV complete, global readback and accounting",
+  "tf32": false,
+  "wall_seconds": 259200,
+  "work_caps": {
+    "dev_forward_pairs": 98304,
+    "fits": 12,
+    "kat_blocks": 34,
+    "optimizer_updates": 4687680,
+    "panel_blocks": 126488064,
+    "test_forward_pairs": 3145728,
+    "train_presentations": 1200000000
+  }
+}
