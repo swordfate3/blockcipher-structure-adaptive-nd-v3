@@ -334,6 +334,7 @@ def _install_fake_runtime(
             meter.check()
         return np.concatenate(out)
 
+    monkeypatch.setattr(training, '_INTER_ARM_COOLDOWN_SECONDS', 0.0)
     monkeypatch.setattr(device_gate, 'check_device', fake_device_check)
     monkeypatch.setattr(oracles, 'build_oracle', lambda _cipher: fake_oracle)
     monkeypatch.setattr(training, '_make_optimizer', lambda _model, _cfg: object())
@@ -385,6 +386,7 @@ def test_cli_full_success_writes_three_report_files_and_preserves_rng(
     monkeypatch.setattr(
         torch.cuda, 'get_device_properties', lambda _d: Mock(total_memory=48 * 1024**3)
     )
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: False)
     monkeypatch.setattr(torch.cuda, 'set_per_process_memory_fraction', lambda _f, _d: None)
     monkeypatch.setattr(torch.nn.Module, 'to', lambda self, *_a, **_kw: self)
     orig_tensor = torch.tensor
@@ -670,3 +672,122 @@ def test_entry_and_stopped_terminal_persistence_sanitizes_reason(
     summary = saved['summary']
     assert isinstance(summary, dict) and summary['reason'] == expected_reason
     assert isinstance(saved.get('counts'), dict)
+
+
+def test_inter_arm_cuda_cooldown_runs_only_after_first_arm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+    from datetime import UTC, datetime, timedelta
+
+    import torch
+    from cipher_lab_plugins.cross_rep import application, config, device_gate, training
+
+    from cipher_lab.artifacts import RunStore
+    from cipher_lab.config import Policy
+    from cipher_lab.execution import Clocks, Meter
+
+    helper_events: list[tuple[str, object]] = []
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: True)
+    monkeypatch.setattr(
+        torch.cuda, 'synchronize', lambda dev: helper_events.append(('sync', dev))
+    )
+    monkeypatch.setattr(time, 'sleep', lambda secs: helper_events.append(('sleep', secs)))
+
+    training._settle_cuda_before_device_check('cpu')
+    assert helper_events == []
+
+    training._settle_cuda_before_device_check('cuda:0')
+    assert helper_events == [('sync', 'cuda:0'), ('sleep', 3.0)]
+
+    base = json.loads((CONFIG_DIR / 'simon-r13.json').read_text(encoding='utf-8'))
+    cfg = replace(
+        config.parse(base),
+        device='cuda:0',
+        train=4,
+        dev=4,
+        test=4,
+        batch=2,
+        eval_batch=2,
+        epochs=1,
+    )
+    run_id = 'cross-rep-cooldown-order'
+    policy = Policy(
+        schema=2,
+        real_blocks=2 * (cfg.train + cfg.dev + cfg.test),
+        null_words=0,
+        optimizer_updates=len(cfg.modes) * cfg.epochs * (cfg.train // cfg.batch),
+        forward_rows=len(cfg.modes) * (cfg.epochs * (cfg.train + cfg.dev) + cfg.test),
+        wall_seconds=cfg.wall_seconds,
+        cpu_seconds=cfg.cpu_seconds,
+        deadline_utc=(datetime.now(UTC) + timedelta(seconds=cfg.wall_seconds)).isoformat(),
+        rss_stop_bytes=cfg.rss_bytes,
+        output_bytes=cfg.output_bytes,
+    )
+    slots = tuple(config.model_slot(cfg.cipher, mode) for mode in cfg.modes)
+    store = RunStore.claim(
+        tmp_path,
+        run_id,
+        output_bytes=cfg.output_bytes,
+        needs_models=True,
+        model_slots=slots,
+        source_supplier=application._source,
+    )
+    store.write_snapshot({'policy': policy.to_dict()})
+    meter = Meter(policy, Clocks(wall=lambda: 1.0, cpu=lambda: 0.5), lambda: 1024)
+
+    monkeypatch.setattr(torch.nn.Module, 'to', lambda self, *_a, **_kw: self)
+    orig_tensor = torch.tensor
+
+    def cpu_tensor(data: Any, *args: Any, **kwargs: Any) -> Any:
+        kwargs['device'] = 'cpu'
+        return orig_tensor(data, *args, **kwargs)
+
+    monkeypatch.setattr(torch, 'tensor', cpu_tensor)
+    _install_fake_runtime(monkeypatch)
+
+    order_events: list[str] = []
+
+    def record_settle(dev: str) -> None:
+        order_events.append(f'settle:{dev}')
+
+    def record_check() -> dict[str, object]:
+        order_events.append('check')
+        return {
+            'physical_index': 0,
+            'uuid': 'GPU-171dfbbe-c1a7-d93b-549d-8824cb8a18c7',
+            'free_mib': 40000,
+            'utilization_pct': 5,
+        }
+
+    monkeypatch.setattr(training, '_settle_cuda_before_device_check', record_settle)
+    monkeypatch.setattr(device_gate, 'check_device', record_check)
+
+    def fake_oracle(state: Any, keys: Any, rounds: int) -> Any:
+        return np.bitwise_xor(state, keys[:, : state.shape[1]] ^ np.uint32(rounds))
+
+    res = training.run(
+        cfg,
+        store,
+        meter,
+        device='cuda:0',
+        oracles={'SIMON': fake_oracle},
+        private_bytes=lambda size: bytes(range(size)),
+        admission=record_check(),
+        run_id=run_id,
+        backend='artificial',
+    )
+    assert res['status'] == 'SUCCEEDED'
+    # First entry is admission check, followed by arm 0 check, then settle+check for arms 1..4.
+    assert order_events == [
+        'check',
+        'check',
+        'settle:cuda:0',
+        'check',
+        'settle:cuda:0',
+        'check',
+        'settle:cuda:0',
+        'check',
+        'settle:cuda:0',
+        'check',
+    ]

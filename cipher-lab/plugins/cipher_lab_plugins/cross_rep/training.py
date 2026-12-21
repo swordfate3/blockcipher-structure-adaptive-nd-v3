@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import math
 import re
+import time
 from collections.abc import Callable, Mapping
 from hashlib import sha256
 from itertools import combinations
@@ -37,6 +38,7 @@ from .representations import (
 Record = dict[str, Any]
 _Z95 = 1.959963984540054
 _LN2 = math.log(2.0)
+_INTER_ARM_COOLDOWN_SECONDS = 3.0
 _PUBLIC_REASON = re.compile(r'^[A-Z][A-Z0-9_]{2,63}$', re.ASCII)
 _EXPECTED_PARAMETER_COUNTS: dict[RepMode, int] = {
     'R0': 108_633,
@@ -56,6 +58,14 @@ def public_reason(error: Exception) -> str:
         return error.reason if _PUBLIC_REASON.fullmatch(error.reason) else 'STOPPED_UNKNOWN'
     text = str(error)
     return text if _PUBLIC_REASON.fullmatch(text) else 'CROSS_REP_INTERNAL_ERROR'
+
+
+def _settle_cuda_before_device_check(device: str) -> None:
+    """Drain own CUDA stream and let NVML rolling utilization settle between arms."""
+    if device.startswith('cuda'):
+        if torch.cuda.is_available():
+            torch.cuda.synchronize(device)
+        time.sleep(_INTER_ARM_COOLDOWN_SECONDS)
 
 
 def protocol(cfg: Config) -> Record:
@@ -527,6 +537,8 @@ def run(
 
         for arm_index, mode in enumerate(config.modes):
             guard()
+            if arm_index > 0:
+                _settle_cuda_before_device_check(device)
             dev_check = device_gate.check_device()
             device_gate.validate_record(dev_check)
             summary['device_checks'].append(dev_check)
