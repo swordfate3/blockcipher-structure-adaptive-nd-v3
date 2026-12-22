@@ -1,0 +1,208 @@
+{
+  "amp": false,
+  "architecture": {
+    "classifier": "WordResNet(block_words=2)",
+    "classifier_parameters": 85025,
+    "input_bits": 128,
+    "name": "PeelPairNet",
+    "parameters": 1191489,
+    "peel_gate": "sigmoid(peel_logits) per half, strictly independent",
+    "peel_shape": "[N, 1, 2, 64] FP32 fed to WordResNet(2)",
+    "peeler": "InverseSpeckLSTM()",
+    "peeler_parameters": 1106464
+  },
+  "arm_inputs": {
+    "e2e-cold-start": "actual R8 ciphertext pair [C_8^0, C_8^1] through a freshly initialized fused PeelPairNet; constant LR",
+    "e2e-ft-from-2a2b": "actual R8 ciphertext pair [C_8^0, C_8^1] through PeelPairNet warm-started from the Stage 2A peeler and Stage 2B classifier; differential LR with cosine decay"
+  },
+  "arms": [
+    "e2e-cold-start",
+    "e2e-ft-from-2a2b"
+  ],
+  "batch_size": 256,
+  "checkpoint_bytes": 67108864,
+  "chunk_rows": 65536,
+  "cipher": "speck",
+  "claim_scope": "fixed reduced-round keys/panels/models only; describes end-to-end peel+classification utility on the same pairs; no full-cipher or key-recovery inference",
+  "classifier": {
+    "architecture": "WordResNet(2)",
+    "archive_bytes": 359733,
+    "archive_env": "SPECK_R8_PEEL_PAIR_MODEL_ARCHIVE",
+    "archive_sha256": {
+      "k01": "c5140c26e190f457cd17cbf99bd57e0699ca1cfc69734000917869e76708edcd",
+      "k02": "4447a94efdc9995cbbca87b4a2a37c5b8691431d14e0ac71e60d13162d913872"
+    },
+    "identity": "direct-block-speck-r8-peel-pair-v1/<slot>/e20",
+    "method": "direct-block-speck-r8-peel-pair-v1",
+    "parameters": 85025,
+    "prior_steps": 390640,
+    "role": "warm start of the fused classifier for e2e-ft-from-2a2b only",
+    "run_id": "innovation2-speck-r8-peel-pair-20261222",
+    "slots": [
+      "k01-peeled-pred-r7",
+      "k02-peeled-pred-r7"
+    ]
+  },
+  "classifier_input": "FP32 [N,128], left block then right block in MSB0 order",
+  "count_caps": {
+    "forward_rows": 401081344,
+    "null_words": 0,
+    "optimizer_updates": 1562560,
+    "real_blocks": 22129938
+  },
+  "cpu_seconds": 172800,
+  "cublas_workspace_config": ":16:8",
+  "design": "SPECK64/128 R8 ciphertext pair, end-to-end fused peeler+classifier; two arms per key sharing plaintext pairs, masks, labels and TEST indices with Stage 2B",
+  "deterministic": true,
+  "dev_selections": 0,
+  "difference": 551903297536,
+  "domain": "cipher-lab/speck-r8-peel-pair/v1",
+  "dtype": "FP32",
+  "epochs": 20,
+  "fits": 4,
+  "gpu_device": "cuda:0",
+  "gpu_free_bytes_min": 25165824000,
+  "gpu_name": "NVIDIA RTX A6000",
+  "gpu_utilization_max_percent": 30,
+  "gpu_uuid": "GPU-171dfbbe-c1a7-d93b-549d-8824cb8a18c7",
+  "init_seed": 73,
+  "kat_blocks_limit": 18,
+  "key_archive": {
+    "archive_env": "ROUTED64_KEY_ARCHIVE",
+    "bytes": 80,
+    "id": "routed64-v1",
+    "key_bytes": 16,
+    "sha256": "9457dbe37887472862a236a8000c8b8dc1d7136e7ad39b4cdcf7523e2a1ad6e6",
+    "sha256_env": "ROUTED64_KEY_ARCHIVE_SHA256",
+    "speck_byte_range": [
+      48,
+      80
+    ]
+  },
+  "key_cpu_seconds": 172800,
+  "key_ids": [
+    "k01",
+    "k02"
+  ],
+  "key_wall_seconds": 172800,
+  "label": "balanced hard labels; positive pairs differ by the fixed XOR difference, negative masks exclude zero and the positive difference",
+  "loss": "mean BCE with logits",
+  "method": "direct-block-speck-r8-e2e-fusion-v1",
+  "optimizer": {
+    "base": {
+      "alpha": 0.9,
+      "centered": false,
+      "eps": 1e-07,
+      "foreach": false,
+      "momentum": 0.0,
+      "weight_decay": 0.0
+    },
+    "cold_start_lr": 0.001,
+    "ft_classifier_lr": 0.0005,
+    "ft_cosine_min_factor": 0.1,
+    "ft_peeler_lr": 0.0001,
+    "grad_clip": 1.0,
+    "name": "RMSprop",
+    "schedule": "e2e-cold-start: constant COLD_START_LR for all parameters; e2e-ft-from-2a2b: peeler group FT_PEELER_LR * cosine_factor(epoch), classifier group FT_CLASSIFIER_LR * cosine_factor(epoch)"
+  },
+  "order": "shared full TRAIN permutation across both arms of one key",
+  "order_seed": 20261201,
+  "output_bytes": 2147483648,
+  "pair": "plaintext pair (P_0, P_1 = P_0 XOR mask), encrypted to C_8 directly for TRAIN and DEV; TEST builds S_7 via [0,7) then C_8 via [7,8) so the true S_7 stays in memory for the read-only post-hoc peel aggregate",
+  "paired": {
+    "aggregate_schema": 2,
+    "alpha": 0.05,
+    "contrasts": [
+      [
+        "e2e-ft-from-2a2b",
+        "e2e-cold-start"
+      ]
+    ],
+    "family": 6,
+    "joint_correctness": "labels 0/1 x cells 00..11 in arms order; 1=correct",
+    "method": "simultaneous two-sided Hoeffding with Bonferroni correction",
+    "metric": "pair classification accuracy"
+  },
+  "paired_contrasts": [
+    [
+      "e2e-ft-from-2a2b",
+      "e2e-cold-start"
+    ]
+  ],
+  "panel_audit": {
+    "keyed_state_hashes": "none",
+    "label_sha256": "per split",
+    "mask_sha256": "per split",
+    "peel_diagnostic": "TEST only: total_blocks, exact_blocks, half0_exact, half1_exact, both_exact_pairs, total_bits, bit_correct, bit_accuracy, block_accuracy; from the same single forward pass as the classification logits",
+    "plaintext_sha256": "per split"
+  },
+  "physical_gpu_index": 0,
+  "prediction": "logits >= 0; ties predict 1",
+  "predictor": {
+    "application": "independent per half inside the fused network; never sees labels or the other half",
+    "architecture": {
+      "dropout": 0,
+      "input_tokens": 32,
+      "lstm_layers": 2,
+      "lstm_width": 300,
+      "parameters": 1106464,
+      "readout": "head(hidden[-1])",
+      "token_bits": 2
+    },
+    "archive_bytes": 4429445,
+    "archive_device": "cpu",
+    "archive_env": "SPECK_R8_INV_PREDICTOR_MODEL_ARCHIVE",
+    "archive_sha256": {
+      "k01": "03d4eca122feb00339516786f0df2105a6c9a832282c8f8197b0ec968086f4ab",
+      "k02": "e64ae5d122be2ea20984a1f1cea40e5f7f5e6d6a70df65bd89596646be0af0d5"
+    },
+    "descriptor": "direct-block-speck-r8-inv-pred-v1/checkpoint-v1/<descriptor SHA256>",
+    "frozen_during_training": false,
+    "input_bits": 64,
+    "packing": "MSB0 64-bit words",
+    "role": "warm start of the fused peeler for e2e-ft-from-2a2b only",
+    "run_id": "innovation2-speck-r8-inv-pred-20261221",
+    "slots": [
+      "speck-r8-to-r7-k01",
+      "speck-r8-to-r7-k02"
+    ],
+    "source_sha256": "c0b7429584a6ee8d21c2d3234f06e7c3a67cd5176b02eeff705f486b5104fa5a",
+    "threshold": "raw logit >= 0",
+    "weights_only": true
+  },
+  "retry_count": 0,
+  "rss_bytes": 8589934592,
+  "run_id": "innovation2-speck-r8-e2e-fusion-20261222",
+  "sampling": "fixed SHAKE plaintext anchors, masks and labels per split; both arms share the ordered rows and labels of one panel; identical to Stage 2B",
+  "selection": "fixed final epoch strict restore",
+  "slots": [
+    "k01-e2e-cold-start",
+    "k01-e2e-ft-from-2a2b",
+    "k02-e2e-cold-start",
+    "k02-e2e-ft-from-2a2b"
+  ],
+  "source_pin_env": "SPECK_R8_E2E_FUSION_SOURCE_SHA256",
+  "source_round": 8,
+  "split_rows": {
+    "dev": 8192,
+    "test": 262144,
+    "train": 5000000
+  },
+  "split_seed": 20261222,
+  "state_encoding": "high-X/low-Y uint64; ROR8/ROL3; low-word-first key schedule",
+  "target_round": 7,
+  "test_admission": "global, after all 4 weights pass strict restore and DEV is validated",
+  "tf32": false,
+  "updates_per_fit_cap": 390640,
+  "wall_seconds": 172800,
+  "work_caps": {
+    "dev_forward_pairs": 32768,
+    "fits": 4,
+    "kat_blocks": 18,
+    "round8_direct_blocks": 20032768,
+    "test_forward_pairs": 1048576,
+    "test_prefix7_blocks": 1048576,
+    "test_round8_blocks": 1048576,
+    "train_presentations": 400000000
+  }
+}
