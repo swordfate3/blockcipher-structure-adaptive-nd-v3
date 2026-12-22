@@ -791,3 +791,165 @@ def test_inter_arm_cuda_cooldown_runs_only_after_first_arm(
         'settle:cuda:0',
         'check',
     ]
+
+
+MLP_CONFIG_DIR = ROOT / 'configs' / 'cross-rep-mlp'
+EXPECTED_MLP_CONFIGS = (
+    'speck-r7.json',
+    'cham-r25.json',
+    'simeck-r16.json',
+    'present-r7.json',
+)
+
+
+@pytest.mark.parametrize('filename', EXPECTED_MLP_CONFIGS)
+def test_mlp_static_configs_parse_and_check_isolated(filename: str) -> None:
+    from cipher_lab_plugins.cross_rep import config
+
+    raw = json.loads((MLP_CONFIG_DIR / filename).read_text(encoding='utf-8'))
+    cfg = config.parse(raw)
+    assert cfg.method == cfg.namespace == config.MLP_METHOD
+    assert cfg.modes == ('R0', 'R0+', 'R1', 'R2', 'R3')
+    with pytest.raises(ValueError, match='INVALID_CROSS_REP_METHOD'):
+        config.parse(raw | {'namespace': config.METHOD})
+    with pytest.raises(ValueError, match='INVALID_CROSS_REP_OFFICIAL_BUDGET'):
+        config.parse(raw | {'train': 1_000_000, 'dev': 200_000, 'epochs': 5, 'wall_seconds': 3600})
+
+    env = dict(
+        os.environ,
+        PYTHONDONTWRITEBYTECODE='1',
+        PYTHONPATH=f"{ROOT / 'src'}:{ROOT / 'plugins'}",
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            '-B',
+            '-m',
+            'cipher_lab',
+            '--plugin',
+            'cipher_lab_plugins.cross_rep.application',
+            'check',
+            '--config',
+            str(MLP_CONFIG_DIR / filename),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert f'cross-rep check ok: {config.MLP_METHOD}' in result.stdout
+
+
+def test_mlp_cli_full_success_and_verify_saved_tamper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import secrets
+
+    import torch
+    from cipher_lab_plugins.cross_rep import application, config, report
+    from cipher_lab_plugins.innovation1 import resources
+
+    from cipher_lab.artifacts import read_saved
+
+    monkeypatch.setattr(resources, 'production_rss_bytes', lambda: 1024)
+    base = json.loads((MLP_CONFIG_DIR / 'speck-r7.json').read_text(encoding='utf-8'))
+    cfg = replace(
+        config.parse(base),
+        device='cuda:0',
+        train=4,
+        dev=4,
+        test=4,
+        batch=2,
+        eval_batch=2,
+        epochs=2,
+    )
+    monkeypatch.setattr(application, 'load_config', lambda _p: cfg)
+    monkeypatch.setattr(secrets, 'token_bytes', lambda n: bytes(range(n)))
+    monkeypatch.setattr(
+        torch.cuda, 'get_device_properties', lambda _d: Mock(total_memory=48 * 1024**3)
+    )
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: False)
+    monkeypatch.setattr(torch.cuda, 'set_per_process_memory_fraction', lambda _f, _d: None)
+    monkeypatch.setattr(torch.nn.Module, 'to', lambda self, *_a, **_kw: self)
+    orig_tensor = torch.tensor
+
+    def cpu_tensor(data: Any, *args: Any, **kwargs: Any) -> Any:
+        kwargs['device'] = 'cpu'
+        return orig_tensor(data, *args, **kwargs)
+
+    monkeypatch.setattr(torch, 'tensor', cpu_tensor)
+    _install_fake_runtime(monkeypatch)
+
+    rc = application.main([
+        'run',
+        '--config',
+        str(MLP_CONFIG_DIR / 'speck-r7.json'),
+        '--root',
+        str(tmp_path),
+        '--id',
+        'cross-rep-mlp-ok',
+    ])
+    assert rc == 0
+    assert 'CROSS_REP_FINAL_BUDGET_OK' in capsys.readouterr().out
+    saved = read_saved(tmp_path, 'cross-rep-mlp-ok')
+    assert saved['status'] == 'SUCCEEDED'
+    report.verify_saved(saved, cfg)
+
+    summary = saved['summary']
+    assert isinstance(summary, dict)
+    models = summary['models']
+    assert models['SPECK-R0-best']['architecture'] == 'unified-rep-mlp-v1'
+    assert models['SPECK-R0-best']['parameter_count'] == 100_641
+    assert models['SPECK-R0plus-best']['parameter_count'] == 106_785
+    assert models['SPECK-R1-best']['parameter_count'] == 106_785
+    assert models['SPECK-R2-best']['parameter_count'] == 106_785
+    assert models['SPECK-R3-best']['parameter_count'] == 109_857
+
+    from hashlib import sha256
+
+    from cipher_lab_plugins.innovation1.checkpoint import canonical
+
+    # Recompute graph/fit SHA after each semantic mutation so verify_saved's MLP checks
+    # (not merely graph SHA mismatch) must reject every mutated architecture field.
+    for field, bad_value in (
+        ('architecture', 'unified-rep-resnet-v1'),
+        ('input_dim', 127),
+        ('stem_dim', 64),
+        ('trunk_width', 64),
+        ('trunk_blocks', 3),
+        ('norm', 'GroupNorm(8)'),
+        ('parameter_count', 108_633),
+    ):
+        corrupted: dict[str, Any] = copy.deepcopy(saved)
+        graph = corrupted['summary']['models']['SPECK-R0-best']
+        graph[field] = bad_value
+        body = {k: v for k, v in graph.items() if k != 'sha256'}
+        recomputed = sha256(canonical(body).encode('ascii')).hexdigest()
+        graph['sha256'] = recomputed
+        corrupted['summary']['fits'][0]['graph_sha256'] = recomputed
+        with pytest.raises(ValueError, match='CROSS_REP_GRAPH_MISMATCH'):
+            report.verify_saved(corrupted, cfg)
+
+    # Cross-method checkpoint reload must reject mismatched method metadata or model shape.
+    from cipher_lab_plugins.cross_rep import model as cross_model
+    from cipher_lab_plugins.cross_rep import training as cross_training
+
+    mlp_model = cross_model.UnifiedRepMLP(channels_in=2, length=64)
+    mlp_model.initialize_paired(shared_seed=1, adapter_seed=2)
+    meta = {'method': config.MLP_METHOD, 'slot': 'SPECK-R0-best'}
+    raw_ckpt = cross_training._save_state_bytes(mlp_model, meta)
+    with pytest.raises(ValueError):
+        cross_training._load_state_bytes(
+            cross_model.UnifiedRepMLP(channels_in=2, length=64),
+            raw_ckpt,
+            {'method': config.METHOD, 'slot': 'SPECK-R0-best'},
+            'cpu',
+        )
+    with pytest.raises(ValueError):
+        cross_training._load_state_bytes(
+            cross_model.UnifiedRepResNet(channels_in=2, length=64),
+            raw_ckpt,
+            meta,
+            'cpu',
+        )

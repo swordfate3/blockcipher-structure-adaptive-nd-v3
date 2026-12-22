@@ -12,7 +12,7 @@ from typing import Any, TypeGuard
 from cipher_lab_plugins.innovation1.checkpoint import canonical
 
 from . import device_gate
-from .config import Config, model_slot
+from .config import MLP_METHOD, Config, model_slot
 from .representations import REPRESENTATION_SHAPES, representation_identity
 from .training import (
     _detect_ln2_lock,
@@ -133,9 +133,27 @@ def verify_saved(saved: Record, cfg: Config) -> None:
         perm, rotations = _representation_args(mode, cfg.task)
         expected_rep = representation_identity(mode, permutation=perm, rotations=rotations)
         trunk_sha = fit.get('trunk_readout_sha256')
+        if cfg.method == MLP_METHOD:
+            arch_ok = (
+                graph.get('architecture') == 'unified-rep-mlp-v1'
+                and graph.get('input_dim') == channels_in * length
+                and graph.get('stem_dim') == 96
+                and graph.get('trunk_width') == 128
+                and graph.get('trunk_blocks') == 2
+                and graph.get('norm') == 'LayerNorm'
+            )
+        else:
+            arch_ok = (
+                graph.get('architecture') == 'unified-rep-resnet-v1'
+                and graph.get('projection_channels') == 512 // length
+                and graph.get('projection_flat') == 512
+                and graph.get('trunk_channels') == 64
+                and graph.get('trunk_blocks') == 3
+                and graph.get('norm') == 'GroupNorm(8)'
+            )
         if (not _is_hex64(trunk_sha)
                 or graph.get('sha256') != expected_graph_sha
-                or graph.get('architecture') != 'unified-rep-resnet-v1'
+                or not arch_ok
                 or graph.get('variant') != cfg.task.variant
                 or graph.get('family') != cfg.task.family
                 or graph.get('pair_count') != 1
@@ -143,12 +161,7 @@ def verify_saved(saved: Record, cfg: Config) -> None:
                 or graph.get('cipher') != cipher
                 or graph.get('rounds') != cfg.rounds
                 or graph.get('input_shape') != [channels_in, length]
-                or graph.get('projection_channels') != 512 // length
-                or graph.get('projection_flat') != 512
-                or graph.get('trunk_channels') != 64
-                or graph.get('trunk_blocks') != 3
-                or graph.get('norm') != 'GroupNorm(8)'
-                or graph.get('parameter_count') != expected_parameter_count(mode)
+                or graph.get('parameter_count') != expected_parameter_count(mode, cfg.method)
                 or graph.get('representation') != expected_rep
                 or not _is_hex64(graph.get('all_parameters_init_sha256'))
                 or graph.get('trunk_readout_init_sha256') != trunk_sha

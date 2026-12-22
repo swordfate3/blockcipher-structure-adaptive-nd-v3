@@ -25,8 +25,15 @@ from cipher_lab_plugins.innovation1.scoring import paired_scores, score_logits
 from cipher_lab_plugins.innovation1.single_train.weights import decode_state
 
 from . import device_gate
-from .config import Config, RepMode, Task, mode_token, model_slot
-from .model import UnifiedRepResNet
+from .config import METHOD, MLP_METHOD, Config, RepMode, Task, mode_token, model_slot
+from .model import (
+    MLP_HIDDEN_DIM,
+    MLP_STEM_DIM,
+    MLP_TRUNK_BLOCKS,
+    UnifiedRepMLP,
+    UnifiedRepModel,
+    UnifiedRepResNet,
+)
 from .representations import (
     REPRESENTATION_SHAPES,
     column_scan_permutation,
@@ -40,17 +47,26 @@ _Z95 = 1.959963984540054
 _LN2 = math.log(2.0)
 _INTER_ARM_COOLDOWN_SECONDS = 3.0
 _PUBLIC_REASON = re.compile(r'^[A-Z][A-Z0-9_]{2,63}$', re.ASCII)
-_EXPECTED_PARAMETER_COUNTS: dict[RepMode, int] = {
-    'R0': 108_633,
-    'R0+': 108_697,
-    'R1': 108_697,
-    'R2': 109_425,
-    'R3': 109_489,
+_EXPECTED_PARAMETER_COUNTS_BY_METHOD: dict[str, dict[RepMode, int]] = {
+    METHOD: {
+        'R0': 108_633,
+        'R0+': 108_697,
+        'R1': 108_697,
+        'R2': 109_425,
+        'R3': 109_489,
+    },
+    MLP_METHOD: {
+        'R0': 100_641,
+        'R0+': 106_785,
+        'R1': 106_785,
+        'R2': 106_785,
+        'R3': 109_857,
+    },
 }
 
 
-def expected_parameter_count(mode: RepMode) -> int:
-    return _EXPECTED_PARAMETER_COUNTS[mode]
+def expected_parameter_count(mode: RepMode, method: str = METHOD) -> int:
+    return _EXPECTED_PARAMETER_COUNTS_BY_METHOD[method][mode]
 
 
 def public_reason(error: Exception) -> str:
@@ -82,7 +98,11 @@ def protocol(cfg: Config) -> Record:
         selection='minimum full DEV BCE; earliest tie',
         shuffle='SeedSequence([shuffle_seed,domain,epoch])',
         shuffle_domain=cfg.domain,
-        init='shared trunk+readout seed across modes; independent stem+projection per mode',
+        init=(
+            'shared trunk+readout seed across modes; independent stem per mode'
+            if cfg.method == MLP_METHOD
+            else 'shared trunk+readout seed across modes; independent stem+projection per mode'
+        ),
         test='once per arm on shared fresh TEST panel after all persisted reloads and freezes',
         skinny_backstep=False,
     )
@@ -100,20 +120,22 @@ def _representation_args(mode: RepMode, task: Task) -> tuple[
     return None, None
 
 
-def _construct_model(channels_in: int, length: int) -> UnifiedRepResNet:
-    """Construct UnifiedRepResNet on CPU without mutating global Torch RNG state."""
+def _construct_model(channels_in: int, length: int, method: str = METHOD) -> UnifiedRepModel:
+    """Construct UnifiedRepResNet or UnifiedRepMLP on CPU without mutating global Torch RNG."""
     with torch.random.fork_rng(devices=[]):
         with torch.device('cpu'):
+            if method == MLP_METHOD:
+                return UnifiedRepMLP(channels_in=channels_in, length=length)
             return UnifiedRepResNet(channels_in=channels_in, length=length)
 
 
 def _initialize_arm(
     mode: RepMode, task: Task, cfg: Config, arm_index: int
-) -> tuple[UnifiedRepResNet, Callable[[torch.Tensor], torch.Tensor], Record]:
+) -> tuple[UnifiedRepModel, Callable[[torch.Tensor], torch.Tensor], Record]:
     channels_in, length = REPRESENTATION_SHAPES[mode]
     perm, rotations = _representation_args(mode, task)
     rep_id = representation_identity(mode, permutation=perm, rotations=rotations)
-    model = _construct_model(channels_in, length)
+    model = _construct_model(channels_in, length, cfg.method)
     model.initialize_paired(
         shared_seed=cfg.init_seed,
         adapter_seed=cfg.init_seed + 1000 + arm_index,
@@ -124,25 +146,46 @@ def _initialize_arm(
     def encode_fn(bits: torch.Tensor) -> torch.Tensor:
         return encode_representation(bits, mode, permutation=perm, rotations=rotations)
 
-    graph_body: Record = dict(
-        architecture='unified-rep-resnet-v1',
-        cipher=task.cipher,
-        variant=task.variant,
-        family=task.family,
-        rounds=task.rounds,
-        mode=mode,
-        pair_count=1,
-        input_shape=[channels_in, length],
-        projection_channels=model.channels_proj,
-        projection_flat=512,
-        trunk_channels=64,
-        trunk_blocks=3,
-        norm='GroupNorm(8)',
-        parameter_count=model.parameter_count(),
-        representation=rep_id,
-        trunk_readout_init_sha256=trunk_sha,
-        all_parameters_init_sha256=all_sha,
-    )
+    if isinstance(model, UnifiedRepMLP):
+        graph_body: Record = dict(
+            architecture='unified-rep-mlp-v1',
+            cipher=task.cipher,
+            variant=task.variant,
+            family=task.family,
+            rounds=task.rounds,
+            mode=mode,
+            pair_count=1,
+            input_shape=[channels_in, length],
+            input_dim=model.input_dim,
+            stem_dim=MLP_STEM_DIM,
+            trunk_width=MLP_HIDDEN_DIM,
+            trunk_blocks=MLP_TRUNK_BLOCKS,
+            norm='LayerNorm',
+            parameter_count=model.parameter_count(),
+            representation=rep_id,
+            trunk_readout_init_sha256=trunk_sha,
+            all_parameters_init_sha256=all_sha,
+        )
+    else:
+        graph_body = dict(
+            architecture='unified-rep-resnet-v1',
+            cipher=task.cipher,
+            variant=task.variant,
+            family=task.family,
+            rounds=task.rounds,
+            mode=mode,
+            pair_count=1,
+            input_shape=[channels_in, length],
+            projection_channels=model.channels_proj,
+            projection_flat=512,
+            trunk_channels=64,
+            trunk_blocks=3,
+            norm='GroupNorm(8)',
+            parameter_count=model.parameter_count(),
+            representation=rep_id,
+            trunk_readout_init_sha256=trunk_sha,
+            all_parameters_init_sha256=all_sha,
+        )
     graph = dict(graph_body, sha256=sha256(canonical(graph_body).encode('ascii')).hexdigest())
     return model, encode_fn, graph
 
@@ -163,7 +206,7 @@ def _order_plan(cfg: Config, domain: int, check: Callable[[], None]) -> list[str
     return plan
 
 
-def _make_optimizer(model: UnifiedRepResNet, cfg: Config) -> Any:
+def _make_optimizer(model: UnifiedRepModel, cfg: Config) -> Any:
     return torch.optim.AdamW(
         model.parameters(),
         lr=cfg.lr,
@@ -172,7 +215,7 @@ def _make_optimizer(model: UnifiedRepResNet, cfg: Config) -> Any:
 
 
 def _train_batch(
-    model: UnifiedRepResNet,
+    model: UnifiedRepModel,
     optimizer: Any,
     x: torch.Tensor,
     y: torch.Tensor,
@@ -202,7 +245,7 @@ def _train_batch(
 
 
 def _predict_panel(
-    model: UnifiedRepResNet,
+    model: UnifiedRepModel,
     bits: Any,
     encode_fn: Callable[[torch.Tensor], torch.Tensor],
     meter: Meter,
@@ -346,13 +389,13 @@ def _checkpoint_meta(
     )
 
 
-def _save_state_bytes(model: UnifiedRepResNet, metadata: dict[str, Any]) -> bytes:
+def _save_state_bytes(model: UnifiedRepModel, metadata: dict[str, Any]) -> bytes:
     state = {k: v.detach().cpu().contiguous() for k, v in model.state_dict().items()}
     return encode(metadata, state)
 
 
 def _load_state_bytes(
-    model: UnifiedRepResNet, raw: bytes, metadata: dict[str, Any], device: str
+    model: UnifiedRepModel, raw: bytes, metadata: dict[str, Any], device: str
 ) -> None:
     template = {k: v.detach().cpu() for k, v in model.state_dict().items()}
     state = decode_state(raw, lambda: metadata, template, ())
@@ -532,7 +575,7 @@ def run(
 
         expected_trunk_sha: str | None = None
         reloaded: list[
-            tuple[RepMode, UnifiedRepResNet, Callable[[torch.Tensor], torch.Tensor]]
+            tuple[RepMode, UnifiedRepModel, Callable[[torch.Tensor], torch.Tensor]]
         ] = []
 
         for arm_index, mode in enumerate(config.modes):
@@ -617,7 +660,7 @@ def run(
                 raise ValueError('NO_CHECKPOINT_SELECTED')
             persisted = store.read_model(best_ref, best_sha, MAX_CHECKPOINT)
             channels_in, length = REPRESENTATION_SHAPES[mode]
-            frozen_model = _construct_model(channels_in, length)
+            frozen_model = _construct_model(channels_in, length, config.method)
             _load_state_bytes(frozen_model, persisted, best_meta, device)
             reloaded.append((mode, frozen_model, encode_fn))
             summary['frozen_before_test'].append(slot)

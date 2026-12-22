@@ -21,6 +21,9 @@ NORM_GROUPS = 8
 TRUNK_BLOCKS = 3
 PROJECTION_FLAT = 512
 HEAD_HIDDEN = 64
+MLP_STEM_DIM = 96
+MLP_HIDDEN_DIM = 128
+MLP_TRUNK_BLOCKS = 2
 ALLOWED_INPUT_SHAPES: frozenset[tuple[int, int]] = frozenset({
     (2, 64),
     (3, 64),
@@ -42,7 +45,7 @@ def _init_module(module: nn.Module, generator: torch.Generator) -> None:
             nn.init.xavier_uniform_(layer.weight, generator=generator)
             if layer.bias is not None:
                 nn.init.zeros_(layer.bias)
-        elif isinstance(layer, nn.GroupNorm):
+        elif isinstance(layer, (nn.GroupNorm, nn.LayerNorm)):
             nn.init.ones_(layer.weight)
             nn.init.zeros_(layer.bias)
 
@@ -136,3 +139,94 @@ class UnifiedRepResNet(nn.Module):
         if logits.shape != (features.shape[0], 1) or not bool(torch.isfinite(logits).all()):
             raise ValueError('model produced nonfinite or invalid logits')
         return logits
+
+
+class _MLPResidual(nn.Module):
+    """Pre-act/post-act two-layer residual MLP block without spatial locality."""
+
+    def __init__(self, width: int) -> None:
+        super().__init__()
+        self.layers = nn.Sequential(
+            nn.Linear(width, width, bias=True),
+            nn.LayerNorm(width),
+            nn.ReLU(),
+            nn.Linear(width, width, bias=True),
+            nn.LayerNorm(width),
+        )
+        self.act = nn.ReLU()
+
+    def forward(self, x: Tensor) -> Tensor:
+        return cast(Tensor, self.act(x + self.layers(x)))
+
+
+class UnifiedRepMLP(nn.Module):
+    """Parameter-matched permutation-symmetric MLP control (~107K params)."""
+
+    def __init__(self, *, channels_in: int, length: int) -> None:
+        if (type(channels_in) is not int or type(length) is not int
+                or (channels_in, length) not in ALLOWED_INPUT_SHAPES):
+            raise ValueError('UNIFIED_REP_SHAPE')
+        super().__init__()
+        self.channels_in = channels_in
+        self.length = length
+        self.input_dim = channels_in * length
+        self.stem = nn.Sequential(
+            nn.Linear(self.input_dim, MLP_STEM_DIM, bias=True),
+            nn.LayerNorm(MLP_STEM_DIM),
+            nn.ReLU(),
+        )
+        self.trunk = nn.Sequential(
+            nn.Linear(MLP_STEM_DIM, MLP_HIDDEN_DIM, bias=True),
+            nn.LayerNorm(MLP_HIDDEN_DIM),
+            nn.ReLU(),
+            *(_MLPResidual(MLP_HIDDEN_DIM) for _ in range(MLP_TRUNK_BLOCKS)),
+        )
+        self.readout = nn.Sequential(
+            nn.Linear(MLP_HIDDEN_DIM, HEAD_HIDDEN, bias=True),
+            nn.ReLU(),
+            nn.Linear(HEAD_HIDDEN, 1, bias=True),
+        )
+
+    def parameter_count(self) -> int:
+        return sum(parameter.numel() for parameter in self.parameters())
+
+    def initialize_paired(self, *, shared_seed: int, adapter_seed: int) -> None:
+        """Deterministically initialize trunk+readout with shared_seed and stem separately."""
+        shared = _validate_seed(shared_seed)
+        adapter = _validate_seed(adapter_seed)
+        shared_gen = torch.Generator(device='cpu').manual_seed(shared)
+        adapter_gen = torch.Generator(device='cpu').manual_seed(adapter)
+        with torch.no_grad():
+            _init_module(self.trunk, shared_gen)
+            _init_module(self.readout, shared_gen)
+            _init_module(self.stem, adapter_gen)
+
+    def trunk_readout_sha256(self) -> str:
+        """SHA-256 over CPU FP32 parameters of trunk and readout (88,065 params)."""
+        items = [
+            *(('trunk.' + name, param) for name, param in self.trunk.named_parameters()),
+            *(('readout.' + name, param) for name, param in self.readout.named_parameters()),
+        ]
+        return _parameters_digest(items)
+
+    def all_parameters_sha256(self) -> str:
+        """SHA-256 over all CPU FP32 trainable parameters."""
+        return _parameters_digest(list(self.named_parameters()))
+
+    def forward(self, features: Tensor) -> Tensor:
+        weight = cast(Tensor, self.stem[0].weight)
+        if (features.layout != torch.strided or features.dtype != torch.float32
+                or features.device != weight.device or features.ndim != 3
+                or features.shape[0] < 1
+                or features.shape[1:] != (self.channels_in, self.length)):
+            raise ValueError(
+                f'expected dense FP32 [B,{self.channels_in},{self.length}] on model device'
+            )
+        flat = features.reshape(features.shape[0], self.input_dim)
+        logits = cast(Tensor, self.readout(self.trunk(self.stem(flat))))
+        if logits.shape != (features.shape[0], 1) or not bool(torch.isfinite(logits).all()):
+            raise ValueError('model produced nonfinite or invalid logits')
+        return logits
+
+
+UnifiedRepModel = UnifiedRepResNet | UnifiedRepMLP

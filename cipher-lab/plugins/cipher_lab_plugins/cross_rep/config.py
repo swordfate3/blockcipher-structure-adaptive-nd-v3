@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Any, Literal
 
 METHOD = 'cross-rep-unified-src-v1'
+MLP_METHOD = 'cross-rep-mlp-src-v1'
+SUPPORTED_METHODS: tuple[str, ...] = (METHOD, MLP_METHOD)
 CipherName = Literal['PRESENT', 'SKINNY', 'SIMON', 'SIMECK', 'SPECK', 'CHAM']
 FamilyName = Literal['SPN', 'Feistel', 'ARX']
 RepMode = Literal['R0', 'R0+', 'R1', 'R2', 'R3']
@@ -43,6 +45,18 @@ _OFFICIAL_STAGE_TASKS: dict[
         ('SKINNY', 7),
         ('SKINNY', 8),
         ('SIMON', 12),
+        ('SIMON', 13),
+        ('SIMECK', 16),
+        ('SPECK', 7),
+        ('CHAM', 25),
+    }),
+}
+_OFFICIAL_MLP_STAGE_TASKS: dict[
+    tuple[int, int, int, int, int, int, int, int], frozenset[tuple[CipherName, int]]
+] = {
+    (9_000_000, 1_000_000, 262_144, 10, 5_000, 4_096, 14_400, 28_800): frozenset({
+        ('PRESENT', 7),
+        ('SKINNY', 7),
         ('SIMON', 13),
         ('SIMECK', 16),
         ('SPECK', 7),
@@ -169,7 +183,7 @@ def parse(raw: object, *, allow_custom_budget: bool = False) -> Config:
         raise ValueError('INVALID_CROSS_REP_SCHEMA')
     method = raw['method']
     namespace = raw['namespace']
-    if method != METHOD or namespace != METHOD:
+    if type(method) is not str or method not in SUPPORTED_METHODS or namespace != method:
         raise ValueError('INVALID_CROSS_REP_METHOD')
     cipher = raw['cipher']
     rounds = raw['rounds']
@@ -202,7 +216,10 @@ def parse(raw: object, *, allow_custom_budget: bool = False) -> Config:
 
     if not allow_custom_budget:
         profile = (train, dev, test, epochs, batch, eval_batch, wall_seconds, cpu_seconds)
-        allowed_tasks = _OFFICIAL_STAGE_TASKS.get(profile)
+        stage_registry = (
+            _OFFICIAL_MLP_STAGE_TASKS if method == MLP_METHOD else _OFFICIAL_STAGE_TASKS
+        )
+        allowed_tasks = stage_registry.get(profile)
         if (allowed_tasks is None
                 or (task.cipher, task.rounds) not in allowed_tasks
                 or lr != _OFFICIAL_LR
@@ -213,8 +230,8 @@ def parse(raw: object, *, allow_custom_budget: bool = False) -> Config:
             raise ValueError('INVALID_CROSS_REP_OFFICIAL_BUDGET')
 
     return Config(
-        method=METHOD,
-        namespace=METHOD,
+        method=method,
+        namespace=method,
         cipher=task.cipher,
         rounds=task.rounds,
         modes=MODES,
