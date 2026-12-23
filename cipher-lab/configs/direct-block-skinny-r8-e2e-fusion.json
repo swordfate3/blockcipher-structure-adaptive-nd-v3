@@ -1,0 +1,208 @@
+{
+  "amp": false,
+  "architecture": {
+    "classifier": "WordResNet(block_words=2)",
+    "classifier_parameters": 85025,
+    "input_bits": 128,
+    "name": "EndToEndSkinnyFusion",
+    "parameters": 1265889,
+    "peel_gate": "sigmoid(peel_logits) per half, strictly independent",
+    "peel_shape": "[N, 1, 2, 64] FP32 fed to WordResNet(2)",
+    "peeler": "InverseSkinnyLSTM()",
+    "peeler_parameters": 1180864
+  },
+  "arm_inputs": {
+    "e2e-cold-start": "actual R8 ciphertext pair [C_8^0, C_8^1] through a freshly initialized fused EndToEndSkinnyFusion; constant LR",
+    "e2e-ft-from-b1b2": "actual R8 ciphertext pair [C_8^0, C_8^1] through EndToEndSkinnyFusion warm-started from the Stage B1 peeler and Stage B2 classifier; differential LR with cosine decay"
+  },
+  "arms": [
+    "e2e-cold-start",
+    "e2e-ft-from-b1b2"
+  ],
+  "batch_size": 256,
+  "checkpoint_bytes": 67108864,
+  "chunk_rows": 65536,
+  "cipher": "skinny",
+  "claim_scope": "fixed reduced-round keys/panels/models only; describes end-to-end peel+classification utility on the same pairs; no full-cipher or key-recovery inference",
+  "classifier": {
+    "architecture": "WordResNet(2)",
+    "archive_bytes": 359733,
+    "archive_env": "SKINNY_R8_PEEL_PAIR_MODEL_ARCHIVE",
+    "archive_sha256": {
+      "k01": "f1407676a2405920804a862f0eba9e8d5e133c385b63745244918e646f874880",
+      "k02": "b03b7246b4a51f050d98722e9afbb9631ccec12a1115830920a6524bdbfc14ff"
+    },
+    "identity": "direct-block-skinny-r8-peel-pair-v1/<slot>/e20",
+    "method": "direct-block-skinny-r8-peel-pair-v1",
+    "parameters": 85025,
+    "prior_steps": 390640,
+    "role": "warm start of the fused classifier for e2e-ft-from-b1b2 only",
+    "run_id": "innovation2-skinny-r8-peel-pair-20261223",
+    "slots": [
+      "k01-peeled-pred-r7",
+      "k02-peeled-pred-r7"
+    ]
+  },
+  "classifier_input": "FP32 [N,128], left block then right block in MSB0 order",
+  "count_caps": {
+    "forward_rows": 401081344,
+    "null_words": 0,
+    "optimizer_updates": 1562560,
+    "real_blocks": 22129938
+  },
+  "cpu_seconds": 259200,
+  "cublas_workspace_config": ":16:8",
+  "design": "SKINNY-64/64 R8 ciphertext pair, end-to-end fused peeler+classifier; two arms per key sharing plaintext pairs, masks, labels and TEST indices with Stage B2",
+  "deterministic": true,
+  "dev_selections": 0,
+  "difference": 8192,
+  "domain": "cipher-lab/skinny-r8-peel-pair/v1",
+  "dtype": "FP32",
+  "epochs": 20,
+  "fits": 4,
+  "gpu_device": "cuda:0",
+  "gpu_free_bytes_min": 25165824000,
+  "gpu_name": "NVIDIA RTX A6000",
+  "gpu_utilization_max_percent": 30,
+  "gpu_uuid": "GPU-171dfbbe-c1a7-d93b-549d-8824cb8a18c7",
+  "init_seed": 73,
+  "kat_blocks_limit": 18,
+  "key_archive": {
+    "archive_env": "ROUTED64_KEY_ARCHIVE",
+    "bytes": 80,
+    "id": "routed64-v1",
+    "key_bytes": 8,
+    "sha256": "9457dbe37887472862a236a8000c8b8dc1d7136e7ad39b4cdcf7523e2a1ad6e6",
+    "sha256_env": "ROUTED64_KEY_ARCHIVE_SHA256",
+    "skinny_byte_range": [
+      32,
+      48
+    ]
+  },
+  "key_cpu_seconds": 259200,
+  "key_ids": [
+    "k01",
+    "k02"
+  ],
+  "key_wall_seconds": 259200,
+  "label": "balanced hard labels; positive pairs differ by the fixed XOR difference, negative masks exclude zero and the positive difference",
+  "loss": "mean BCE with logits",
+  "method": "direct-block-skinny-r8-e2e-fusion-v1",
+  "optimizer": {
+    "base": {
+      "alpha": 0.9,
+      "centered": false,
+      "eps": 1e-07,
+      "foreach": false,
+      "momentum": 0.0,
+      "weight_decay": 0.0
+    },
+    "cold_start_lr": 0.001,
+    "ft_classifier_lr": 0.0005,
+    "ft_cosine_min_factor": 0.1,
+    "ft_peeler_lr": 0.0001,
+    "grad_clip": 1.0,
+    "name": "RMSprop",
+    "schedule": "e2e-cold-start: constant COLD_START_LR for all parameters; e2e-ft-from-b1b2: peeler group FT_PEELER_LR * cosine_factor(epoch), classifier group FT_CLASSIFIER_LR * cosine_factor(epoch)"
+  },
+  "order": "shared full TRAIN permutation across both arms of one key",
+  "order_seed": 20261201,
+  "output_bytes": 2147483648,
+  "pair": "plaintext pair (P_0, P_1 = P_0 XOR mask), encrypted to C_8 directly for TRAIN and DEV; TEST builds S_7 via [0,7) then C_8 via [7,8) so the true S_7 stays in memory for the read-only post-hoc peel aggregate",
+  "paired": {
+    "aggregate_schema": 2,
+    "alpha": 0.05,
+    "contrasts": [
+      [
+        "e2e-ft-from-b1b2",
+        "e2e-cold-start"
+      ]
+    ],
+    "family": 6,
+    "joint_correctness": "labels 0/1 x cells 00..11 in arms order; 1=correct",
+    "method": "simultaneous two-sided Hoeffding with Bonferroni correction",
+    "metric": "pair classification accuracy"
+  },
+  "paired_contrasts": [
+    [
+      "e2e-ft-from-b1b2",
+      "e2e-cold-start"
+    ]
+  ],
+  "panel_audit": {
+    "keyed_state_hashes": "none",
+    "label_sha256": "per split",
+    "mask_sha256": "per split",
+    "peel_diagnostic": "TEST only: total_blocks, exact_blocks, half0_exact, half1_exact, both_exact_pairs, total_bits, bit_correct, bit_accuracy, block_accuracy; from the same single forward pass as the classification logits",
+    "plaintext_sha256": "per split"
+  },
+  "physical_gpu_index": 0,
+  "prediction": "logits >= 0; ties predict 1",
+  "predictor": {
+    "application": "independent per half inside the fused network; never sees labels or the other half",
+    "architecture": {
+      "dropout": 0,
+      "input_tokens": 4,
+      "lstm_layers": 2,
+      "lstm_width": 300,
+      "parameters": 1180864,
+      "readout": "head(output[:, :, :])",
+      "token_bits": 16
+    },
+    "archive_bytes": 4727045,
+    "archive_device": "cpu",
+    "archive_env": "SKINNY_R8_INV_PREDICTOR_MODEL_ARCHIVE",
+    "archive_sha256": {
+      "k01": "b40d0dcd8066c98f4074ebc673bb3383f0be180bdf0935090d43e69be1243e50",
+      "k02": "8b52addf625847e554e42bad09ef44992c0b85df73f8e2c4278a4bb2b84bbb36"
+    },
+    "descriptor": "direct-block-skinny-r8-inv-pred-v1/checkpoint-v1/<descriptor SHA256>",
+    "frozen_during_training": false,
+    "input_bits": 64,
+    "packing": "MSB0 64-bit words",
+    "role": "warm start of the fused peeler for e2e-ft-from-b1b2 only",
+    "run_id": "innovation2-skinny-r8-inv-pred-20261223",
+    "slots": [
+      "skinny-r8-to-r7-k01",
+      "skinny-r8-to-r7-k02"
+    ],
+    "source_sha256": "5b759a131737b0ff1a8cbe410c3939ae67a2a8be1f6f853c0bcb822ef453a055",
+    "threshold": "raw logit >= 0",
+    "weights_only": true
+  },
+  "retry_count": 0,
+  "rss_bytes": 8589934592,
+  "run_id": "innovation2-skinny-r8-e2e-fusion-20261223",
+  "sampling": "fixed SHAKE plaintext anchors, masks and labels per split; both arms share the ordered rows and labels of one panel; identical to Stage B2",
+  "selection": "fixed final epoch strict restore",
+  "slots": [
+    "k01-e2e-cold-start",
+    "k01-e2e-ft-from-b1b2",
+    "k02-e2e-cold-start",
+    "k02-e2e-ft-from-b1b2"
+  ],
+  "source_pin_env": "SKINNY_R8_E2E_FUSION_SOURCE_SHA256",
+  "source_round": 8,
+  "split_rows": {
+    "dev": 8192,
+    "test": 262144,
+    "train": 5000000
+  },
+  "split_seed": 20261223,
+  "state_encoding": "row-major MS-nibble-first 4x4 nibble state; two low-first uint32 key words unpacked as unpack(\">2I\", key)[::-1]",
+  "target_round": 7,
+  "test_admission": "global, after all 4 weights pass strict restore and DEV is validated",
+  "tf32": false,
+  "updates_per_fit_cap": 390640,
+  "wall_seconds": 259200,
+  "work_caps": {
+    "dev_forward_pairs": 32768,
+    "fits": 4,
+    "kat_blocks": 18,
+    "round8_direct_blocks": 20032768,
+    "test_forward_pairs": 1048576,
+    "test_prefix7_blocks": 1048576,
+    "test_round8_blocks": 1048576,
+    "train_presentations": 400000000
+  }
+}
