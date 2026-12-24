@@ -1203,3 +1203,154 @@ def test_prospective_4x16_end_to_end_and_report(
     md_text = (tmp_path / 'result' / run_id / 'report.md').read_text(encoding='utf-8')
     assert '相对 R0+ (pp)' in md_text
     assert 'R2_4x16_minus_R2' in md_text
+
+
+PROSPECTIVE_LEA128_CONFIG_DIR = Path(__file__).resolve().parents[1] / 'configs' / 'cross-rep-lea128'
+
+
+def test_lea128_representations_inverse_rotation_and_params() -> None:
+    import numpy as np
+    import torch
+    from cipher_lab_plugins.cross_rep import config, model, representations, training
+
+    from cipher_lab.representations.arx_input import encode_pairs
+
+    def rol32(v: Any, k: int) -> Any:
+        k %= 32
+        return ((v << np.uint32(k)) | (v >> np.uint32((32 - k) % 32))).astype(np.uint32)
+
+    rng = np.random.default_rng(7)
+    x = rng.integers(0, 1 << 32, size=(6, 4), dtype=np.uint32)
+    s0 = (x[:, 0] + x[:, 1]).astype(np.uint32)
+    s1 = (x[:, 1] + x[:, 2]).astype(np.uint32)
+    s2 = (x[:, 2] + x[:, 3]).astype(np.uint32)
+    y = np.stack([rol32(s0, 9), rol32(s1, -5), rol32(s2, -3), x[:, 0]], axis=1).astype(
+        np.uint32
+    )
+    unrot = np.stack([s0, s1, s2, x[:, 0]], axis=1).astype(np.uint32)
+    big_u4 = np.dtype('uint32').newbyteorder('>')
+    y_bytes = np.stack([y.astype(big_u4, order='C').view(np.uint8).reshape(6, 16)] * 2, axis=1)
+    u_bytes = np.stack(
+        [unrot.astype(big_u4, order='C').view(np.uint8).reshape(6, 16)] * 2, axis=1
+    )
+    y_bits = torch.from_numpy(
+        encode_pairs(y_bytes, words=4, word_bits=32).reshape(6, 1, 2, 128).astype(np.float32)
+    )
+    u_bits = torch.from_numpy(
+        encode_pairs(u_bytes, words=4, word_bits=32).reshape(6, 1, 2, 128).astype(np.float32)
+    )
+
+    r0p = representations.encode_representation(y_bits, 'R0+_128')
+    r4 = representations.encode_representation(y_bits, 'R2_4x32')
+    rrot = representations.encode_representation(y_bits, 'R2_rot4x32')
+    u4 = representations.encode_representation(u_bits, 'R2_4x32')
+    assert r0p.shape == (6, 3, 128)
+    assert r4.shape == (6, 12, 32)
+    assert rrot.shape == (6, 12, 32)
+    assert torch.equal(r4.reshape(6, 384), r0p.reshape(6, 384))
+    assert torch.equal(rrot, u4)
+
+    # Check parameter counts and shared trunk across all 3 arms for ResNet & MLP.
+    for method, exp_params in (
+        (
+            config.PROSPECTIVE_LEA128_METHOD,
+            {'R0+_128': 141_465, 'R2_4x32': 143_649, 'R2_rot4x32': 143_649},
+        ),
+        (
+            config.PROSPECTIVE_LEA128_MLP_METHOD,
+            {'R0+_128': 125_217, 'R2_4x32': 125_217, 'R2_rot4x32': 125_217},
+        ),
+    ):
+        trunks: set[str] = set()
+        for idx, mode in enumerate(config.PROSPECTIVE_LEA128_MODES):
+            ch, length = representations.REPRESENTATION_SHAPES[mode]
+            inst: model.UnifiedRepModel = training._construct_model(ch, length, method)
+            inst.initialize_paired(shared_seed=26122471, adapter_seed=26122471 + 1000 + idx)
+            assert inst.parameter_count() == exp_params[mode]
+            assert inst.parameter_count() == training.expected_parameter_count(mode, method)
+            trunks.add(inst.trunk_readout_sha256())
+        assert len(trunks) == 1
+
+
+@pytest.mark.parametrize(
+    ('filename', 'run_id', 'exp_arch', 'exp_rot_params'),
+    [
+        ('lea-r10.json', 'lea128-resnet-e2e', 'unified-rep-resnet-v1', 143_649),
+        ('lea-r10-mlp.json', 'lea128-mlp-e2e', 'unified-rep-mlp-v1', 125_217),
+    ],
+)
+def test_prospective_lea128_end_to_end_and_report(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    filename: str,
+    run_id: str,
+    exp_arch: str,
+    exp_rot_params: int,
+) -> None:
+    import secrets
+
+    import torch
+    from cipher_lab_plugins.cross_rep import application, config, report
+    from cipher_lab_plugins.innovation1 import resources
+
+    from cipher_lab.artifacts import read_saved
+
+    monkeypatch.setattr(resources, 'production_rss_bytes', lambda: 1024)
+    raw = json.loads((PROSPECTIVE_LEA128_CONFIG_DIR / filename).read_text(encoding='utf-8'))
+    cfg = replace(
+        config.parse(raw),
+        device='cuda:0',
+        train=4,
+        dev=4,
+        test=4,
+        batch=2,
+        eval_batch=2,
+        epochs=2,
+    )
+
+    monkeypatch.setattr(application, 'load_config', lambda _p: cfg)
+    monkeypatch.setattr(secrets, 'token_bytes', lambda n: bytes(range(n)))
+    monkeypatch.setattr(application, 'validate_output_root', lambda p, **_kw: p)
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: False)
+    monkeypatch.setattr(
+        torch.cuda, 'get_device_properties', lambda _d: Mock(total_memory=48 * 1024**3)
+    )
+    monkeypatch.setattr(torch.cuda, 'set_per_process_memory_fraction', lambda _f, _d: None)
+    monkeypatch.setattr(torch.nn.Module, 'to', lambda self, *_a, **_kw: self)
+    orig_tensor = torch.tensor
+
+    def cpu_tensor(data: Any, *args: Any, **kwargs: Any) -> Any:
+        kwargs['device'] = 'cpu'
+        return orig_tensor(data, *args, **kwargs)
+
+    monkeypatch.setattr(torch, 'tensor', cpu_tensor)
+    _install_fake_runtime(monkeypatch)
+
+    rc = application.main([
+        'run',
+        '--config',
+        str(PROSPECTIVE_LEA128_CONFIG_DIR / filename),
+        '--root',
+        str(tmp_path),
+        '--id',
+        run_id,
+    ])
+    assert rc == 0
+    assert 'CROSS_REP_FINAL_BUDGET_OK' in capsys.readouterr().out
+
+    saved = read_saved(tmp_path, run_id)
+    assert saved['status'] == 'SUCCEEDED'
+    report.verify_saved(saved, cfg)
+
+    summary = saved['summary']
+    assert isinstance(summary, dict)
+    slot_rot = config.model_slot('LEA', 'R2_rot4x32')
+    assert summary['models'][slot_rot]['architecture'] == exp_arch
+    assert summary['models'][slot_rot]['parameter_count'] == exp_rot_params
+    assert summary['models'][slot_rot]['input_shape'] == [12, 32]
+    assert set(summary['test']['LEA']['pairwise'].keys()) == {
+        'R2_4x32_minus_R0+_128',
+        'R2_rot4x32_minus_R0+_128',
+        'R2_rot4x32_minus_R2_4x32',
+    }

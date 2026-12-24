@@ -11,23 +11,38 @@ METHOD = 'cross-rep-unified-src-v1'
 MLP_METHOD = 'cross-rep-mlp-src-v1'
 PROSPECTIVE_4X16_METHOD = 'cross-rep-4x16-src-v1'
 PROSPECTIVE_4X16_MLP_METHOD = 'cross-rep-4x16-mlp-src-v1'
+PROSPECTIVE_LEA128_METHOD = 'cross-rep-lea128-src-v1'
+PROSPECTIVE_LEA128_MLP_METHOD = 'cross-rep-lea128-mlp-src-v1'
 SUPPORTED_METHODS: tuple[str, ...] = (
     METHOD,
     MLP_METHOD,
     PROSPECTIVE_4X16_METHOD,
     PROSPECTIVE_4X16_MLP_METHOD,
+    PROSPECTIVE_LEA128_METHOD,
+    PROSPECTIVE_LEA128_MLP_METHOD,
 )
-MLP_METHODS: frozenset[str] = frozenset({MLP_METHOD, PROSPECTIVE_4X16_MLP_METHOD})
+MLP_METHODS: frozenset[str] = frozenset({
+    MLP_METHOD,
+    PROSPECTIVE_4X16_MLP_METHOD,
+    PROSPECTIVE_LEA128_MLP_METHOD,
+})
 PROSPECTIVE_4X16_METHODS: frozenset[str] = frozenset({
     PROSPECTIVE_4X16_METHOD,
     PROSPECTIVE_4X16_MLP_METHOD,
 })
-CipherName = Literal['PRESENT', 'SKINNY', 'SIMON', 'SIMECK', 'SPECK', 'CHAM']
+PROSPECTIVE_LEA128_METHODS: frozenset[str] = frozenset({
+    PROSPECTIVE_LEA128_METHOD,
+    PROSPECTIVE_LEA128_MLP_METHOD,
+})
+CipherName = Literal['PRESENT', 'SKINNY', 'SIMON', 'SIMECK', 'SPECK', 'CHAM', 'LEA']
 FamilyName = Literal['SPN', 'Feistel', 'ARX']
-RepMode = Literal['R0', 'R0+', 'R1', 'R2', 'R3', 'R2_4x16']
+RepMode = Literal[
+    'R0', 'R0+', 'R1', 'R2', 'R3', 'R2_4x16', 'R0+_128', 'R2_4x32', 'R2_rot4x32',
+]
 
 MODES: tuple[RepMode, ...] = ('R0', 'R0+', 'R1', 'R2', 'R3')
 PROSPECTIVE_4X16_MODES: tuple[RepMode, ...] = ('R0+', 'R2', 'R2_4x16')
+PROSPECTIVE_LEA128_MODES: tuple[RepMode, ...] = ('R0+_128', 'R2_4x32', 'R2_rot4x32')
 _MODE_TOKENS: dict[RepMode, str] = {
     'R0': 'R0',
     'R0+': 'R0plus',
@@ -35,6 +50,9 @@ _MODE_TOKENS: dict[RepMode, str] = {
     'R2': 'R2',
     'R3': 'R3',
     'R2_4x16': 'R2_4x16',
+    'R0+_128': 'R0plus128',
+    'R2_4x32': 'R2_4x32',
+    'R2_rot4x32': 'R2_rot4x32',
 }
 
 
@@ -42,10 +60,20 @@ def is_mlp_method(method: str) -> bool:
     return method in MLP_METHODS
 
 
+def projection_flat_for_method(method: str) -> int:
+    return 1024 if method in PROSPECTIVE_LEA128_METHODS else 512
+
+
 def expected_modes_for_method(method: str) -> tuple[RepMode, ...]:
-    return PROSPECTIVE_4X16_MODES if method in PROSPECTIVE_4X16_METHODS else MODES
+    if method in PROSPECTIVE_4X16_METHODS:
+        return PROSPECTIVE_4X16_MODES
+    if method in PROSPECTIVE_LEA128_METHODS:
+        return PROSPECTIVE_LEA128_MODES
+    return MODES
+
+
 CIPHER_ORDER: tuple[CipherName, ...] = (
-    'PRESENT', 'SKINNY', 'SIMON', 'SIMECK', 'SPECK', 'CHAM',
+    'PRESENT', 'SKINNY', 'SIMON', 'SIMECK', 'SPECK', 'CHAM', 'LEA',
 )
 
 # Max init_seed leaves headroom for adapter_seed = init_seed + 1000 + arm_index < 2**63.
@@ -93,6 +121,13 @@ _OFFICIAL_4X16_STAGE_TASKS: dict[
         ('CHAM', 25),
     }),
 }
+_OFFICIAL_LEA128_STAGE_TASKS: dict[
+    tuple[int, int, int, int, int, int, int, int], frozenset[tuple[CipherName, int]]
+] = {
+    (9_000_000, 1_000_000, 262_144, 10, 5_000, 4_096, 14_400, 28_800): frozenset({
+        ('LEA', 10),
+    }),
+}
 _OFFICIAL_LR = 0.001
 _OFFICIAL_WD = 1e-5
 _OFFICIAL_RSS = 8_589_934_592
@@ -125,6 +160,7 @@ _TASK_SPECS: dict[CipherName, tuple[str, FamilyName, tuple[int, ...], tuple[int,
     'SIMECK': ('SIMECK64/128', 'Feistel', (16,), (0, 0x40), 32),
     'SPECK': ('SPECK64/128', 'ARX', (7,), (0x80, 0x80000000), 32),
     'CHAM': ('CHAM64/128-80', 'ARX', (25,), (0x8000, 0x4000, 0, 0), 16),
+    'LEA': ('LEA128/128', 'ARX', (10,), (0x80000000, 0x80000000, 0x80000000, 0x80000004), 32),
 }
 
 
@@ -249,6 +285,8 @@ def parse(raw: object, *, allow_custom_budget: bool = False) -> Config:
         profile = (train, dev, test, epochs, batch, eval_batch, wall_seconds, cpu_seconds)
         if method in PROSPECTIVE_4X16_METHODS:
             stage_registry = _OFFICIAL_4X16_STAGE_TASKS
+        elif method in PROSPECTIVE_LEA128_METHODS:
+            stage_registry = _OFFICIAL_LEA128_STAGE_TASKS
         elif method == MLP_METHOD:
             stage_registry = _OFFICIAL_MLP_STAGE_TASKS
         else:

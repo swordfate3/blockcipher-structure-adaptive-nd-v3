@@ -49,6 +49,9 @@ def build_oracle(cipher: CipherName) -> WordOracle:
     if cipher == 'CHAM':
         from cipher_lab.ciphers import cham
         return cham.encrypt_word_rows
+    if cipher == 'LEA':
+        from cipher_lab.ciphers import lea
+        return lea.encrypt_word_rows
     if cipher == 'PRESENT':
         from cipher_lab.ciphers import present
         return _scalar_word_adapter(present.encrypt_many, key_words=3, last_word_mask=0xFFFF)

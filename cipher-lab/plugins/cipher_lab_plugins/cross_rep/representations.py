@@ -17,11 +17,19 @@ from cipher_lab.present_public import PRESENT_P_LAYER
 from cipher_lab.representations.feistel_pair import features as feistel_features
 from cipher_lab.representations.input import validate_bits
 
-RepresentationKind = Literal['R0', 'R0+', 'R1', 'R2', 'R3', 'R2_4x16']
+RepresentationKind = Literal[
+    'R0', 'R0+', 'R1', 'R2', 'R3', 'R2_4x16', 'R0+_128', 'R2_4x32', 'R2_rot4x32',
+]
 REPRESENTATION_KINDS: tuple[RepresentationKind, ...] = ('R0', 'R0+', 'R1', 'R2', 'R3')
 ALL_REPRESENTATION_KINDS: tuple[RepresentationKind, ...] = (
-    'R0', 'R0+', 'R1', 'R2', 'R3', 'R2_4x16',
+    'R0', 'R0+', 'R1', 'R2', 'R3', 'R2_4x16', 'R0+_128', 'R2_4x32', 'R2_rot4x32',
 )
+_BLOCK_128_KINDS: frozenset[RepresentationKind] = frozenset({
+    'R0+_128', 'R2_4x32', 'R2_rot4x32',
+})
+# Public inverse cyclic shifts on MSB0 32-bit LEA ciphertext words:
+# Y0=ROL(s0,9)->ROR(9)=roll(+9), Y1=ROR(s1,5)->ROL(5)=roll(-5), Y2=ROR(s2,3)->ROL(3)=roll(-3), Y3=X0
+LEA_INVERSE_WORD_SHIFTS: tuple[int, int, int, int] = (9, -5, -3, 0)
 REPRESENTATION_SHAPES: dict[RepresentationKind, tuple[int, int]] = {
     'R0': (2, 64),
     'R0+': (3, 64),
@@ -29,6 +37,9 @@ REPRESENTATION_SHAPES: dict[RepresentationKind, tuple[int, int]] = {
     'R2': (6, 32),
     'R3': (7, 32),
     'R2_4x16': (12, 16),
+    'R0+_128': (3, 128),
+    'R2_4x32': (12, 32),
+    'R2_rot4x32': (12, 32),
 }
 
 
@@ -67,14 +78,15 @@ def encode_representation(
     permutation: tuple[int, ...] | None = None,
     rotations: tuple[int, int, int] | None = None,
 ) -> Tensor:
-    """Encode dense FP32 [B, 1, 2, 64] bits into R0, R0+, R1, R2, R3 or R2_4x16."""
-    validate_bits(bits, pair_count=1)
-    if bits.dtype != torch.float32:
-        raise ValueError('expected FP32 bits')
+    """Encode dense FP32 [B, 1, 2, 64|128] bits into supported cross-rep formats."""
     if kind not in REPRESENTATION_SHAPES:
         raise ValueError('INVALID_REPRESENTATION_KIND')
+    block_bits = 128 if kind in _BLOCK_128_KINDS else 64
+    validate_bits(bits, block_bits=block_bits, pair_count=1)
+    if bits.dtype != torch.float32:
+        raise ValueError('expected FP32 bits')
 
-    if kind in ('R0', 'R0+', 'R2', 'R2_4x16'):
+    if kind in ('R0', 'R0+', 'R2', 'R2_4x16', 'R0+_128', 'R2_4x32', 'R2_rot4x32'):
         if permutation is not None or rotations is not None:
             raise ValueError('UNEXPECTED_REPRESENTATION_PARAMETERS')
     elif kind == 'R1':
@@ -90,7 +102,7 @@ def encode_representation(
     raw = bits[:, 0]
     if kind == 'R0':
         return raw.clone()
-    if kind == 'R0+':
+    if kind in ('R0+', 'R0+_128'):
         xor = (raw[:, :1] != raw[:, 1:]).to(raw.dtype)
         return torch.cat((raw, xor), dim=1)
     if kind == 'R1':
@@ -105,6 +117,30 @@ def encode_representation(
     if kind == 'R2_4x16':
         c_words = bits[:, 0, 0].bool().reshape(-1, 4, 16)
         cp_words = bits[:, 0, 1].bool().reshape(-1, 4, 16)
+        d_words = c_words ^ cp_words
+        return torch.cat((c_words, cp_words, d_words), dim=1).float()
+    if kind == 'R2_4x32':
+        c_words = bits[:, 0, 0].bool().reshape(-1, 4, 32)
+        cp_words = bits[:, 0, 1].bool().reshape(-1, 4, 32)
+        d_words = c_words ^ cp_words
+        return torch.cat((c_words, cp_words, d_words), dim=1).float()
+    if kind == 'R2_rot4x32':
+        c_raw = bits[:, 0, 0].bool().reshape(-1, 4, 32)
+        cp_raw = bits[:, 0, 1].bool().reshape(-1, 4, 32)
+        c_words = torch.stack(
+            tuple(
+                torch.roll(c_raw[:, idx], shifts=shift, dims=-1)
+                for idx, shift in enumerate(LEA_INVERSE_WORD_SHIFTS)
+            ),
+            dim=1,
+        )
+        cp_words = torch.stack(
+            tuple(
+                torch.roll(cp_raw[:, idx], shifts=shift, dims=-1)
+                for idx, shift in enumerate(LEA_INVERSE_WORD_SHIFTS)
+            ),
+            dim=1,
+        )
         d_words = c_words ^ cp_words
         return torch.cat((c_words, cp_words, d_words), dim=1).float()
 
@@ -153,5 +189,7 @@ def representation_identity(
     else:
         if permutation is not None or rotations is not None:
             raise ValueError('UNEXPECTED_REPRESENTATION_PARAMETERS')
+        if kind == 'R2_rot4x32':
+            record['word_rotations'] = list(LEA_INVERSE_WORD_SHIFTS)
     body = dumps(record, sort_keys=True, separators=(',', ':')).encode('ascii')
     return dict(record, sha256=sha256(body).hexdigest())

@@ -30,12 +30,15 @@ from .config import (
     MLP_METHOD,
     PROSPECTIVE_4X16_METHOD,
     PROSPECTIVE_4X16_MLP_METHOD,
+    PROSPECTIVE_LEA128_METHOD,
+    PROSPECTIVE_LEA128_MLP_METHOD,
     Config,
     RepMode,
     Task,
     is_mlp_method,
     mode_token,
     model_slot,
+    projection_flat_for_method,
 )
 from .model import (
     MLP_HIDDEN_DIM,
@@ -82,6 +85,16 @@ _EXPECTED_PARAMETER_COUNTS_BY_METHOD: dict[str, dict[RepMode, int]] = {
         'R0+': 106_785,
         'R2': 106_785,
         'R2_4x16': 106_785,
+    },
+    PROSPECTIVE_LEA128_METHOD: {
+        'R0+_128': 141_465,
+        'R2_4x32': 143_649,
+        'R2_rot4x32': 143_649,
+    },
+    PROSPECTIVE_LEA128_MLP_METHOD: {
+        'R0+_128': 125_217,
+        'R2_4x32': 125_217,
+        'R2_rot4x32': 125_217,
     },
 }
 
@@ -147,7 +160,11 @@ def _construct_model(channels_in: int, length: int, method: str = METHOD) -> Uni
         with torch.device('cpu'):
             if is_mlp_method(method):
                 return UnifiedRepMLP(channels_in=channels_in, length=length)
-            return UnifiedRepResNet(channels_in=channels_in, length=length)
+            return UnifiedRepResNet(
+                channels_in=channels_in,
+                length=length,
+                projection_flat=projection_flat_for_method(method),
+            )
 
 
 def _initialize_arm(
@@ -200,7 +217,7 @@ def _initialize_arm(
             pair_count=1,
             input_shape=[channels_in, length],
             projection_channels=model.channels_proj,
-            projection_flat=512,
+            projection_flat=model.projection_flat,
             trunk_channels=64,
             trunk_blocks=3,
             norm='GroupNorm(8)',
@@ -567,10 +584,11 @@ def run(
         digest = sha256(raw).hexdigest()
         store.write_dataset(f'{task.cipher}-{split}', raw)
         del raw
+        block_bits = len(task.difference) * task.word_bits
         bits = encode_pairs(ciphertext, words=len(task.difference), word_bits=task.word_bits)
         bits = np.ascontiguousarray(
             bits[:, :, : len(task.difference), : task.word_bits]
-        ).reshape(len(bits), 1, 2, 64)
+        ).reshape(len(bits), 1, 2, block_bits)
         bits.flags.writeable = False
         labels.flags.writeable = False
         summary['panels'][split] = digest

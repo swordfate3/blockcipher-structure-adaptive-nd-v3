@@ -30,6 +30,8 @@ ALLOWED_INPUT_SHAPES: frozenset[tuple[int, int]] = frozenset({
     (6, 32),
     (7, 32),
     (12, 16),
+    (3, 128),
+    (12, 32),
 })
 
 
@@ -67,17 +69,25 @@ def _parameters_digest(named_parameters: list[tuple[str, nn.Parameter]]) -> str:
 class UnifiedRepResNet(nn.Module):
     """Lightweight 1D-ResNet with constant flattened readout dimension (512)."""
 
-    def __init__(self, *, channels_in: int, length: int) -> None:
+    def __init__(
+        self,
+        *,
+        channels_in: int,
+        length: int,
+        projection_flat: int = PROJECTION_FLAT,
+    ) -> None:
         if (type(channels_in) is not int or type(length) is not int
+                or type(projection_flat) is not int or projection_flat not in (512, 1024)
                 or (channels_in, length) not in ALLOWED_INPUT_SHAPES):
             raise ValueError('UNIFIED_REP_SHAPE')
-        channels_proj = PROJECTION_FLAT // length
-        if channels_proj * length != PROJECTION_FLAT or channels_proj % NORM_GROUPS != 0:
+        channels_proj = projection_flat // length
+        if channels_proj * length != projection_flat or channels_proj % NORM_GROUPS != 0:
             raise ValueError('UNIFIED_REP_SHAPE')
         super().__init__()
         self.channels_in = channels_in
         self.length = length
         self.channels_proj = channels_proj
+        self.projection_flat = projection_flat
         self.stem = nn.Sequential(
             nn.Conv1d(channels_in, TRUNK_CHANNELS, 1, bias=True),
             nn.GroupNorm(NORM_GROUPS, TRUNK_CHANNELS),
@@ -92,7 +102,7 @@ class UnifiedRepResNet(nn.Module):
             nn.ReLU(),
         )
         self.readout = nn.Sequential(
-            nn.Linear(PROJECTION_FLAT, HEAD_HIDDEN, bias=True),
+            nn.Linear(projection_flat, HEAD_HIDDEN, bias=True),
             nn.ReLU(),
             nn.Linear(HEAD_HIDDEN, 1, bias=True),
         )
@@ -134,7 +144,7 @@ class UnifiedRepResNet(nn.Module):
                 f'expected dense FP32 [B,{self.channels_in},{self.length}] on model device'
             )
         hidden = self.projection(self.trunk(self.stem(features)))
-        flat = hidden.transpose(1, 2).reshape(features.shape[0], PROJECTION_FLAT)
+        flat = hidden.transpose(1, 2).reshape(features.shape[0], self.projection_flat)
         logits = cast(Tensor, self.readout(flat))
         if logits.shape != (features.shape[0], 1) or not bool(torch.isfinite(logits).all()):
             raise ValueError('model produced nonfinite or invalid logits')

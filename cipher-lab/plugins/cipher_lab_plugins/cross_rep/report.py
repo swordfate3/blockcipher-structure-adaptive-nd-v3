@@ -12,7 +12,7 @@ from typing import Any, TypeGuard
 from cipher_lab_plugins.innovation1.checkpoint import canonical
 
 from . import device_gate
-from .config import Config, is_mlp_method, model_slot
+from .config import Config, is_mlp_method, model_slot, projection_flat_for_method
 from .representations import REPRESENTATION_SHAPES, representation_identity
 from .training import (
     _detect_ln2_lock,
@@ -147,10 +147,11 @@ def verify_saved(saved: Record, cfg: Config) -> None:
                 and graph.get('norm') == 'LayerNorm'
             )
         else:
+            expected_proj_flat = projection_flat_for_method(cfg.method)
             arch_ok = (
                 graph.get('architecture') == 'unified-rep-resnet-v1'
-                and graph.get('projection_channels') == 512 // length
-                and graph.get('projection_flat') == 512
+                and graph.get('projection_channels') == expected_proj_flat // length
+                and graph.get('projection_flat') == expected_proj_flat
                 and graph.get('trunk_channels') == 64
                 and graph.get('trunk_blocks') == 3
                 and graph.get('norm') == 'GroupNorm(8)'
