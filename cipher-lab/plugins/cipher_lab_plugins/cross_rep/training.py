@@ -25,7 +25,18 @@ from cipher_lab_plugins.innovation1.scoring import paired_scores, score_logits
 from cipher_lab_plugins.innovation1.single_train.weights import decode_state
 
 from . import device_gate
-from .config import METHOD, MLP_METHOD, Config, RepMode, Task, mode_token, model_slot
+from .config import (
+    METHOD,
+    MLP_METHOD,
+    PROSPECTIVE_4X16_METHOD,
+    PROSPECTIVE_4X16_MLP_METHOD,
+    Config,
+    RepMode,
+    Task,
+    is_mlp_method,
+    mode_token,
+    model_slot,
+)
 from .model import (
     MLP_HIDDEN_DIM,
     MLP_STEM_DIM,
@@ -61,6 +72,16 @@ _EXPECTED_PARAMETER_COUNTS_BY_METHOD: dict[str, dict[RepMode, int]] = {
         'R1': 106_785,
         'R2': 106_785,
         'R3': 109_857,
+    },
+    PROSPECTIVE_4X16_METHOD: {
+        'R0+': 108_697,
+        'R2': 109_425,
+        'R2_4x16': 110_881,
+    },
+    PROSPECTIVE_4X16_MLP_METHOD: {
+        'R0+': 106_785,
+        'R2': 106_785,
+        'R2_4x16': 106_785,
     },
 }
 
@@ -100,7 +121,7 @@ def protocol(cfg: Config) -> Record:
         shuffle_domain=cfg.domain,
         init=(
             'shared trunk+readout seed across modes; independent stem per mode'
-            if cfg.method == MLP_METHOD
+            if is_mlp_method(cfg.method)
             else 'shared trunk+readout seed across modes; independent stem+projection per mode'
         ),
         test='once per arm on shared fresh TEST panel after all persisted reloads and freezes',
@@ -124,7 +145,7 @@ def _construct_model(channels_in: int, length: int, method: str = METHOD) -> Uni
     """Construct UnifiedRepResNet or UnifiedRepMLP on CPU without mutating global Torch RNG."""
     with torch.random.fork_rng(devices=[]):
         with torch.device('cpu'):
-            if method == MLP_METHOD:
+            if is_mlp_method(method):
                 return UnifiedRepMLP(channels_in=channels_in, length=length)
             return UnifiedRepResNet(channels_in=channels_in, length=length)
 
@@ -140,6 +161,8 @@ def _initialize_arm(
         shared_seed=cfg.init_seed,
         adapter_seed=cfg.init_seed + 1000 + arm_index,
     )
+    if model.parameter_count() != expected_parameter_count(mode, cfg.method):
+        raise ValueError('CROSS_REP_PARAMETER_COUNT_MISMATCH')
     trunk_sha = model.trunk_readout_sha256()
     all_sha = model.all_parameters_sha256()
 

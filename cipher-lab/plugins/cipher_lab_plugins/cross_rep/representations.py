@@ -17,14 +17,18 @@ from cipher_lab.present_public import PRESENT_P_LAYER
 from cipher_lab.representations.feistel_pair import features as feistel_features
 from cipher_lab.representations.input import validate_bits
 
-RepresentationKind = Literal['R0', 'R0+', 'R1', 'R2', 'R3']
+RepresentationKind = Literal['R0', 'R0+', 'R1', 'R2', 'R3', 'R2_4x16']
 REPRESENTATION_KINDS: tuple[RepresentationKind, ...] = ('R0', 'R0+', 'R1', 'R2', 'R3')
+ALL_REPRESENTATION_KINDS: tuple[RepresentationKind, ...] = (
+    'R0', 'R0+', 'R1', 'R2', 'R3', 'R2_4x16',
+)
 REPRESENTATION_SHAPES: dict[RepresentationKind, tuple[int, int]] = {
     'R0': (2, 64),
     'R0+': (3, 64),
     'R1': (3, 64),
     'R2': (6, 32),
     'R3': (7, 32),
+    'R2_4x16': (12, 16),
 }
 
 
@@ -63,14 +67,14 @@ def encode_representation(
     permutation: tuple[int, ...] | None = None,
     rotations: tuple[int, int, int] | None = None,
 ) -> Tensor:
-    """Encode dense FP32 [B, 1, 2, 64] bits into one of R0, R0+, R1, R2 or R3."""
+    """Encode dense FP32 [B, 1, 2, 64] bits into R0, R0+, R1, R2, R3 or R2_4x16."""
     validate_bits(bits, pair_count=1)
     if bits.dtype != torch.float32:
         raise ValueError('expected FP32 bits')
     if kind not in REPRESENTATION_SHAPES:
         raise ValueError('INVALID_REPRESENTATION_KIND')
 
-    if kind in ('R0', 'R0+', 'R2'):
+    if kind in ('R0', 'R0+', 'R2', 'R2_4x16'):
         if permutation is not None or rotations is not None:
             raise ValueError('UNEXPECTED_REPRESENTATION_PARAMETERS')
     elif kind == 'R1':
@@ -98,6 +102,11 @@ def encode_representation(
         left, right, other_left, other_right = bits.bool().reshape(-1, 4, 32).unbind(1)
         dl, dr = left ^ other_left, right ^ other_right
         return torch.stack((left, right, other_left, other_right, dl, dr), dim=1).float()
+    if kind == 'R2_4x16':
+        c_words = bits[:, 0, 0].bool().reshape(-1, 4, 16)
+        cp_words = bits[:, 0, 1].bool().reshape(-1, 4, 16)
+        d_words = c_words ^ cp_words
+        return torch.cat((c_words, cp_words, d_words), dim=1).float()
 
     # R3: Feistel 7-channel representation (branch diff D or zero 7th channel).
     if rotations is not None:

@@ -9,19 +9,41 @@ from typing import Any, Literal
 
 METHOD = 'cross-rep-unified-src-v1'
 MLP_METHOD = 'cross-rep-mlp-src-v1'
-SUPPORTED_METHODS: tuple[str, ...] = (METHOD, MLP_METHOD)
+PROSPECTIVE_4X16_METHOD = 'cross-rep-4x16-src-v1'
+PROSPECTIVE_4X16_MLP_METHOD = 'cross-rep-4x16-mlp-src-v1'
+SUPPORTED_METHODS: tuple[str, ...] = (
+    METHOD,
+    MLP_METHOD,
+    PROSPECTIVE_4X16_METHOD,
+    PROSPECTIVE_4X16_MLP_METHOD,
+)
+MLP_METHODS: frozenset[str] = frozenset({MLP_METHOD, PROSPECTIVE_4X16_MLP_METHOD})
+PROSPECTIVE_4X16_METHODS: frozenset[str] = frozenset({
+    PROSPECTIVE_4X16_METHOD,
+    PROSPECTIVE_4X16_MLP_METHOD,
+})
 CipherName = Literal['PRESENT', 'SKINNY', 'SIMON', 'SIMECK', 'SPECK', 'CHAM']
 FamilyName = Literal['SPN', 'Feistel', 'ARX']
-RepMode = Literal['R0', 'R0+', 'R1', 'R2', 'R3']
+RepMode = Literal['R0', 'R0+', 'R1', 'R2', 'R3', 'R2_4x16']
 
 MODES: tuple[RepMode, ...] = ('R0', 'R0+', 'R1', 'R2', 'R3')
+PROSPECTIVE_4X16_MODES: tuple[RepMode, ...] = ('R0+', 'R2', 'R2_4x16')
 _MODE_TOKENS: dict[RepMode, str] = {
     'R0': 'R0',
     'R0+': 'R0plus',
     'R1': 'R1',
     'R2': 'R2',
     'R3': 'R3',
+    'R2_4x16': 'R2_4x16',
 }
+
+
+def is_mlp_method(method: str) -> bool:
+    return method in MLP_METHODS
+
+
+def expected_modes_for_method(method: str) -> tuple[RepMode, ...]:
+    return PROSPECTIVE_4X16_MODES if method in PROSPECTIVE_4X16_METHODS else MODES
 CIPHER_ORDER: tuple[CipherName, ...] = (
     'PRESENT', 'SKINNY', 'SIMON', 'SIMECK', 'SPECK', 'CHAM',
 )
@@ -60,6 +82,14 @@ _OFFICIAL_MLP_STAGE_TASKS: dict[
         ('SIMON', 13),
         ('SIMECK', 16),
         ('SPECK', 7),
+        ('CHAM', 25),
+    }),
+}
+_OFFICIAL_4X16_STAGE_TASKS: dict[
+    tuple[int, int, int, int, int, int, int, int], frozenset[tuple[CipherName, int]]
+] = {
+    (9_000_000, 1_000_000, 262_144, 10, 5_000, 4_096, 14_400, 28_800): frozenset({
+        ('SKINNY', 7),
         ('CHAM', 25),
     }),
 }
@@ -189,7 +219,8 @@ def parse(raw: object, *, allow_custom_budget: bool = False) -> Config:
     rounds = raw['rounds']
     task = build_task(cipher, rounds)
     modes_raw = raw['modes']
-    if type(modes_raw) is not list or tuple(modes_raw) != MODES:
+    expected_modes = expected_modes_for_method(method)
+    if type(modes_raw) is not list or tuple(modes_raw) != expected_modes:
         raise ValueError('INVALID_CROSS_REP_MODES')
     train = _int(raw['train'], minimum=2)
     dev = _int(raw['dev'], minimum=2)
@@ -216,9 +247,12 @@ def parse(raw: object, *, allow_custom_budget: bool = False) -> Config:
 
     if not allow_custom_budget:
         profile = (train, dev, test, epochs, batch, eval_batch, wall_seconds, cpu_seconds)
-        stage_registry = (
-            _OFFICIAL_MLP_STAGE_TASKS if method == MLP_METHOD else _OFFICIAL_STAGE_TASKS
-        )
+        if method in PROSPECTIVE_4X16_METHODS:
+            stage_registry = _OFFICIAL_4X16_STAGE_TASKS
+        elif method == MLP_METHOD:
+            stage_registry = _OFFICIAL_MLP_STAGE_TASKS
+        else:
+            stage_registry = _OFFICIAL_STAGE_TASKS
         allowed_tasks = stage_registry.get(profile)
         if (allowed_tasks is None
                 or (task.cipher, task.rounds) not in allowed_tasks
@@ -234,7 +268,7 @@ def parse(raw: object, *, allow_custom_budget: bool = False) -> Config:
         namespace=method,
         cipher=task.cipher,
         rounds=task.rounds,
-        modes=MODES,
+        modes=expected_modes,
         train=train,
         dev=dev,
         test=test,

@@ -12,7 +12,7 @@ from typing import Any, TypeGuard
 from cipher_lab_plugins.innovation1.checkpoint import canonical
 
 from . import device_gate
-from .config import MLP_METHOD, Config, model_slot
+from .config import Config, is_mlp_method, model_slot
 from .representations import REPRESENTATION_SHAPES, representation_identity
 from .training import (
     _detect_ln2_lock,
@@ -133,7 +133,7 @@ def verify_saved(saved: Record, cfg: Config) -> None:
         perm, rotations = _representation_args(mode, cfg.task)
         expected_rep = representation_identity(mode, permutation=perm, rotations=rotations)
         trunk_sha = fit.get('trunk_readout_sha256')
-        if cfg.method == MLP_METHOD:
+        if is_mlp_method(cfg.method):
             arch_ok = (
                 graph.get('architecture') == 'unified-rep-mlp-v1'
                 and graph.get('input_dim') == channels_in * length
@@ -345,6 +345,12 @@ def render_report(saved: Record, cfg: Config) -> str:
     modes = test_block['modes']
     pairwise = test_block['pairwise']
 
+    baseline_mode = cfg.modes[0]
+    section_title = (
+        '## 一、五组输入表示 TEST 结果'
+        if len(cfg.modes) == 5
+        else f'## 一、{len(cfg.modes)} 组输入表示 TEST 结果'
+    )
     lines = [
         f"# 跨输入表示统一骨干对照报告：{task['variant']}（r{task['rounds']}）",
         '',
@@ -355,9 +361,12 @@ def render_report(saved: Record, cfg: Config) -> str:
         f"{cfg.epochs} epochs（batch {cfg.batch}）",
         f"- **无信号标记**：`{test_block['no_signal_flag']}`",
         '',
-        '## 一、五组输入表示 TEST 结果',
+        section_title,
         '',
-        '| 表示 | 参数量 | 选中周期 | TEST ACC (%) | TEST BCE | 相对 R0 (pp) | 95% CI (pp) |',
+        (
+            '| 表示 | 参数量 | 选中周期 | TEST ACC (%) | TEST BCE | '
+            f'相对 {baseline_mode} (pp) | 95% CI (pp) |'
+        ),
         '|---|---:|---:|---:|---:|---:|---|',
     ]
 
@@ -369,10 +378,10 @@ def render_report(saved: Record, cfg: Config) -> str:
         params = models[model_slot(cipher, mode)]['parameter_count']
         acc_pct = 100.0 * float(score['accuracy'])
         bce_val = float(score['bce'])
-        if mode == 'R0':
+        if mode == baseline_mode:
             delta_str, ci_str = '0.0000', '基准'
         else:
-            pair = pairwise[f'{mode}_minus_R0']
+            pair = pairwise[f'{mode}_minus_{baseline_mode}']
             lo, hi = pair['accuracy_pp_ci95']
             delta_str = f"{float(pair['accuracy_pp']):+.4f}"
             ci_str = f'[{float(lo):+.4f}, {float(hi):+.4f}]'

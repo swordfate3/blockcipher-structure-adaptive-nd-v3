@@ -287,7 +287,7 @@ def _install_fake_runtime(
     counters = {'device_calls': 0, 'test_predicts': 0}
 
     def fake_oracle(state: Any, keys: Any, rounds: int) -> Any:
-        return np.bitwise_xor(state, keys[:, : state.shape[1]] ^ np.uint32(rounds))
+        return np.bitwise_xor(state, keys[:, : state.shape[1]] ^ state.dtype.type(rounds))
 
     def fake_device_check() -> dict[str, object]:
         counters['device_calls'] += 1
@@ -953,3 +953,191 @@ def test_mlp_cli_full_success_and_verify_saved_tamper(
             meta,
             'cpu',
         )
+
+
+PROSPECTIVE_4X16_CONFIG_DIR = ROOT / 'configs' / 'cross-rep-4x16'
+
+
+def test_r2_4x16_encoding_and_identity() -> None:
+    import torch
+    from cipher_lab_plugins.cross_rep import representations
+
+    rng = np.random.default_rng(261224)
+    raw = rng.integers(0, 2, size=(5, 1, 2, 64), dtype=np.int64).astype(np.float32)
+    bits = torch.from_numpy(raw)
+    r0p = representations.encode_representation(bits, 'R0+')
+    r4x16 = representations.encode_representation(bits, 'R2_4x16')
+
+    assert tuple(r4x16.shape) == (5, 12, 16)
+    assert r4x16.dtype == torch.float32
+    # Exact channel layout: 4x16 words of C, 4x16 words of C', 4x16 words of C^C'.
+    c_np = raw[:, 0, 0]
+    cp_np = raw[:, 0, 1]
+    d_np = (c_np != cp_np).astype(np.float32)
+    for w in range(4):
+        sl = slice(16 * w, 16 * (w + 1))
+        np.testing.assert_array_equal(r4x16[:, w, :].numpy(), c_np[:, sl])
+        np.testing.assert_array_equal(r4x16[:, 4 + w, :].numpy(), cp_np[:, sl])
+        np.testing.assert_array_equal(r4x16[:, 8 + w, :].numpy(), d_np[:, sl])
+    # Flattened 192-bit vector matches R0+ exactly (pure coordinate equivalence for MLP).
+    np.testing.assert_array_equal(
+        r4x16.reshape(5, 192).numpy(), r0p.reshape(5, 192).numpy()
+    )
+
+    ident = representations.representation_identity('R2_4x16')
+    assert ident['kind'] == 'R2_4x16'
+    assert ident['shape'] == [12, 16]
+    assert ident['explicit_xor'] is True
+    assert len(ident['sha256']) == 64
+
+    with pytest.raises(ValueError, match='UNEXPECTED_REPRESENTATION_PARAMETERS'):
+        representations.encode_representation(
+            bits, 'R2_4x16', permutation=representations.column_scan_permutation()
+        )
+    with pytest.raises(ValueError, match='UNEXPECTED_REPRESENTATION_PARAMETERS'):
+        representations.encode_representation(bits, 'R2_4x16', rotations=(1, 8, 2))
+
+
+def test_prospective_4x16_configs_and_whitelists() -> None:
+    from cipher_lab_plugins.cross_rep import config
+
+    expected = (
+        ('skinny-r7.json', config.PROSPECTIVE_4X16_METHOD, 'SKINNY', 7),
+        ('cham-r25.json', config.PROSPECTIVE_4X16_METHOD, 'CHAM', 25),
+        ('skinny-r7-mlp.json', config.PROSPECTIVE_4X16_MLP_METHOD, 'SKINNY', 7),
+        ('cham-r25-mlp.json', config.PROSPECTIVE_4X16_MLP_METHOD, 'CHAM', 25),
+    )
+    for filename, method, cipher, rounds in expected:
+        cfg = config.load_config(PROSPECTIVE_4X16_CONFIG_DIR / filename)
+        assert cfg.method == cfg.namespace == method
+        assert cfg.cipher == cipher
+        assert cfg.rounds == rounds
+        assert cfg.modes == ('R0+', 'R2', 'R2_4x16')
+        assert cfg.train == 9_000_000
+        assert cfg.dev == 1_000_000
+        assert cfg.test == 262_144
+        assert cfg.epochs == 10
+
+    # Reject wrong cipher or wrong mode tuple under official 4x16 methods.
+    base = json.loads((PROSPECTIVE_4X16_CONFIG_DIR / 'cham-r25.json').read_text(encoding='utf-8'))
+    bad_cipher = dict(base, cipher='SPECK', rounds=7)
+    with pytest.raises(ValueError, match='INVALID_CROSS_REP_OFFICIAL_BUDGET'):
+        config.parse(bad_cipher)
+    bad_modes = dict(base, modes=['R0', 'R0+', 'R1', 'R2', 'R3'])
+    with pytest.raises(ValueError, match='INVALID_CROSS_REP_MODES'):
+        config.parse(bad_modes)
+
+
+def test_prospective_4x16_parameter_counts_and_shared_trunk() -> None:
+    from cipher_lab_plugins.cross_rep import config, model, training
+
+    shapes = ((3, 64), (6, 32), (12, 16))
+    modes_4x16: tuple[config.RepMode, ...] = ('R0+', 'R2', 'R2_4x16')
+    res_models = [model.UnifiedRepResNet(channels_in=ch, length=ln) for ch, ln in shapes]
+    for idx, (m_inst, mode, exp_params) in enumerate(
+        zip(res_models, modes_4x16, (108_697, 109_425, 110_881), strict=True)
+    ):
+        m_inst.initialize_paired(shared_seed=26122461, adapter_seed=26122461 + 1000 + idx)
+        assert m_inst.parameter_count() == exp_params
+        assert (
+            training.expected_parameter_count(mode, config.PROSPECTIVE_4X16_METHOD)
+            == exp_params
+        )
+    assert len({m.trunk_readout_sha256() for m in res_models}) == 1
+
+    mlp_models = [model.UnifiedRepMLP(channels_in=ch, length=ln) for ch, ln in shapes]
+    for idx, (mlp_inst, mode) in enumerate(zip(mlp_models, modes_4x16, strict=True)):
+        mlp_inst.initialize_paired(shared_seed=26122461, adapter_seed=26122461 + 1000 + idx)
+        assert mlp_inst.parameter_count() == 106_785
+        assert (
+            training.expected_parameter_count(mode, config.PROSPECTIVE_4X16_MLP_METHOD)
+            == 106_785
+        )
+    assert len({m.trunk_readout_sha256() for m in mlp_models}) == 1
+
+
+@pytest.mark.parametrize(
+    ('filename', 'run_id', 'exp_arch', 'exp_4x16_params'),
+    [
+        ('skinny-r7.json', 'cross-rep-4x16-resnet-ok', 'unified-rep-resnet-v1', 110_881),
+        ('cham-r25-mlp.json', 'cross-rep-4x16-mlp-ok', 'unified-rep-mlp-v1', 106_785),
+    ],
+)
+def test_prospective_4x16_end_to_end_and_report(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    filename: str,
+    run_id: str,
+    exp_arch: str,
+    exp_4x16_params: int,
+) -> None:
+    import secrets
+
+    import torch
+    from cipher_lab_plugins.cross_rep import application, config, report
+    from cipher_lab_plugins.innovation1 import resources
+
+    from cipher_lab.artifacts import read_saved
+
+    monkeypatch.setattr(resources, 'production_rss_bytes', lambda: 1024)
+    raw = json.loads((PROSPECTIVE_4X16_CONFIG_DIR / filename).read_text(encoding='utf-8'))
+    cfg = replace(
+        config.parse(raw),
+        device='cuda:0',
+        train=4,
+        dev=4,
+        test=4,
+        batch=2,
+        eval_batch=2,
+        epochs=2,
+    )
+
+    monkeypatch.setattr(application, 'load_config', lambda _p: cfg)
+    monkeypatch.setattr(secrets, 'token_bytes', lambda n: bytes(range(n)))
+    monkeypatch.setattr(application, 'validate_output_root', lambda p, **_kw: p)
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: False)
+    monkeypatch.setattr(
+        torch.cuda, 'get_device_properties', lambda _d: Mock(total_memory=48 * 1024**3)
+    )
+    monkeypatch.setattr(torch.cuda, 'set_per_process_memory_fraction', lambda _f, _d: None)
+    monkeypatch.setattr(torch.nn.Module, 'to', lambda self, *_a, **_kw: self)
+    orig_tensor = torch.tensor
+
+    def cpu_tensor(data: Any, *args: Any, **kwargs: Any) -> Any:
+        kwargs['device'] = 'cpu'
+        return orig_tensor(data, *args, **kwargs)
+
+    monkeypatch.setattr(torch, 'tensor', cpu_tensor)
+    _install_fake_runtime(monkeypatch)
+
+    rc = application.main([
+        'run',
+        '--config',
+        str(PROSPECTIVE_4X16_CONFIG_DIR / filename),
+        '--root',
+        str(tmp_path),
+        '--id',
+        run_id,
+    ])
+    assert rc == 0
+    assert 'CROSS_REP_FINAL_BUDGET_OK' in capsys.readouterr().out
+
+    saved = read_saved(tmp_path, run_id)
+    assert saved['status'] == 'SUCCEEDED'
+    report.verify_saved(saved, cfg)
+
+    summary = saved['summary']
+    assert isinstance(summary, dict)
+    slot_4x16 = config.model_slot(cfg.cipher, 'R2_4x16')
+    assert summary['models'][slot_4x16]['architecture'] == exp_arch
+    assert summary['models'][slot_4x16]['parameter_count'] == exp_4x16_params
+    assert summary['models'][slot_4x16]['input_shape'] == [12, 16]
+    assert set(summary['test'][cfg.cipher]['pairwise'].keys()) == {
+        'R2_minus_R0+',
+        'R2_4x16_minus_R0+',
+        'R2_4x16_minus_R2',
+    }
+    md_text = (tmp_path / 'result' / run_id / 'report.md').read_text(encoding='utf-8')
+    assert '相对 R0+ (pp)' in md_text
+    assert 'R2_4x16_minus_R2' in md_text
