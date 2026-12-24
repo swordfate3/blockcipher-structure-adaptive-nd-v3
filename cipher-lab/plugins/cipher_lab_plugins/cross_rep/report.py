@@ -62,7 +62,9 @@ def verify_saved(saved: Record, cfg: Config) -> None:
         raise ValueError('CROSS_REP_RECIPE_MISMATCH')
 
     verify_final_counts(cfg, counts)
-    device_gate.validate_record(summary.get('admission'))
+    admission = summary.get('admission')
+    device_gate.validate_record(admission)
+    assert isinstance(admission, dict)
 
     saved_run_id = saved.get('run_id')
     expected_recipe_sha = sha256(canonical(cfg.to_dict()).encode('ascii')).hexdigest()
@@ -120,7 +122,9 @@ def verify_saved(saved: Record, cfg: Config) -> None:
         ref = f'model/{slot}.pt'
         device_gate.validate_record(device_checks[index])
         device_gate.validate_record(fit.get('device_check'))
-        if fit.get('device_check') != device_checks[index]:
+        if (fit.get('device_check') != device_checks[index]
+                or device_checks[index]['physical_index'] != admission['physical_index']
+                or device_checks[index]['uuid'] != admission['uuid']):
             raise ValueError('CROSS_REP_DEVICE_CHECK_MISMATCH')
 
         graph = models.get(slot)

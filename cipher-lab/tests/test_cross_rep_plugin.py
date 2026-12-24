@@ -235,6 +235,68 @@ def test_device_gate_allows_verified_desktop_and_rejects_python(
             device_gate.check_device()
 
 
+def test_device_gate_allows_gpu1_and_windows_pid4_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from cipher_lab_plugins.cross_rep import device_gate
+
+    gpu1_uuid = 'GPU-f80e8056-5b1a-a0c7-9b34-fb86b20206d5'
+    monkeypatch.setenv('CUDA_VISIBLE_DEVICES', gpu1_uuid)
+
+    def make_runner(idx: int, uuid: str, free_mib: int, util: int, apps: list[str]) -> Any:
+        def fake_run(cmd: list[str], **_kw: Any) -> Any:
+            assert cmd[1:3] == ['-i', str(idx)]
+            if '--query-gpu=' in cmd[3]:
+                stdout = f'{idx}, {uuid}, {free_mib}, {util}\n'
+            else:
+                stdout = '\n'.join(apps) + ('\n' if apps else '')
+            return SimpleNamespace(returncode=0, stdout=stdout, stderr='')
+
+        return fake_run
+
+    gpu1_apps = [
+        f'{gpu1_uuid}, 4, [Insufficient Permissions]',
+        f'{gpu1_uuid}, 12748, C:\\Windows\\explorer.exe',
+        f'{gpu1_uuid}, 5296, '
+        r'C:\Windows\SystemApps\Microsoft.LockApp_cw5n1h2txyewy\LockApp.exe',
+        f'{gpu1_uuid}, 26968, '
+        r'C:\Windows\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\TextInputHost.exe',
+        f'{gpu1_uuid}, 28496, C:\\Windows\\System32\\LogonUI.exe',
+    ]
+    monkeypatch.setattr(subprocess, 'run', make_runner(1, gpu1_uuid, 48370, 0, gpu1_apps))
+    rec = device_gate.check_device()
+    assert rec == {
+        'physical_index': 1,
+        'uuid': gpu1_uuid,
+        'free_mib': 48370,
+        'utilization_pct': 0,
+    }
+
+    # Non-PID-4 [Insufficient Permissions] and unknown compute processes must be rejected.
+    bad_pid = gpu1_apps + [f'{gpu1_uuid}, 9999, [Insufficient Permissions]']
+    bad_python = gpu1_apps + [f'{gpu1_uuid}, 59376, C:\\Python313\\python.exe']
+    for apps in (bad_pid, bad_python):
+        monkeypatch.setattr(subprocess, 'run', make_runner(1, gpu1_uuid, 48370, 0, apps))
+        with pytest.raises(RuntimeError, match='CROSS_REP_DEVICE_DENIED'):
+            device_gate.check_device()
+
+    # Mismatched physical_index / uuid pair must be rejected by validate_record.
+    with pytest.raises(ValueError, match='INVALID_CROSS_REP_DEVICE_RECORD'):
+        device_gate.validate_record({
+            'physical_index': 0,
+            'uuid': gpu1_uuid,
+            'free_mib': 48370,
+            'utilization_pct': 0,
+        })
+
+    # Unknown GPU UUID in CUDA_VISIBLE_DEVICES must be rejected.
+    monkeypatch.setenv('CUDA_VISIBLE_DEVICES', 'GPU-00000000-0000-0000-0000-000000000000')
+    with pytest.raises(RuntimeError, match='CROSS_REP_DEVICE_DENIED'):
+        device_gate.check_device()
+
+
 def test_scalar_oracle_adapter_word_packing_and_key_masks() -> None:
     from cipher_lab_plugins.cross_rep.oracles import _scalar_word_adapter
 
