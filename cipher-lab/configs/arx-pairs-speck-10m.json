@@ -1,0 +1,21 @@
+{
+  "method": "arx-pairs-src-v1",
+  "namespace": "arx-pairs-src-v1",
+  "ciphers": ["SPECK"],
+  "train": 9000000,
+  "dev": 1000000,
+  "test": 262144,
+  "epochs": 10,
+  "batch": 5000,
+  "eval_batch": 4096,
+  "init_seed": 26120411,
+  "sample_seed": 26120421,
+  "shuffle_seed": 26120431,
+  "lr": 0.001,
+  "device": "cuda:0",
+  "wall_seconds": 28800.0,
+  "cpu_seconds": 57600.0,
+  "rss_bytes": 8589934592,
+  "output_bytes": 2147483648,
+  "cuda_bytes": 21474836480
+}

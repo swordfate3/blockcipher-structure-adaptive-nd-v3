@@ -2,15 +2,23 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import PurePath, PureWindowsPath
-from typing import Any
+from typing import Any, cast
 
 from cipher_lab.config import Policy
 from cipher_lab.execution import Clocks
 from cipher_lab.training.early_stopping import Settings
 
-from ..config import TASKS, Recipe, Resources, Task, Training, canonical, validate_run_id
+from ..config import (
+    TASKS,
+    Recipe,
+    Resources,
+    Task,
+    Training,
+    canonical,
+    validate_run_id,
+)
 from ..contracts import MAX_CHECKPOINT
 from ..layout_probe.config import FIXED_BCE, FIXED_MSE, FilePin, PoolSource
 from ..layout_probe.config import SEEDS as SKINNY_SEEDS
@@ -50,10 +58,8 @@ class FourSingleRecipe(SingleRecipe):
     def streams(self) -> Recipe:
         return replace(ARCHITECTURE, namespace=self.namespace, tasks=self.tasks)
 
-    def to_dict(self) -> dict[str, Any]:
+    def _common_dict(self) -> dict[str, Any]:
         tr = self.training
-        if self.skinny_source is None:
-            raise ValueError('POOL_SOURCE_REQUIRED')
         model = asdict(ARCHITECTURE.model)
         del model['dedicated']
         model['suffix_kernels'] = list(model['suffix_kernels'])
@@ -69,13 +75,19 @@ class FourSingleRecipe(SingleRecipe):
                     model=model, optimizer=optimizer, seeds=seeds,
                     selection=dict(metric='equal-macro-dev-bce', ties='earliest',
                                    interval='epoch-end', early_stopping=False,
-                                   test='after-one-persisted-strict-best-reload'),
-                    data={**{t.cipher: dict(protocol='fresh-fixed-stratified-90-10-v1',
+                                   test='after-one-persisted-strict-best-reload'))
+
+    def to_dict(self) -> dict[str, Any]:
+        if self.skinny_source is None:
+            raise ValueError('POOL_SOURCE_REQUIRED')
+        value = self._common_dict()
+        value['data'] = {**{t.cipher: dict(protocol='fresh-fixed-stratified-90-10-v1',
                               namespace=self.namespace) for t in self.tasks[:-1]},
                           'SKINNY': dict(protocol='reuse-fixed-stratified-90-10-v1',
                               source=asdict(self.skinny_source), namespace=FIXED_MSE.namespace,
                               shuffle_namespace=FIXED_BCE.shuffle_namespace,
-                              shuffle_seed=SKINNY_SEEDS.shuffle)})
+                              shuffle_seed=SKINNY_SEEDS.shuffle)}
+        return value
 
 
 FOUR_SINGLE = FourSingleRecipe()
@@ -127,7 +139,28 @@ def validate_replay_root(root: PurePath) -> None:
 
 
 def official(recipe: FourSingleRecipe, run_id: str) -> FourSingleRecipe:
+    from ..speck_compare.config import CompareRecipe
+    from ..speck_compare.config import official as official_compare
+    from .interleave_config import InterleaveRecipe
+    from .interleave_config import official as official_interleave
+    from .speck_config import SpeckRecipe
+    from .speck_config import official as official_speck
+    from .speck_curriculum_config import SpeckCurriculumRecipe
+    from .speck_curriculum_config import official as official_curriculum
+    from .speck_tuning_config import SpeckTuningRecipe
+    from .speck_tuning_config import official as official_tuning
+
     validate_run_id(run_id)
+    if isinstance(recipe, CompareRecipe):
+        return official_compare(recipe, run_id)
+    if isinstance(recipe, SpeckTuningRecipe):
+        return official_tuning(recipe, run_id)
+    if isinstance(recipe, SpeckCurriculumRecipe):
+        return official_curriculum(recipe, run_id)
+    if isinstance(recipe, SpeckRecipe):
+        return official_speck(recipe, run_id)
+    if isinstance(recipe, InterleaveRecipe):
+        return official_interleave(recipe, run_id)
     if isinstance(recipe, ReplayRecipe):
         if (run_id != REPLAY_ID or type(recipe) is not ReplayRecipe or recipe != FOUR_SINGLE_50
                 or canonical(recipe.to_dict()) != canonical(FOUR_SINGLE_50.to_dict())):
@@ -143,13 +176,34 @@ def official(recipe: FourSingleRecipe, run_id: str) -> FourSingleRecipe:
 
 
 def estimate(recipe: FourSingleRecipe) -> dict[str, int]:
+    from ..speck_compare.config import CompareRecipe
+    from ..speck_compare.config import estimate as estimate_compare
+    from .speck_config import SPECK_RECIPES, SpeckRecipe
+    from .speck_curriculum_config import SpeckCurriculumRecipe
+    from .speck_curriculum_config import estimate as estimate_curriculum
+    from .speck_tuning_config import SpeckTuningRecipe
+    from .speck_tuning_config import estimate as estimate_tuning
+
+    if isinstance(recipe, CompareRecipe):
+        return estimate_compare(recipe)
+    if isinstance(recipe, SpeckTuningRecipe):
+        return estimate_tuning(recipe)
+    if isinstance(recipe, SpeckCurriculumRecipe):
+        return estimate_curriculum(recipe)
     n = single_estimate(recipe)  # shared geometry validation (including stratified 90/10)
-    if recipe.tasks != TASKS or recipe.skinny_source is None:
+    speck = type(recipe) is SpeckRecipe
+    if speck:
+        if (recipe.tasks not in tuple(item.tasks for item in SPECK_RECIPES)
+                or recipe.skinny_source is not None):
+            raise ValueError('POOL_RECIPE')
+    elif recipe.tasks != TASKS or recipe.skinny_source is None:
         raise ValueError('POOL_RECIPE')
     cycles = n['cycles']
     tr = recipe.training
     replay = isinstance(recipe, ReplayRecipe)
-    tasks, fresh = len(TASKS), 0 if replay else len(TASKS) - 1
+    tasks = len(recipe.tasks)
+    fresh = (int(cast(SpeckRecipe, recipe).pool_source is None) if speck
+             else 0 if replay else tasks - 1)
     pool = n['pool_groups']
     fresh_blocks, test_blocks = 2 * fresh * pool, 2 * tasks * tr.test_groups
     if replay:
@@ -175,9 +229,11 @@ def estimate(recipe: FourSingleRecipe) -> dict[str, int]:
                 artifact_peak_bound_bytes=output)
 
 
-def make_policy(recipe: FourSingleRecipe, clocks: Clocks) -> Policy:
+def make_policy(recipe: FourSingleRecipe, clocks: Clocks, *,
+                started_at: datetime | None = None) -> Policy:
     n, limits = estimate(recipe), recipe.resources
-    deadline = clocks.utc() + timedelta(seconds=limits.wall_seconds)
+    deadline = (started_at if started_at is not None else clocks.utc()) + timedelta(
+        seconds=limits.wall_seconds)
     return Policy(2, limits.wall_seconds, limits.cpu_seconds, deadline.isoformat(),
                   n['real_blocks'], 0, limits.rss_bytes, limits.artifact_bytes,
                   n['optimizer_updates'], n['forward_rows'])

@@ -45,6 +45,347 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src:plugins /workspace/.venv/bin/python -m 
 |`cipher_lab_plugins.speck_study.cli`|check / run；无 evaluate 子命令|`configs/speck-study-paper.json`；run 仅 speck-study，须现场门禁|
 |`cipher_lab_plugins.integral_search.cli`|check / run；无 evaluate 子命令|`configs/integral-search.json` / `integral-search-k18k20.json`；demo/simon|
 |`cipher_lab_plugins.innovation1.cli`|check / run|三份冻结配方，见下文创新1；run 显式 GPU UUID 与新 ID|
+|`cipher_lab_plugins.arx_pairs.application`|check / run|`configs/arx-pairs.json`；新 namespace `arx-pairs-src-v1`，run 必须显式 `--root --id`|
+|`cipher_lab_plugins.arx_pairs.application`|check / run；method=`card-m-pairs-src-v1`|`configs/card-m-lea.json`；仅 LEA 静态未来能力，非运行授权；同名 namespace 新 ID|
+
+Card-M 静态检查：`python -m cipher_lab check --plugin cipher_lab_plugins.arx_pairs.application --config configs/card-m-lea.json`。
+复用原 SharedM 的 public13 / 三入口九槽 / M 主干，单对 raw 全宽输入，每 cipher 独立单模型；不是 ARX 两臂对照。
+配置必须显式选择 LEA/LED 有序非空子集；LEA 默认 r10 与原差分，仅 Card-M 且选中 LEA 时可显式给出整数 `lea_rounds=10/11`（拒绝 bool/float），未指定时旧保存配方不增加字段，旧 ARX TASKS 的 LEA r10 不变。LED 必须显式给出 `led_rounds`（1..48）与非零四 uint16 `led_difference`，没有默认或正式 LED 科学配方。
+旧 `configs/card-m-lea.json` 保持百万 TRAIN 的静态未来能力。新增完整配方 `configs/card-m-lea-r10-10m.json` / `configs/card-m-lea-r11-10m.json`：各 TRAIN9M/DEV1M/TEST262144、10epoch、batch5000、eval4096，单模型18000updates/20524288real blocks/100262144forward rows；init/sample/shuffle seeds 分别为26120611/26120621/26120631及26120612/26120622/26120632。两项独立初始化与面板，无迁移/共享旧权重，差值不是纯同面板轮数消融；LEA128/128 原算术字差分保持 `(0x80000000,0x80000000,0x80000000,0x80000004)`。
+本次 Task1 仅 fake 工程接线和静态验证，未执行数值门禁或训练，科学数值与资源能力仍未验证。两轮正式训练虽已获用户后续执行批准，仍由 parent 独占 review/门禁/启动，不由配置或示例自动执行；不扩大到 LED、旧 ARX gate、额外 fit 或安装。
+独立待审节点 `tests/test_card_m_lea_gate.py::test_card_m_lea_numeric_gate` 显式标记 science，默认排除；仅 parent review 后单次 CPU FP32/1线程/CUDA隐藏调用，不加载 `plugin_isolation`（其全局 poison 不放行此 gate），不使用旧 ARX 授权 fixture。该节点实际原 SharedM/SPEC、raw pair1、LEA128 全宽、public13/三张128×9固定表；r10/r11各batch2人工确定 bit/label、各1更新，每项 step/post-update/post-reload 共3次forward，总2更新/12rows。只做内存codec严格原实例加载/固定表独立clone/逐值及输出exact验证、有限非零梯度与参数变化；技术import bootstrap仅fake字节，CPU accelerator路由不探测CUDA，无密码/私有熵/RSS/科学随机数据。协作wall/CPU各300s，不是OS硬限；失败停，不重跑。准备此节点不等于调用许可已花费。
+报告只读已存单模式 TEST 与 DEV/在线 TRAIN 曲线，缺失 UNKNOWN；缩减轮/local adaptation 与每 pair 独立 key 的限制不省略，无 ARX 晋级门槛。
+
+### PRESENT7 / SKINNY8 原始输入 ResNet（Task1 工程接线）
+
+显式入口 `cipher_lab_plugins.arx_pairs.application`，新 method/namespace
+`spn-resnet-pairs-src-v1`，配置 `configs/resnet-present-r7-matched.json` /
+`configs/resnet-skinny-r8-matched.json`。每份只选一个 cipher：PRESENT64/80 r7 Δ0xD00000
+或 SKINNY64/64 r8 Δ0x2000。原 `WordResNet(block_words=2)`，raw MSB0 C0/C1 → 4×32，
+85025 参数，不做 XOR/P permutation/SKINNY backstep；24 BN buffers 全部参与严格 checkpoint。
+TRAIN9M/DEV1M/TEST262144、10 epochs、batch5000/eval4096，各18000 updates，零新密码块。
+仅三个既有 source 字段固定 M 根/ID/SHA；A/K 根从 SHA 绑定的 M provenance 派生并核固定
+ID/SHA/bytes，不新增 Config 字段。启动只读 M/A JSON（SKINNY 另读 K，历史 RUNNING+READY
+有效），所选原面板到 split 边界才解码，TEST 在原实例 strict best reload/freeze 后才读。
+不打开旧权重/logits 或 M 的 rescored TEST NPZ，不每 batch 做源 IO。
+纯 saved 三文件报告保留 M-baseline 与曲线；历史 M 是四密码 joint、18 epochs 完成、
+epoch10 选中、30-epoch cosine，SKINNY 使用 public backstep，故是 **non-matched-budget
+exploratory / not blind**，不是匹配预算确认。两项未来独立 fit 已获用户批准，但本次只运行
+人工 NPZ/fake NN/构造与 state 检查；未执行真实 forward/update、历史 NPZ 解码、
+密码/私有熵/RSS/GPU 或 science gate。parent 单独负责后续 review/唯一数值门禁与启动。
+
+### SPECK64/128 r8 原始单对 ResNet（仅本地工程接线）
+
+显式入口 `cipher_lab_plugins.arx_pairs.application`，新 method/namespace
+`speck-resnet-pairs-src-v1`，配置 `configs/resnet-speck-r8-matched.json`。
+仅 SPECK64/128 前8轮 Δ(0x80,0x80000000)、word_bits32；原 ARX TASKS 的 SPECK r7 不变。
+单个原 `WordResNet(block_words=2)` / 85025 参数，从头初始化，不加载7轮或历史M权重。
+完整64位 raw C0/C1 MSB0 → 4×32；无 XOR、倒轮、teacher、secret feature、gather 或专属接线。
+图身份 `author-resnet-connected-speck-v1`；原 initialized_network/make_optimizer/train_step、
+原训练循环／24个mutable BN buffers／最低DEV BCE最早tie／原实例持久strict reload、freeze、
+late TEST 路径不变，SPECK shuffle域固定0。
+
+TRAIN9M/DEV1M/TEST262144、10epochs、batch5000/eval512，init/sample/shuffle为
+26111741/26111742/26111743，sample仅源身份，不生成数据。单fit18000updates/
+100262144forward rows，新增real blocks/null words均0。原Adam eps1e-8、beta(.9,.999)、
+weight_decay0、amsgradFalse、clip1，逐更新cosine .001→.0001，FP32/TF32off。
+wall28800s/CPU57600s/RSS8GiB/output2GiB/CUDA20GiB仅合作预算，非资源实测或OS硬限。
+
+只复用三个既有source字段，固定根
+`G:\lxy\shared-m-cipher-nd-runs\20261130-speck64-single-pair-r8-diffalign-01`、
+ID `innovation1-speck64-single-pair-r8-diffalign-20261130-01`、run.json38954B/SHA
+`df41369af222589eaa0305fc4a030b0a1823c6c946aab0e19d419f16addd9502`。
+`SpnSavedPanels` 的窄分支只读该JSON，不依赖其他A/K/M档案，不读源model/payload；
+claim前拒绝源目标相同／父子／ID alias及所选路径reparse。
+源 `dataset/{split}-SPECK.npz` 每split延迟读取、核SHA/bytes/schema1全metadata/shape/
+平衡标签/DEV顺序/digest；输出保留原bytes到 `dataset/SPECK-{split}.npz`。
+同pair同key、pair间独立128-bit key，负类独立明文真实加密。旧TEST logits.npy仅opaque bytes，
+不打开或利用；TEST在新best严格重载freeze后才读。旧M只从JSON抄ACC50.03128051757812%/
+BCE.6931540623011729及曲线：它是单SPECK8、1087509参数、10epoch、best4，不是ResNet或四任务M。
+
+纯saved三文件报告复用 `render_spn_resnet_pairs`。这是matched-input / **non-matched-budget
+exploratory / not blind**，TEST previously observed；单初始化，旧M架构和执行版本不同。
+7/8轮数据不同，不是逐样本配对升轮消融；文献差分/渐进协议/预算不同，不称SOTA、每key保证、
+真实系统或全轮破解。本任务仅人工NPZ/fake NN/static已测，不验证数值、GPU/RSS/native Windows，
+不增加CPU训练门禁。parent负责独立review/fresh/发布与唯一正式运行；配置/示例不构成启动授权。
+
+静态命令（本目录，`PYTHONPATH=src:plugins`）：
+```sh
+python -B -m cipher_lab check --plugin cipher_lab_plugins.arx_pairs.application --config configs/resnet-speck-r8-matched.json
+```
+后续仅parent获准native owner可执行相同入口的 `run --config configs/resnet-speck-r8-matched.json
+--root 'G:\lxy\shared-m-cipher-nd-runs\20261208-resnet-speck-r8-01'
+--id speck-resnet-pairs-src-v1-speck-r8-20261208-01`；本任务不执行它，无自动retry/evaluate。
+
+### SPECK64/128 ResNet 4→8 连续课程（仅人工工程验证）
+
+有限 method/namespace `speck-resnet-curriculum-src-v1`，配置
+`configs/resnet-speck-r4-r8-curriculum.json`，仍用原 CLI/plugin 和同一训练循环。
+固定前4→5→6→7→8轮、Δ(128,2147483648)，同一个原 `WordResNet(2)` / 85025 参数，
+仅 r4 初始化；每阶段完整10 epochs，用本阶段完整 DEV BCE 严格最小、平局最早选优。
+阶段末从**新 run 自有注册 checkpoint** strict reload 全参数和全部24 BN buffers，
+保留同一 Parameter/buffer 对象；下阶段 fresh Adam、cosine .001→.0001 重启，
+不继承 Adam moments。r4..7 不 freeze、不生成/读取 TEST，r8 best 重载后才 eval/freeze，
+仅最终 r8 TEST 一次。没有教师、历史权重、额外秘密特征或蒸馏。
+
+每阶段 TRAIN9M/DEV1M，batch5000/eval512；唯一 r8 TEST262144。
+正式静态上界 **90000 updates / 500262144 forward rows / 20000000 new real blocks /
+null0**，50次完整 DEV 选择机会。仅 r4 调用原平衡 pair sampler，TRAIN/DEV 分域
+`[sample_seed,4,split_index]`；各阶段 shuffle `[shuffle_seed,round,epoch]`。
+r4 保存原7成员简单NPZ，r5..8原字节按 `dataset/SPECK-rN-split.npz` 保存，
+checkpoint 为 `SPECK-rN-resnet-best`，身份含 stage/task/upstream selected SHA。
+
+新 `curriculum_panels.py` 只绑定固定 r5/r6（20261201 curriculum JSON，schema2 metadata）
+和 r7（20261201 single-pair JSON，schema1 metadata）TRAIN/DEV；r8以
+`dataclasses.replace` 成 scratch config **仅作面板身份**组合原 `SpnSavedPanels`。
+绑定只读 pinned JSON，不打开源模型、低轮 TEST 或 logits；split 按需核原 bytes/SHA、
+metadata、轮数/差分、形状、标签和 digest，复用原严格 decoder。缺失/不符立即停止，
+不回退采样、不写源。仅支持固定普通 G: 兄弟根；拒绝 reparse/已知alias，
+不声称解决任意 SUBST 等路径别名。静态 check 不访问源或探测设备：
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src:plugins \
+python -B -m cipher_lab check --plugin cipher_lab_plugins.arx_pairs.application --config configs/resnet-speck-r4-r8-curriculum.json
+```
+
+`run` 是同一已实现入口，但本地开发不执行；正式训练须由 parent 独立放行。
+纯保存报告 `render_speck_curriculum` 显示五阶段曲线、选优/继承链、实际计数和最终 TEST，
+缺失/中断为 UNKNOWN 而非0。已存 scratch49.9614715576%仅上下文比较，
+额外40 epochs低轮训练并非预算匹配、盲确认或论文复现；TEST previously observed。
+单seed/合成数据/缩减轮数不外推现实破解或跨key保证。人工fake验证不证明NN/cipher数值、
+GPU/RSS/Windows能力；不自动retry、扩采样、重算历史指标或 evaluate。
+
+### SPECK64/128 r7 公开关系三臂实验
+
+`public-relations-resnet-src-v1` 使用 `configs/public-relations-speck-r7.json`。
+固定 Δ(0x80,0x80000000)，每个样本为一对密文。A 是原始 WordResNet（85025 参数），
+B/C 分别加入正确和固定错接线的公开关系分支（各 86017 参数）。三臂各从头初始化一次，
+共用 seed、TRAIN/DEV/TEST 面板和每 epoch 全池洗牌行序。每臂 10 epochs，batch5000、
+eval512，Adam update-cosine .001→.0001。完整 DEV BCE 严格最小者入选，平局取最早；
+三个原模型各严格回读自有 checkpoint（含全部 24 个 BN 缓冲区）并冻结后才打开 TEST。
+
+`SpnSavedPanels` 绑定独立的 r7 diffalign 固定 owner JSON，按 split 校验原 bytes/SHA、
+schema1 元数据、C/y 形状和 digest。只有实际执行时才读取各 split，旧 TEST logits 原样
+保留为不解析的成员。TRAIN9M/DEV1M/TEST262144，正式预算 **54000 updates / 300786432
+forward rows / 0 new cipher blocks / 0 null words**。支持普通 G: 兄弟根，拒绝已知别名与
+reparse，任意 SUBST 别名仍超出覆盖范围。
+
+在 `cipher-lab` 目录执行静态检查：
+
+```sh
+PYTHONPATH=src:plugins python -B -m cipher_lab check --plugin cipher_lab_plugins.arx_pairs.application --config configs/public-relations-speck-r7.json
+```
+
+正式 `run` 由 parent 独立放行后在原生训练机通过同一 CLI 启动：
+
+```powershell
+python -B -m cipher_lab run --plugin cipher_lab_plugins.arx_pairs.application `
+  --config configs/public-relations-speck-r7.json `
+  --root 'G:\lxy\shared-m-cipher-nd-runs\20261209-public-relations-speck-r7-01' `
+  --id public-relations-resnet-src-v1-speck-r7-20261209-01
+```
+
+`render_public_relations` 从保存记录呈现三臂 TEST、B-A/B-C 配对指标和完整 DEV 曲线。
+历史 71.1319% 仅供非匹配背景参考。TEST 已观察，单 seed 的缩减轮合成实验仅供探索。
+当前完成的是本地人工数据和静态接线验证。正式数值、训练、GPU 与原生 Windows 路径实测
+留待 parent，运行入口没有自动重试或追加 evaluate。
+
+### SPECK r7 / PRESENT r7 / SKINNY r8 typed public relations（v2）
+
+`public-relations-resnet-src-v2` 使用三份独立配置 `configs/typed-relations-speck-r7.json`、
+`configs/typed-relations-present-r7.json`、`configs/typed-relations-skinny-r8.json`。每份配置
+运行一个算法的 A（raw WordResNet，85025 参数）、B（正确公开关系）和 C（在 64 位块上
+反转有效源位置）。B/C 各 86401 参数。三臂各自从头初始化，算法内共用 seed、面板和每
+epoch 行序。选最低完整 DEV BCE，平局取最早。三个原实例严格回读各自入选状态（各 24 个
+可变 BN 缓冲区，B/C 各校验 6 个固定缓冲区）并冻结后，才显式读取一次 TEST 面板。
+
+每次命令的配方为 TRAIN9M/DEV1M/TEST262144、10 epochs、batch5000/eval512、FP32/TF32off，
+Adam update-cosine .001→.0001。预算 **54000 updates / 300786432 forward rows / 0 new cipher
+blocks / 0 null words**。claim 前固定绑定 owner JSON。SPECK 三 split 都来自 S（r7 diffalign）。
+PRESENT 校验 M 的 K 指针，打开 M/A JSON，三 split 都来自 A。SKINNY 打开 M/A/K JSON，
+TRAIN/DEV 取 K 的 schema3，TEST 取 A 的 schema1。原 NPZ 仅在各 split 请求时读取并核 SHA，
+TEST 旧 logits 成员只核对成员名。旧权重不读取。支持普通 G: 兄弟根，拒绝已知别名和
+reparse。任意 SUBST 别名超出覆盖范围。
+
+在 `cipher-lab` 中做静态检查（将文件名替换为对应的单算法配置）：
+
+```sh
+PYTHONPATH=src:plugins python -B -m cipher_lab check --plugin cipher_lab_plugins.arx_pairs.application --config configs/typed-relations-speck-r7.json
+```
+
+正式 `run` 由 parent 独立放行，按 SPECK → PRESENT → SKINNY 的顺序启动，每次使用对应
+的新 root/id。以 SPECK 为例：
+
+```powershell
+python -B -m cipher_lab run --plugin cipher_lab_plugins.arx_pairs.application `
+  --config configs/typed-relations-speck-r7.json `
+  --root 'G:\lxy\shared-m-cipher-nd-runs\20261209-typed-relations-speck-r7-01' `
+  --id public-relations-resnet-src-v2-speck-r7-20261209-01
+```
+
+另两项将 config、root、id 中的 `speck-r7` 分别替换为 `present-r7`、`skinny-r8`。
+前一次失败、停止或状态未知即停后续，无自动重试或追加 evaluate。`render_public_relations`
+按算法呈现 30 个完整 DEV 点（中断时仅显示已保存点）、同一 BCE 入选 epoch 的 ACC/BCE、
+B−A/B−C 和已保存的 TEST 配对指标。探索性保持容差为 0.5 个百分点／0.005 BCE，
+实用门槛为 B ACC≥52% 且 BCE<ln2。TEST 已观察，仅供描述。开发验证覆盖人工数据接线和
+公开 JSON 绑定，正式数值、GPU 与原生 Windows 路径尚待实测。
+
+### PRESENT7 / SKINNY8 局部＋逐层结构网络
+
+`local-structural-spn-src-v1` 每份配置固定一个密码。先运行静态检查：
+
+```bash
+python -B -m cipher_lab check --plugin cipher_lab_plugins.arx_pairs.application --config configs/local-structural-present-r7.json
+python -B -m cipher_lab check --plugin cipher_lab_plugins.arx_pairs.application --config configs/local-structural-skinny-r8.json
+```
+
+显式 `run` 使用同一插件和配置，要求新 `--root` 和以 `local-structural-spn-src-v1-` 开头的
+`--id`。这些配置描述固定能力，执行权限按独立流程确认。每个密码依次训练原单对
+StructureCardM 对照 L、正确结构模型 B、仅错接 structure 表的 C。B/C 保留相同 word 表、视图和
+学习图，训练时只对结构支路做激活重算。每臂从头训练 20 epochs，复用同一 9M TRAIN、1M DEV、
+262144 TEST 面板，batch 5000，eval batch 512。PRESENT 面板均来自 A，SKINNY 的 TRAIN/DEV
+来自 K、TEST 来自 A。新密码块为 0。
+
+DEV 以最低完整 BCE 选模，平局取最早 epoch。三个原实例全部严格回读、冻结后才打开 TEST。
+保存报告把历史强参考、同期 L/B/C、各自选中 DEV 点和配对 TEST 并列。能力筛查阈值用于探索性
+晋级判断，正常完成时固定六臂矩阵照常进行。每臂活动上限为墙钟 8h / CPU 16h，任务内部上限为
+24h / 48h。协作检查与整段 native 计时分别记录。
+
+### SIMON13 / SIMECK16 原始输入 ResNet（仅本地工程接线）
+
+显式入口仍为 `cipher_lab_plugins.arx_pairs.application`，method/namespace
+`feistel-resnet-pairs-src-v1`；`configs/resnet-simon-r13-matched.json` 与
+`configs/resnet-simeck-r16-matched.json` 各只选一个任务：SIMON64/128 r13 或
+SIMECK64/128 r16，均 Δ(0,0x40)。原 `WordResNet(block_words=2)` / 85025 参数，
+单 pair raw C0/C1 MSB0 → 4×32；无 XOR、permutation、backstep 或 Feistel expert 新网络。
+同一初始化／optimizer／训练循环、24 mutable BN buffers、DEV 最早 best 的原实例严格
+持久重载／冻结与 late TEST 不变，仅 graph 身份为 `author-resnet-connected-feistel-v1`。
+
+每份 TRAIN9M/DEV1M/TEST262144、10 epochs、batch5000/eval4096、lr .001；
+init SIMON26120811/SIMECK26120812，shuffle26120831/26120832，sample26111742仅记录。
+原 `SpnSavedPanels` 有限扩展，通过同三个 source 字段绑定既有 pinned M/A JSON，
+原 A TRAIN/DEV/TEST bytes 保留复制，旧 TEST logits 仅作 opaque member；不读 M rescored
+NPZ、K JSON 或 raw SKINNY baseline。M/A/K 源根 alias/reparse 保护仍在 claim 前执行。
+零新 cipher/private entropy；来源闭包仍为原三个 plugin 文件与 `saved_spn.py`。
+
+M 分数仅来自 M JSON：四任务联合18 epochs、epoch10选中、30-epoch cosine，非同预算。
+TEST previously observed、单初始化探索，不盲测；文献不同差分／协议，不称 SOTA。
+本次验证仅人工 archives／fake NN／静态检查，无真实 NN/cipher/backstep/GPU/RSS。
+正式两 fit、新 GPU/SSH 或发布均待新的明确许可；不继承旧门禁或实验授权。
+静态命令（不训练）：
+`python -m cipher_lab check --plugin cipher_lab_plugins.arx_pairs.application --config configs/resnet-simon-r13-matched.json`
+（SIMECK 改用 `configs/resnet-simeck-r16-matched.json`）。
+
+### SKINNY8 public-backstep ResNet（Task1 仅工程接线）
+
+`configs/resnet-skinny-r8-backstep-matched.json` 使用原显式入口
+`cipher_lab_plugins.arx_pairs.application`，method/namespace 为
+`skinny-backstep-resnet-pairs-src-v1`，仅 SKINNY64/64 r8 Δ(0,8192)。
+相对 `resnet-skinny-r8-matched.json` 仅 method/namespace 改变；保留 TRAIN9M/DEV1M/
+TEST262144、10 epochs、batch5000/eval4096、原 init/sample/shuffle seeds 与全部资源预算。
+原 raw fit `spn-resnet-pairs-src-v1-skinny-r8-20261207-01` 已完成，不重训、不复评。
+
+唯一输入差异：batch FP32 bits → 既有 `public_backstep(bits, 8, pair_count=1)` 一次 →
+原 `WordResNet(block_words=2)`；无 XOR/column gather/public13/新网络。85025 参数、24 BN
+可变 buffers，仍经 core initialized_network/make_optimizer/train_step、最低 DEV BCE 最早 tie、
+原实例完整 strict reload/freeze 后才读取 TEST。闭包保存原模型对象，TRAIN/DEV/TEST 共用；
+完整面板仍 uint8，保存原 raw NPZ 字节与 raw checkpoint encoding，不声称保存变换后输入。
+`public_backstep` 默认 pair4 不变，仅 actual int 1/4 可用；算子算法仍只在 public input 模块。
+
+三个既有 source 字段仍绑定 M，无新 Config 字段。新 method 在 claim 前额外只读取一次
+raw `run.json`（28524 bytes，SHA256
+`aee90ae5f4f832a03bcd3f6dd75aaeb1951558ab6281607c90cd66acc6e6ed08`），
+固定 raw native 根 `G:\lxy\shared-m-cipher-nd-runs\20261207-resnet-skinny-r8-01`。
+核对成功状态、完整 recipe（仅 method/namespace 除外）、85025 raw graph、A/K/M 源身份与
+三 split pins、完成计数；所有源根含 raw 的 alias/reparse 在 claim 前拒绝。
+不调用历史 `read_saved`，不打开 raw weights/NPZ 或旧 logits；实际输入仍来自 A/K。
+纯 `render_skinny_backstep_resnet(saved)` 输出三个报告文件，对照绑定 raw JSON 的真实 TEST/
+TRAIN/DEV 曲线，不将 M 分数冒充 raw baseline。M 仅非匹配预算背景；缺失 UNKNOWN。
+TEST 已观察、单初始化、探索性 not blind，不是 formal SOTA、全轮破译或精确论文复现。
+
+本 Task1 只运行人工 JSON/NPZ、fake backstep/NN/train step/meter/RSS 接线与静态检查；
+未执行实际 backstep 数值、NN 前向/更新、历史二进制解码、cipher/private entropy/GPU/RSS。
+parent 独占独立 review/fresh、Task2 唯一数值门禁和后续科学执行；配置不构成授权。
+静态入口：`python -m cipher_lab check --plugin cipher_lab_plugins.arx_pairs.application --config configs/resnet-skinny-r8-backstep-matched.json`。
+
+### CHAM25 原始 ResNet（Task1 本地工程接线）
+
+`configs/resnet-cham-r25-matched.json` 仍由 `cipher_lab_plugins.arx_pairs.application`
+显式入口消费，method/namespace=`cham-resnet-pairs-src-v1`，只接受 CHAM64/128-80
+原始80轮版本的前25轮，Δ(32768,16384,0,0)。原 `WordResNet(block_words=2)` / 85025参数：
+自然4×16位的 C0/C1 字节按 MSB0 编码，仅去除编码器每字末尾的16个零 padding，保留完整64位，
+raw `[N,1,2,64]` 重排2×32字（pair共4×32通道），不改网络、不做XOR/backstep/结构卡。
+原初始化、Adam、逐更新cosine、train_step、24个可变BN buffer、DEV最低BCE最早平局选择、
+原实例持久 strict reload/freeze 后 late TEST 均不变；CHAM shuffle 域保持 TASKS[2]。
+
+固定 TRAIN1048576/DEV131072/TEST262144、10epoch、batch2048/eval4096、lr.001，
+init26120411/sample26120421/shuffle26120431；单fit计划5120更新/12058624前向行，
+新增真实cipher/null均0。wall28800s/CPU57600s/RSS8GiB/output2GiB/CUDA20GiB为合作式上限。
+新增 `configs/resnet-cham-r25-20epoch-matched.json` 与旧配置仅 `epochs=20` 不同：
+同seed全新初始化20epoch，非载入旧best续训，也非追加20epoch；计划10240更新/23855104前向行，
+新增真实cipher/null均0，其余数据、种子、网络及限制不变。原cosine规则按20epoch展开，
+前10epoch学习率轨迹也不同，因此10vs20是训练时长＋cosine周期比较，不是同一轨迹追加10轮。
+`SavedPanels` 的 CHAM 分支只绑定固定公开 run.json（349378B，SHA
+`7e381571a5a02ff9cd92911634d2e5e51d8242fbd77efe3a2abc2481cb57369a`），
+source root=`G:\lxy\shared-m-cipher-nd-runs\20261205-arx-pairs-src-02`，
+id=`arx-pairs-src-v1-20261205-02`。绑定前检查源／目标别名与选中文件完整父链 reparse，
+不调用会遍历所有binary的 `read_saved`，不打开旧权重、其他cipher面板或payload。
+后续仅显式 split 通过原 `read_binary` 校验并读取；七成员 ZIP_STORED NPZ 的有界header、
+scalar/shape/dtype/平衡标签检查沿用原decoder，输出保存原始bytes。CHAM来源完整配方仍须规范有效；
+仅解除来源与候选epochs相等要求，历史generic/wired的best epoch、完整曲线长度及epoch序列
+按来源自身10epoch校验，其他尺寸/batch/eval/lr/三seed匹配及pins不变。旧LEA默认行为不变。
+
+原纯 `render_lea_resnet_pairs` 按method分支展示保存的 generic/wired ArxNet 与新ResNet三臂，
+历史TEST分别50%/66.60957336425781%，10epoch中选中10/9，不重训、不复评旧模型。
+报告按保存recipe展示当前epoch/更新/前向计划预算，缺字段为UNKNOWN，非实际完成计数。
+历史generic/wired仍为10epoch；当前20epoch与它们非等训练预算且cosine周期不同。
+同面板不代表纯接线消融：ArxNet306049与ResNet85025参数、网络及自然字布局不同。
+TEST已见／单初始化探索；1M不是其他9M实验，不能跨cipher直接比绝对成绩，不称SOTA或全轮破解。
+人工测试不验证NN数值、GPU、Windows或实际RSS。用户批准的唯一正式fit由父控发布、远程owner
+之后执行；本地接线不是执行完成证据，不重跑已完成的其他实验，不自动重试或evaluate。
+
+静态入口：
+`python -m cipher_lab check --plugin cipher_lab_plugins.arx_pairs.application --config configs/resnet-cham-r25-matched.json`。
+20epoch配方静态检查改用 `--config configs/resnet-cham-r25-20epoch-matched.json`；此检查不启动fit。
+
+### LEA10 ResNet 同面板读取（Task2 工程接线，非执行授权）
+
+`configs/lea-resnet-r10-matched.json` 是完整固定配方，显式入口仍是
+`cipher_lab_plugins.arx_pairs.application`，method/namespace=`lea-resnet-pairs-src-v1`。
+仅 LEA128/128 r10，原四 uint32 差分 `(0x80000000,0x80000000,0x80000000,0x80000004)`；
+单 `LEA-resnet-best`，复用 Card-M LEA0 shuffle 域。TRAIN9M/DEV1M/TEST262144、10epoch、
+batch5000/eval4096、lr.001、init/sample/shuffle=26120611/26120621/26120631；
+18000updates/100262144forward rows/**0 new cipher blocks**。wall28800/cpu57600秒、RSS8GiB、
+output2GiB、CUDA20GiB只是协作预算，不是资源实测或OS硬隔离。
+
+固定 source_root=`G:\\lxy\\shared-m-cipher-nd-runs\\20261206-card-m-lea-r10-10m-01`，
+source_run_id=`card-m-pairs-src-v1-lea-r10-10m-20261206-01`，
+source_run_sha256=`571941c7b09a09801f0d5f9d9a5536b0228ede99bf87e7fc35d79c39aebedfca`。
+运行时不硬编码路径：三个 source 字段只允许新 method 使用，启动一次 `read_saved` 校验 SUCCEEDED
+旧源及流式全binary SHA，不解码旧模型或TEST；严格匹配任务/差分/轮数/配方和split大小。
+每split到使用边界才 `read_binary`，仅接受7成员 ZIP_STORED/有界NPY header/精确dtype和shape、
+平衡标签的原 `np.savez` 面板，`allow_pickle=False`；新 owner 保存**原始NPZ字节**，不重序列化，
+旧源只读，拒绝同根目的地。没有新采样、cipher/private provider 或 per-batch I/O。
+
+uint8完整MSB0输入 `[N,1,2,128]` → `WordResNet(block_words=4)` 的8×32通道，
+`author-resnet-connected-lea-v1`，实际85153参数、32filters/depth3/kernel3、BN eps.001/momentum.01。
+TRAIN/DEV缓存uint8，只有batch转FP32；不使用Card/public13。严格最低DEV BCE（最早tie）保存best，
+在原实例按全state key/shape/dtype/finite严格reload；24个BN buffer是可变checkpoint state，
+不是fixed。freeze后才读TEST，用已有score_logits，不复评旧M、不读旧logits/weights。
+
+纯 `render_lea_resnet_pairs(saved)` 只渲染保存JSON的3文件、真实identity/曲线和TEST比较。
+旧M的59.1251373291%只能来自绑定source的保存值，不硬编码补值；缺失UNKNOWN、不补0。
+源TEST已被观察，因此是**同面板探索性比较，不是blind确认**；单初始化、缩减轮synthetic，
+不证明跨key、全轮破译或精确论文复现。旧ARX/Card渲染输出保持不变。
+Task2只运行小人工NPZ/fake NN/CPU构造与state格式检查；没有真实NN前向、优化更新、cipher、
+私有熵、RSS/GPU或历史NPZ解码。parent独占后续独立review/fresh、唯一1-update gate与唯一GPU fit。
+
+静态检查（只读配置，不授权执行）：
+`python -m cipher_lab check --plugin cipher_lab_plugins.arx_pairs.application --config configs/lea-resnet-r10-matched.json`。
+
+新 ARX 薄插件静态检查：`python -m cipher_lab check --plugin cipher_lab_plugins.arx_pairs.application --config configs/arx-pairs.json`。
+该配置仅未来能力，不是科学运行授权；本次仅人工依赖工程测试，B gate 仍关闭，无 GPU 实测。
+面板紧凑缓存、batch 内无源码扫描/持久快照；硬崩溃未落盘进度为 UNKNOWN，不补零；不声称提速或 OS 沙箱。
 
 统一形式：`python -m cipher_lab check|run|evaluate --plugin <上表模块> <该插件参数>`。
 只有列出的命令已实现，core 的统一 evaluate 委派能力不表示每个插件都有 evaluate。
@@ -684,6 +1025,34 @@ R1公开面板使用RunStore opaque `.npz`槽，实际为`SPKR1-v1-public-only`�
 ## 创新1：四密码 M/D 与 SKINNY 行扫／列扫
 
 唯一入口是 `cipher-lab --plugin cipher_lab_plugins.innovation1.cli {check,run}`。
+
+ARX 公开接线方法 `innovation1-arx-public-adapter-v1` 的 C1 正式静态配方已冻结于
+`configs/innovation1-arx-public-adapter.json`，由 stdlib-only `arx_config.FORMAL_RECIPE`
+逐字段精确核验；人工工程配方仍可直接用于替身测试，但不能通过生产配置解析。
+固定任务为 SPECK64/128 r7 Δ=(0x80,0x80000000)、LEA128/128 r10
+Δ=(0x80000000,0x80000000,0x80000000,0x80000004)、原 CHAM64/128-80 r25
+Δ=(0x8000,0x4000,0,0)。CHAM 使用 i=0..24、本地 X0..X3 左至右、每字大端/MSB0；
+这是文献启发的本地适配，**不是论文逐项复现或匹配文献 accuracy**。r25 取公开曲线下降过渡区，
+取代近随机端点 r28 的暂建议，未进行本地真实轮数/差分扫描；原文字序、key 抽样及起轮约定仍未完整核实。
+来源图 URL/已核 SHA 和适配边界见 `docs/provenance.json`。
+
+三任务各自 generic/wired 独立从零 fit，共六 fit；既有 Training/Adam/seeds/预算不变：
+10 epoch、每 fit 5120 更新、合计 30720 更新 / 72351744 前向行 / 8650752 加密块，
+单初始化、retry0、dispatch1，无 warmup/备用卡/弱结果补救。原生 owner 保持严格原位
+checkpoint reload/freeze、晚 TEST 与 saved-only 报告；不扩展通用 `evaluate`。
+run_id=`innovation1-arx-public-adapter-20261204-01`，
+namespace=`innovation1-arx-public-adapter-v1-20261204`，
+output_root=`G:\lxy\shared-m-cipher-nd-runs\20261204-arx-public-adapter-01`，
+host=`DESKTOP-BBLPACJ`，GPU UUID=`GPU-171dfbbe-c1a7-d93b-549d-8824cb8a18c7`，device_kind=`cuda`。
+CLI 在资源/claim 前核 root/GPU/run；application 在 device 前重核 launch 和精确主机名。
+**现场 physical GPU0 身份、可用依赖及准入仍待新核验**（free≥24000 MiB、util≤30%，不符即停），
+静态通过不证明设备可用。wall28800/CPU57600/每 fit3600 秒是协作检查，不是硬 deadline。
+本地 C1 不发布、不 SSH、不运行正式训练，也不添加远程编排。
+
+B CPU 数值门禁已一次通过并关闭（`PASSED_CLOSED`，2 tests / 6 updates / 72 rows），**不得重跑**；
+原始记录路径/哈希见唯一计划账本及 provenance。0.05s 资源采样不保证内核硬峰值/限额，
+native bootstrap entropy 为 UNKNOWN；B 不代表 runtime/full-owner 科学验收，正式 science 尚未执行。
+C1 的 guarded 非 science 替身测试不产生新的密码/RNG/NN 或现场验收证据。
 `check` 只用标准库读取和校验完整配方，输出静态预算；不申请输出目录、探测设备或
 导入 NumPy/Torch。它不是运行授权或 CUDA 可用性证明。只接受以下冻结配方：
 
@@ -733,6 +1102,96 @@ PYTHONPATH=src:plugins python -B -m cipher_lab.cli --plugin cipher_lab_plugins.i
 PYTHONPATH=src:plugins python -B -m cipher_lab.cli --plugin cipher_lab_plugins.innovation1.cli check --config configs/innovation1-four-task-single-pair.json
 PYTHONPATH=src:plugins python -B -m cipher_lab.cli --plugin cipher_lab_plugins.innovation1.cli check --config configs/innovation1-four-task-single-pair-50epoch.json
 ```
+
+SPECK64 r6→r7 固定微调使用 `configs/innovation1-speck64-r6-r7-tuning.json` 和同一 `check/run` 入口。
+`check` 只校验配方并输出静态上限。获准的 `run` 使用配方指定的新根、运行 ID 和 GPU UUID。
+六次六轮筛选只用固定七轮 DEV 选配方。最终从原六轮最佳权重重训 16 轮，严格重载该次最佳权重后生成、评分并保存一份新七轮 TEST。
+
+```bash
+PYTHONPATH=src:plugins python -B -m cipher_lab.cli --plugin cipher_lab_plugins.innovation1.cli check --config configs/innovation1-speck64-r6-r7-tuning.json
+```
+
+SPECK64 七轮固定双 fit 使用 `configs/innovation1-speck64-r7-matched-resnet.json`：
+M → 字对齐 ResNet，均从零训练完整 10 epoch / 18000 更新；相同历史 900 万 TRAIN / 100 万 DEV、
+shuffle namespace 和 cycle0，各按最低完整 DEV BCE 选 best（精确 tie 取早），不读旧 weights/TEST。
+两个 best 在原 module 严格重载成功（含 ResNet BN 学习 buffers）后才生成一份新 TEST 262144 对，
+每模型各评分一次。统一新 Adam / BCE / cosine .001→.0001 / clip1 / FP32；总 36000 更新、
+200524288 前向行、524288 新加密块、retry0。native 全局 wall 28800 秒、每 fit 活动 10800 秒，
+均为协作式检查。单初始化、复用探索 DEV、容量/计算不匹配，**不是调参或论文复现**。
+
+```sh
+PYTHONPATH=src:plugins python -B -m cipher_lab.cli --plugin cipher_lab_plugins.innovation1.cli check --config configs/innovation1-speck64-r7-matched-resnet.json
+```
+
+该配方绑定的新 ID、根和原 GPU0 不可替换；以下为已实现入口的正式调用语法，不代表开发阶段放行：
+
+```powershell
+$env:PYTHONPATH = 'src;plugins'
+python -B -m cipher_lab.cli --plugin cipher_lab_plugins.innovation1.cli run `
+  --config configs/innovation1-speck64-r7-matched-resnet.json `
+  --root 'G:\lxy\shared-m-cipher-nd-runs\20261203-speck64-r7-matched-resnet-01' `
+  --id innovation1-speck64-r7-matched-resnet-20261203-01 `
+  --gpu-uuid GPU-171dfbbe-c1a7-d93b-549d-8824cb8a18c7
+```
+
+### 三套完整结构专家与迟 TEST（新入口，现场周期尚未执行）
+
+`configs/innovation1-three-structure-experts.json` 是一个完整正式配置：
+SPECK64/128r7 Δ`0x0000008080000000`、SIMON64/128r13 Δ`0x40`、PRESENT64/80r7 Δ`0xD00000`。
+W/R/S 独立完整网络分别在三任务间轮换，10 epoch、每任务每 epoch 1600×5000；
+每专家 48000 更新，LR 按 `u=cycle*3+task_index` 从 .001 余弦降到 .0001，
+三任务共享该专家的 BN/optimizer，不重建、不 early-stop。macro DEV BCE 严格 `<` 选最早 best。
+旧 9M TRAIN 每类前 4M 为 fit、余 .5M 为 router 校准；旧 1M DEV 仅选模/固定对照，
+三个来源分属两个历史 run。旧 weights/TEST/其他 task 二进制不读，不复制源池。
+
+3 best 磁盘字节核验、原位 strict reload（含 BN）及 freeze 全部完成后，
+每任务 1M 校准行对每专家预测一次，保存 FP64 3×3 BCE 常量。public13 router 固定 200 步，
+只存 final、原位 strict reload，再用三张公开卡确定 Top1。所有对照（always W/R/S、DEV 最佳单专家、
+固定密码分派、DEV 逐任务查表、learned）由原 best-epoch DEV 矩阵确定并保存。
+再次核所有产物字节后才构造含 cipher/private entropy 的迟 TEST factory。
+每任务仅新建 262144 对，各专家各一次前向，保存三列 FP64 logits；所有策略复用这些列。
+成功前重核 freeze 与全部产物字节。失败不触碰后续 TEST、无续训或自动重试。
+
+```sh
+PYTHONPATH=src:plugins python -B -m cipher_lab.cli --plugin cipher_lab_plugins.innovation1.cli check --config configs/innovation1-three-structure-experts.json
+```
+
+已实现正式运行语法（只用于批准周期；不是开发阶段启动命令）：
+
+```powershell
+$env:PYTHONPATH = 'src;plugins'
+python -B -m cipher_lab.cli --plugin cipher_lab_plugins.innovation1.cli run `
+  --config configs/innovation1-three-structure-experts.json `
+  --root 'G:\lxy\shared-m-cipher-nd-runs\20261203-three-structure-experts-01' `
+  --id innovation1-three-structure-experts-20261203-01 `
+  --gpu-uuid GPU-171dfbbe-c1a7-d93b-549d-8824cb8a18c7
+```
+
+唯一 method=`innovation1-three-structure-experts-v1`，RunStore 四槽
+`W-best/R-best/S-best/router-final`；固定上限 144200 更新、821359899 forward rows、
+1572864 新 real blocks、null0、retry0。native wall 从 CLI 入口计 28800s，CPU115200s，
+各专家及后处理 phase≤7200s。池校验已占时，故准入时预留未来各 phase 固定 cap，当前
+`effective=min(7200, remaining_global−future_caps)`，非正即停；实际额度与解释保存在 budget。
+这不是 OS 硬限，也不保证完成，不通过延长 global 或重试补足。显存仅进程 allocator≤20GiB，
+RSS≤16GiB、产物含临时≤1GiB；未实测现场性能/显存/Windows/CUDA。
+
+原生 `report.md/index.html/source.json` 仅消费已保存 summary JSON，包含方法图、DEV/TEST 3×3、
+实际 TRAIN/DEV/router 曲线、策略差值/同映射等价、实际成本和固定实用判据（互补 gain≥.001 且至少两专家，
+router DEV gap≤.0005；非显著性）。partial/未做不填 0；存储失败保留最后提交的 bounded progress，
+不称未启动。`source.json` 绑定 run ref/SHA；不 load PT/NPZ、不重新指标或前向。
+本轮仅三任务单 seed 探索，public13 可记住三项映射，不能证明结构理解或新任务泛化。
+原 SPECK 两 fit 窗口仍关闭；本阶段仅 inert 工程验证，78-row 人工门禁由主控另行执行一次。
+
+串行 B/C（`configs/innovation1-four-task-serial-b.json`／`configs/innovation1-four-task-serial-c.json`）
+只比较门控输入：B 用真实公开卡，C 用固定 13 维全 0.5（不是合法公开卡）；两版仍用真实卡预处理，
+仅 SKINNY 选中 nibble 时使用原列扫。每任务从原 TRAIN／DEV 内分别分层抽取固定 90 万／10 万对，
+记录来源、索引和数据摘要。两版分别从相同初值出发，均按 SIMECK → PRESENT → SIMON → SKINNY
+连续用一个 M 与 Adam，每任务 10 轮、每轮 180 批×5000 对，逐任务重放同一余弦学习率，不早停。
+四阶段均保存权重、四项 DEV 与路由；只严格重载第四阶段 `M-best.pt` 后验证、重评分原四份 TEST，
+不使用旧 logits，不视为独立确认，也不能把与历史轮换结果的差异归因到顺序。
+每版 7200 更新、38648576 前向行、0 新加密块、0 重试，墙钟协作上限 5400 秒。
+控制器应为两次调用传同一个绝对 UTC `CIPHER_LAB_SERIAL_DEADLINE_UTC`；若设置，取它与每版自身
+截止时间的较早者，格式错误或已到期即停止。两版同用固定新根，按配置内的独立 ID 保存。
 
 现场运行须另行授权。在 Windows 新进程中以 `-B` 启动，绝对输出根必须位于 `G:\lxy` 下。
 示例（将 UUID 占位符替换为明确指定的完整 `GPU-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`）：

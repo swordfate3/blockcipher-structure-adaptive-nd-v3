@@ -53,6 +53,7 @@ def test_strict_recipe_counts_and_original_lr(tmp_path: Path) -> None:
             for c in (0, 17999, 18000, 89999)] == [.001, .0001, .0001, .0001]
     assert main(['check', '--config', str(CONFIG)]) == 0
     assert {p.name for p in Path('configs').glob('innovation1-*.json') if p != CONFIG} == {
+        'innovation1-four-task-serial-b.json', 'innovation1-four-task-serial-c.json',
         'innovation1-fresh.json', 'innovation1-four-task-single-pair.json',
         'innovation1-skinny-layout-early-stop.json', 'innovation1-skinny-layout-fixed-bce.json',
         'innovation1-skinny-layout-fixed-mse.json', 'innovation1-present-prefix2-bridge.json',
@@ -62,7 +63,28 @@ def test_strict_recipe_counts_and_original_lr(tmp_path: Path) -> None:
         'innovation1-present-card-mask-positions.json', 'innovation1-present-card-swap.json',
         'innovation1-present-card-swap-mask.json', 'innovation1-present-card-dual-train.json',
         'innovation1-present-card-per-pair-key.json',
-        'innovation1-present-card-p-layer-fusion.json'}
+        'innovation1-present-card-p-layer-fusion.json',
+        'innovation1-skinny-full-pool-card-bc.json', 'innovation1-present-neighborhood.json',
+        'innovation1-present-card-30epoch.json', 'innovation1-four-task-card-1m.json',
+        'innovation1-four-task-card-1m-v2.json', 'innovation1-four-task-card-10m.json',
+        'innovation1-feistel-word-tables-10m.json',
+        'innovation1-feistel-word-tables-10m-retry.json',
+        'innovation1-branch-mix-1m-fixed.json', 'innovation1-branch-mix-1m-learned.json',
+        'innovation1-speck64-single-pair.json',
+        'innovation1-speck64-single-pair-r8.json',
+        'innovation1-speck64-single-pair-r8-10m.json',
+        'innovation1-speck64-single-pair-r8-diffalign.json',
+        'innovation1-speck64-single-pair-r7-diffalign.json',
+        'innovation1-speck64-single-pair-r7-40epoch.json',
+        'innovation1-speck64-r5-r7-20epoch.json',
+        'innovation1-speck64-r6-r7-tuning.json',
+        'innovation1-speck64-r7-matched-resnet.json',
+        'innovation1-three-structure-experts.json',
+        'innovation1-speck64-single-pair-r9.json',
+        'innovation1-skinny-train-volume-small.json', 'innovation1-skinny-train-volume-large.json',
+        'innovation1-arx-public-adapter.json',
+        *(f'innovation1-independent-{cipher}-{arm}-30epoch.json'
+          for cipher in ('simeck', 'present', 'simon', 'skinny') for arm in ('b', 'c'))}
     for path in Path('configs').glob('innovation1-*.json'):
         if path.name == 'innovation1-present-prefix2-bridge.json':
             from cipher_lab_plugins.innovation1.prefix_bridge.cli import main as bridge_main

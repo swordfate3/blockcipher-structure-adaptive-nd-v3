@@ -1,8 +1,9 @@
 """Single-pair readout and a card-qualified, nonmutating gather override."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from hashlib import sha256
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
 import torch
 from torch import Tensor, nn
@@ -19,9 +20,7 @@ from ..layout_probe.models import require_fp32
 from ..models import construct
 from ..single_pair.models import computation_slots, shared_logits
 from ..single_train.weights import decode_state
-
-if TYPE_CHECKING:
-    from .config import FourSingleRecipe
+from .config import PARAMETERS, SLOT, FourSingleRecipe
 
 FIXED_BUFFERS = frozenset({'skinny_column', *(f'shared.stems.{s}.indices' for s in STEM_NAMES)})
 
@@ -29,17 +28,30 @@ FIXED_BUFFERS = frozenset({'skinny_column', *(f'shared.stems.{s}.indices' for s 
 class SinglePairM(nn.Module):
     skinny_column: Tensor
 
-    def __init__(self, shared: nn.Module) -> None:
+    def __init__(self, shared: nn.Module, *, column_table: Tensor | None = None) -> None:
         super().__init__()
         self.shared = cast(SharedM, shared)
-        self.register_buffer('skinny_column', nibble_indices('column'))
+        if column_table is None:
+            column_table = nibble_indices('column')
+        self.register_buffer('skinny_column', column_table)
 
     def _column(self, raw: Tensor, channel: Tensor) -> Tensor:
-        # Same trained GeometryStem parameters, but never assign to its row buffer.
-        stem = cast(GeometryStem, self.shared.stems['nibble'])
-        base = stem.network[0](gather_neighborhood(raw, self.skinny_column))
-        added = stem.relation_projection(gather_relation(channel, self.skinny_column))
+        return self._gather(raw, channel, self.skinny_column)
+
+    def _gather(self, raw: Tensor, channel: Tensor, table: Tensor, *,
+                stem_name: str = 'nibble') -> Tensor:
+        # Use the shared stem with a task's fixed indices without rewriting the stem buffer.
+        stem = cast(GeometryStem, self.shared.stems[stem_name])
+        base = stem.network[0](gather_neighborhood(raw, table))
+        added = stem.relation_projection(gather_relation(channel, table))
         return cast(Tensor, stem.network[1:](base + added)).reshape(-1, 4, stem.channels, 64)
+
+    def _nibble(self, public: Tensor) -> Callable[[Tensor, Tensor], Tensor] | None:
+        skinny = torch.equal(public, public.new_tensor(public_features('SKINNY')))
+        return self._column if skinny else None
+
+    def _word(self, public: Tensor) -> Callable[[Tensor, Tensor], Tensor] | None:
+        return None
 
     def _route(self, public: Tensor) -> Route:
         return cast(Route, self.shared.router(public))
@@ -52,10 +64,11 @@ class SinglePairM(nn.Module):
                 or weight.dtype != torch.float32):
             raise ValueError('MODEL_FP32_DEVICE')
         validate_public(public)
-        skinny = torch.equal(public, public.new_tensor(public_features('SKINNY')))
+        word = self._word(public)
+        overrides = {} if word is None else {'word': word}
         logits = cast(Tensor, shared_logits(self.shared, slots, public, rounds=rounds,
-                                           nibble=self._column if skinny else None,
-                                           route_for=self._route))
+                                           nibble=self._nibble(public),
+                                           route_for=self._route, **overrides))
         if logits.shape != (bits.shape[0], 1) or not bool(torch.isfinite(logits).all()):
             raise ValueError('SINGLE_PAIR_LOGITS')
         return logits
@@ -67,20 +80,23 @@ class SinglePairM(nn.Module):
                                                        route.weights.tolist(), strict=True)}
 
 
-def build(recipe: FourSingleRecipe) -> SinglePairM:
-    from .config import PARAMETERS, SLOT
-
+def build(recipe: FourSingleRecipe, cls: type[SinglePairM] = SinglePairM) -> SinglePairM:
     require_fp32()
     with torch.device('cpu'):
-        model = SinglePairM(construct(recipe.streams, SLOT))
+        model = cls(construct(recipe.streams, SLOT))
     if sum(p.numel() for p in model.parameters()) != PARAMETERS:
         raise ValueError('MODEL_PARAMETERS')
     return model
 
 
+def _fixed_names(model: SinglePairM) -> frozenset[str]:
+    extra: frozenset[str] = getattr(type(model), 'extra_fixed_buffers', frozenset())
+    return FIXED_BUFFERS | extra
+
+
 def geometry(model: SinglePairM) -> dict[str, str]:
     buffers = dict(model.named_buffers())
-    if set(buffers) != FIXED_BUFFERS:
+    if set(buffers) != _fixed_names(model):
         raise ValueError('MODEL_BUFFERS')
     return {name: sha256(value.detach().cpu().numpy().astype('<i8').tobytes()).hexdigest()
             for name, value in buffers.items()}
@@ -89,5 +105,21 @@ def geometry(model: SinglePairM) -> dict[str, str]:
 def load_state(model: SinglePairM, raw: bytes, expected: dict[str, object]) -> None:
     if expected.get('geometry') != geometry(model):
         raise ValueError('CHECKPOINT_INVALID')
-    state = decode_state(raw, lambda: expected, model.state_dict(), FIXED_BUFFERS)
+    state = decode_state(raw, lambda: expected, model.state_dict(), _fixed_names(model))
     model.load_state_dict(state, strict=True)
+
+
+def load_live_state(model: SinglePairM, raw: bytes, expected: dict[str, object]) -> None:
+    """Validate against read-only CPU schema before touching any live state tensor.
+
+    decode_state deliberately requires CPU references for fixed buffers; a CUDA
+    state_dict is not such a template. No network/template construction or RNG.
+    """
+    if expected.get('geometry') != geometry(model):
+        raise ValueError('CHECKPOINT_INVALID')
+    live = model.state_dict()
+    template = {name: value.detach().cpu().clone() for name, value in live.items()}
+    state = decode_state(raw, lambda: expected, template, _fixed_names(model))
+    with torch.no_grad():
+        for name, target in live.items():
+            target.copy_(state[name])

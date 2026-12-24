@@ -12,8 +12,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from .arx_config import ArxRecipe
     from .four_single.config import FourSingleRecipe
     from .layout_probe.config import LayoutRecipe
+    from .structure_experts.config import ExpertsRecipe
 
 
 @dataclass(frozen=True)
@@ -223,9 +225,30 @@ def require_official(recipe: Recipe) -> None:
         raise ValueError('CONFIG_EXACT')
 
 
-def load_config(path: str | Path) -> Recipe | LayoutRecipe | FourSingleRecipe:
+def load_config(path: str | Path) -> (
+        Recipe | LayoutRecipe | FourSingleRecipe | ExpertsRecipe | ArxRecipe):
+    from .arx_config import METHOD as ARX_METHOD
+    from .arx_config import parse_config as parse_arx
     from .four_single.config import FOUR_SINGLE, FOUR_SINGLE_50
+    from .four_single.interleave_config import (
+        BRANCH_MIX_RECIPES,
+        FULL_INTERLEAVE,
+        INTERLEAVE,
+        STRUCTURE_INTERLEAVE,
+        WORD_INTERLEAVE,
+        WORD_RETRY,
+        BranchMixRecipe,
+    )
+    from .four_single.interleave_config import official as official_interleave
+    from .four_single.speck_config import SPECK_RECIPES
+    from .four_single.speck_curriculum_config import CURRICULUM
+    from .four_single.speck_tuning_config import TUNING
     from .layout_probe.config import EARLY_STOP, FIXED_BCE, FIXED_MSE
+    from .present_neighborhood.config import NEIGHBORHOOD, PRESENT_CARD
+    from .serial_bc.config import INDEPENDENT_RECIPES, SERIAL_B, SERIAL_C, VOLUME_RECIPES
+    from .skinny_card.config import CARD
+    from .speck_compare.config import COMPARE
+    from .structure_experts.config import EXPERIMENT
 
     # Reject pipes/devices; the bounded read is for regular config files only.
     path = Path(path)
@@ -238,11 +261,30 @@ def load_config(path: str | Path) -> Recipe | LayoutRecipe | FourSingleRecipe:
     try:
         raw = json.loads(content.decode('utf-8'), object_pairs_hook=_unique)
         encoded = canonical(raw)  # strict JSON types as well as values
-        for recipe in (Recipe(), EARLY_STOP, FIXED_MSE, FIXED_BCE, FOUR_SINGLE, FOUR_SINGLE_50):
+        exact: tuple[Recipe | LayoutRecipe | FourSingleRecipe | ExpertsRecipe, ...] = (
+            Recipe(), EARLY_STOP, FIXED_MSE, FIXED_BCE, FOUR_SINGLE, FOUR_SINGLE_50,
+            SERIAL_B, SERIAL_C, *INDEPENDENT_RECIPES, *VOLUME_RECIPES, CARD, NEIGHBORHOOD,
+            PRESENT_CARD, INTERLEAVE, STRUCTURE_INTERLEAVE, FULL_INTERLEAVE, WORD_INTERLEAVE,
+            WORD_RETRY, *BRANCH_MIX_RECIPES.values(), *SPECK_RECIPES, CURRICULUM, TUNING, COMPARE,
+            EXPERIMENT)
+        for recipe in exact:
             if encoded == canonical(recipe.to_dict()):
+                if isinstance(recipe, BranchMixRecipe):
+                    return official_interleave(recipe, recipe.run_id)
+                if recipe is WORD_RETRY:
+                    return official_interleave(WORD_RETRY, WORD_RETRY.run_id)
+                if recipe is WORD_INTERLEAVE:
+                    return official_interleave(WORD_INTERLEAVE, WORD_INTERLEAVE.run_id)
+                if recipe is FULL_INTERLEAVE:
+                    return official_interleave(FULL_INTERLEAVE, FULL_INTERLEAVE.run_id)
+                if recipe is STRUCTURE_INTERLEAVE:
+                    return official_interleave(STRUCTURE_INTERLEAVE, STRUCTURE_INTERLEAVE.run_id)
                 return recipe
     except (ValueError, RecursionError):
-        pass
+        raise ValueError('CONFIG_EXACT') from None
+    # Outside the old whitelist's exception boundary: never swallow ARX's public block.
+    if type(raw) is dict and raw.get('method') == ARX_METHOD:
+        return parse_arx(content)
     raise ValueError('CONFIG_EXACT')
 
 

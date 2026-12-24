@@ -1,9 +1,9 @@
-"""One two-arm loop with a disk-only two-best barrier before TEST."""
+"""One loop with a disk-only current best checkpoint barrier before TEST."""
 from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from typing import Any, Protocol
 
@@ -12,6 +12,7 @@ import numpy as np
 from cipher_lab.artifacts import ArtifactError, RunStore
 from cipher_lab.training.early_stopping import EarlyStopping, Settings
 
+from ..config import Task, canonical
 from ..contracts import MAX_CHECKPOINT
 from ..resources import Resources, ResourceStop
 from ..scoring import bce, mse, predict, tensor_digest
@@ -29,12 +30,28 @@ CheckpointIdentity = Callable[[SingleRecipe, dict[str, str], str, str, int, floa
 TestResult = Callable[[PairBatch, dict[str, dict[str, float]], dict[str, Any]], dict[str, Any]]
 
 
+@dataclass(frozen=True)
+class SavedTest:
+    """Opt in to verified archive TEST and terminal-only results."""
+
+    open_panel: Callable[[dict[str, Any]], PairBatch]
+    observe_routes: Callable[[str], dict[str, float]]
+    estimate: Callable[[SingleRecipe], dict[str, int]]
+    batch_row_bytes: int
+
+
 def train_pair(recipe: SingleRecipe, provider: Any, runtime: Any, store: RunStore,
                resources: Resources, summary: dict[str, Any], backend: str, *,
-               slots: tuple[str, str], panel_bytes: PanelEncoder,
+               slots: tuple[str] | tuple[str, str], panel_bytes: PanelEncoder,
                checkpoint_identity: CheckpointIdentity, test_result: TestResult,
-               early_stopping: Settings | None = None, cosine_epochs: int | None = None) -> None:
+               early_stopping: Settings | None = None, cosine_epochs: int | None = None,
+               saved_test: SavedTest | None = None, task: Task = TASK) -> dict[str, Any] | None:
     """Compute and snapshot only; application owns the single terminal transition."""
+    if (type(slots) is not tuple or len(slots) not in (1, 2) or len(slots) != len(set(slots))
+            or (len(slots) == 1 and (saved_test is None or early_stopping is not None
+                                    or cosine_epochs is not None))):
+        raise ValueError('TRAIN_SLOTS')
+    completed_key = 'completed_batches' if len(slots) == 1 else 'paired_completed'
     tr = recipe.training
     stopper = (None if early_stopping is None else
                EarlyStopping(slots, early_stopping, epoch_ceiling=tr.epochs))
@@ -58,11 +75,23 @@ def train_pair(recipe: SingleRecipe, provider: Any, runtime: Any, store: RunStor
 
     def snapshot() -> None:
         check()
-        store.write_snapshot(dict(summary=summary, counts=resources.snapshot()))
+        value = summary
+        if saved_test is not None:
+            # Bounded evidence copied by the store on a storage seal. Registered
+            # ledgers are already in artifacts; never duplicate their full rows here.
+            progress: dict[str, Any] = {key: summary[key] for key in (
+                'location', 'updates', completed_key, 'pending', 'best', 'persisted_reloads',
+                'reload_routes', 'training_termination') if key in summary}
+            progress['last_dev'] = summary['curves'][-1] if summary['curves'] else None
+            value = dict(summary, progress=progress)
+        store.write_snapshot(dict(summary=value, counts=resources.snapshot()))
         check()
 
     def flush() -> None:
         if pending:
+            if saved_test is not None and any(
+                    len(canonical(row)) + 1 > saved_test.batch_row_bytes for row in pending):
+                raise ValueError('BATCH_ROW_SIZE')
             snapshot()  # a sealing storage fault must not lose committed update evidence
             refs.append(store.write_payload(f'batches-{len(refs):04d}', pending))
             pending.clear()
@@ -79,13 +108,13 @@ def train_pair(recipe: SingleRecipe, provider: Any, runtime: Any, store: RunStor
             digest = tensor_digest(x, y)
             for slot in slots:
                 loc['slot'] = slot
-                chunks[slot].append(predict(runtime, slot, TASK, x, y, resources))
+                chunks[slot].append(predict(runtime, slot, task, x, y, resources))
                 if digest != tensor_digest(x, y):
                     raise ValueError('BATCH_MUTATED')
         logits = {slot: np.concatenate(chunks[slot]) for slot in slots}
         scores = {slot: dict(accuracy=float(np.mean((z >= 0) == panel.labels)),
                              bce=bce(panel.labels, z)) for slot, z in logits.items()}
-        if recipe.fixed_pool:
+        if recipe.fixed_pool and saved_test is None:
             for slot, z in logits.items():
                 scores[slot]['mse'] = mse(panel.labels, z)
         return scores, logits
@@ -94,7 +123,7 @@ def train_pair(recipe: SingleRecipe, provider: Any, runtime: Any, store: RunStor
         check()
         raw = panel_bytes(panel, recipe, source, backend)
         snapshot()  # seal from the collected counts if the dataset write fails
-        ref = store.write_dataset(f'{panel.split}-SKINNY', raw)
+        ref = store.write_dataset(f'{panel.split}-{task.cipher}', raw)
         check()
         summary[f'{panel.split}_panel'] = dict(ref=ref, sha256=sha256(raw).hexdigest(),
                                               digest=panel.digest)
@@ -105,7 +134,7 @@ def train_pair(recipe: SingleRecipe, provider: Any, runtime: Any, store: RunStor
     # Only the committed pending rows (at most 256) need inline failure evidence.
     # Earlier chunks are already registered payloads, not copied into the seal.
     if hasattr(store, '_failure_evidence_key'):
-        setattr(store, '_failure_evidence_key', 'pending')  # optional release-core capability
+        setattr(store, '_failure_evidence_key', 'pending' if saved_test is None else 'progress')
     summary['models'] = runtime.metadata()
     if recipe.fixed_pool:
         summary['location'] = dict(phase='pool-prepare')
@@ -156,16 +185,16 @@ def train_pair(recipe: SingleRecipe, provider: Any, runtime: Any, store: RunStor
                 summary['location']['slot'] = slot
                 resources.reserve('optimizer_updates', 1)
                 summary['updates'][slot]['attempted'] += 1
-                loss = runtime.update(slot, TASK, x, y, lr, resources)
+                loss = runtime.update(slot, task, x, y, lr, resources)
                 resources.complete('optimizer_updates', 1)
                 summary['updates'][slot]['completed'] += 1
                 row['updates_completed'].append(slot)
                 if len(row['updates_completed']) == len(slots):
-                    summary['paired_completed'] += 1
+                    summary[completed_key] += 1
                 if math.isfinite(loss):
                     row['loss'][slot] = loss
                 if cycle == 0 and slot == slots[0]:
-                    snapshot()  # publish the first update before starting the second arm
+                    snapshot()  # publish the first update immediately
                 check()
                 if not math.isfinite(loss) or tensor_digest(x, y) != digest:
                     raise ValueError('UPDATE_INVALID')
@@ -181,7 +210,13 @@ def train_pair(recipe: SingleRecipe, provider: Any, runtime: Any, store: RunStor
         scores, _ = score(dev)
         summary['curves'].append({'epoch': epoch, 'dev': scores, f'train_{loss_key}': {
             s: v / tr.batches_per_epoch for s, v in losses.items()}})
+        if saved_test is not None:
+            summary['last_dev'] = dict(epoch=epoch, dev=scores)
         snapshot()  # full DEV and counts survive before any best write
+        if saved_test is not None:
+            summary['curves'][-1]['routes'] = {
+                slot: saved_test.observe_routes(slot) for slot in slots}
+            snapshot()
         for slot in slots:
             val = scores[slot][loss_key]
             if slot in best and val >= best[slot][loss_key]:
@@ -194,6 +229,8 @@ def train_pair(recipe: SingleRecipe, provider: Any, runtime: Any, store: RunStor
             ref = store.write_model(slot, raw, replace=slot in best)
             best[slot] = dict(ref=ref, sha256=sha256(raw).hexdigest(), epoch=epoch,
                               dev_digest=summary['dev_panel']['digest'], **{loss_key: val})
+            if saved_test is not None:
+                best[slot]['dev'] = dict(scores[slot])
             del raw
             snapshot()
         if stopper is not None:
@@ -204,6 +241,9 @@ def train_pair(recipe: SingleRecipe, provider: Any, runtime: Any, store: RunStor
                 if reason == 'EARLY_STOPPING':
                     counted_recipe = replace(recipe, training=replace(tr, epochs=epoch))
                 break
+    if stopper is None and saved_test is not None:
+        summary['training_termination'] = dict(reason='EPOCH_CEILING', completed_epochs=tr.epochs)
+        snapshot()
     summary['location'] = dict(phase='persisted-best-reload')
     check_source()
     if set(best) != set(slots):
@@ -222,27 +262,37 @@ def train_pair(recipe: SingleRecipe, provider: Any, runtime: Any, store: RunStor
         del raw
         summary['persisted_reloads'][slot] = dict(selected)
         snapshot()
-    summary['location'] = dict(phase='test-generate')
+        if saved_test is not None:
+            summary['reload_routes'][slot] = saved_test.observe_routes(slot)
+            snapshot()
+    summary['location'] = dict(phase='test-generate' if saved_test is None else 'test-reuse')
     check_source()
-    test = provider.panel('test')
+    test = (provider.panel('test') if saved_test is None
+            else saved_test.open_panel(summary['persisted_reloads']))
     summary['location'] = dict(phase='test-score')
     scores, logits = score(test)
     summary['location'] = dict(phase='test-save')
     raw = panel_bytes(test, recipe, source, backend, logits=logits,
                       weights=summary['persisted_reloads'])
-    snapshot()  # include generation and both scoring passes, not TEST results
-    ref = store.write_dataset('test-SKINNY', raw)
+    snapshot()  # include both scoring passes, not TEST results
+    ref = store.write_dataset(f'test-{task.cipher}', raw)
     check()
-    summary['test_panel'] = dict(ref=ref, sha256=sha256(raw).hexdigest(), digest=test.digest)
-    summary.update(test_scores=scores, **test_result(test, scores, logits))
-    snapshot()
+    panel_info = dict(ref=ref, sha256=sha256(raw).hexdigest(), digest=test.digest)
+    if saved_test is None:
+        summary['test_panel'] = panel_info
+        summary.update(test_scores=scores, **test_result(test, scores, logits))
+        snapshot()
     check_source()
     counts = resources.snapshot()
-    totals = estimate(counted_recipe)
+    totals = (estimate if saved_test is None else saved_test.estimate)(counted_recipe)
     if (any(counts[f'{kind}_{unit}'] != totals[unit]
             for kind in ('attempted', 'completed')
             for unit in ('real_blocks', 'optimizer_updates', 'forward_rows', 'null_words'))
-            or (stopper is not None and (summary['paired_completed'] != totals['cycles']
-                or any(summary['updates'][slot][kind] != totals['updates_each']
-                       for slot in slots for kind in ('attempted', 'completed'))))):
+            or ((stopper is not None or saved_test is not None)
+                and (summary[completed_key] != totals['cycles']
+                     or any(summary['updates'][slot][kind] != totals['updates_each']
+                            for slot in slots for kind in ('attempted', 'completed'))))):
         raise ValueError('COUNT_MISMATCH')
+    if saved_test is None:
+        return None
+    return dict(test_panel=panel_info, test_scores=scores, **test_result(test, scores, logits))

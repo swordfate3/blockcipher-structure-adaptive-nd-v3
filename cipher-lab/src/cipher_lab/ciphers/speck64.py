@@ -1,11 +1,10 @@
 """SPECK64/128 block arithmetic from Implementation Guide 1.1, §§5 and 15."""
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import Any
 
-if TYPE_CHECKING:
-    import numpy as np
-    from numpy.typing import NDArray
+import numpy as np
+from numpy.typing import NDArray
 
 _MASK = (1 << 32) - 1
 
@@ -49,11 +48,50 @@ def encrypt_many(points: tuple[int, ...], key_words: tuple[int, ...],
 def _crypt_batch(points: NDArray[np.uint64], key_words: tuple[int, ...],
                  start: int, stop: int) -> NDArray[np.uint64]:
     """Apply [start, stop) to high-X/low-Y words under a fixed key."""
-    import numpy as np
-
     x = (points >> np.uint64(32)).astype(np.uint32)
     y = points.astype(np.uint32)
     for key in _schedule(key_words, stop)[start:stop]:
         x = (((x >> np.uint32(8)) | (x << np.uint32(24))) + y) ^ np.uint32(key)
         y = ((y << np.uint32(3)) | (y >> np.uint32(29))) ^ x
     return (x.astype(np.uint64) << np.uint64(32)) | y.astype(np.uint64)
+
+
+def _rol(value: NDArray[Any], count: int) -> NDArray[Any]:
+    count %= 32
+    return (value << count) | (value >> ((32 - count) % 32))
+
+
+def _ror(value: NDArray[Any], count: int) -> NDArray[Any]:
+    return _rol(value, -count)
+
+
+def encrypt_word_rows(state: NDArray[Any], keys: NDArray[Any],
+                      rounds: int) -> NDArray[Any]:
+    """Independent uint32 rows (X,Y), each with four low-first key words.
+
+    Implementation Guide 1.1 §§5/15, as for encrypt_many above. Only arithmetic;
+    no packing, sampling, labels, traces or key/schedule output. Fresh output.
+    """
+    if type(rounds) is not int or not 1 <= rounds <= 27:
+        raise ValueError('rounds must be in 1..27')
+    if (not isinstance(state, np.ndarray) or not isinstance(keys, np.ndarray)
+            or state.dtype != np.dtype('uint32') or keys.dtype != np.dtype('uint32')
+            or not state.dtype.isnative or not keys.dtype.isnative
+            or not state.flags.c_contiguous or not keys.flags.c_contiguous
+            or state.ndim != 2 or keys.ndim != 2
+            or not 1 <= state.shape[0] <= 65536
+            or state.shape[1] != 2 or keys.shape != (state.shape[0], 4)):
+        raise ValueError('state and keys must be native unsigned C-contiguous word rows')
+    output = state.copy()
+    key = keys[:, 0].copy()
+    left = keys[:, 1:].copy()
+    for index in range(rounds):
+        x = (_ror(output[:, 0], 8) + output[:, 1]) ^ key
+        y = _rol(output[:, 1], 3) ^ x
+        output[:, 0], output[:, 1] = x, y
+        if index + 1 < rounds:
+            slot = index % 3
+            word = (_ror(left[:, slot], 8) + key) ^ np.uint32(index)
+            key = _rol(key, 3) ^ word
+            left[:, slot] = word
+    return output

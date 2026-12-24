@@ -1,0 +1,23 @@
+{
+  "method": "gift64-spn-pair-src-v1",
+  "namespace": "gift64-spn-pair-src-v1",
+  "ciphers": ["GIFT64"],
+  "gift_rounds": 5,
+  "gift_difference": [0, 0, 0, 1],
+  "train": 9000000,
+  "dev": 1000000,
+  "test": 262144,
+  "epochs": 20,
+  "batch": 5000,
+  "eval_batch": 512,
+  "init_seed": 26121341,
+  "sample_seed": 26121452,
+  "shuffle_seed": 26121343,
+  "lr": 0.001,
+  "device": "cuda:0",
+  "wall_seconds": 21600,
+  "cpu_seconds": 43200,
+  "rss_bytes": 8589934592,
+  "output_bytes": 2147483648,
+  "cuda_bytes": 21474836480
+}
