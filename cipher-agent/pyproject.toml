@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cipher-agent"
+version = "0.1.0"
+description = "Innovation 3: LangGraph neuro-symbolic automated block-cipher neural differential analysis agent"
+requires-python = ">=3.12"
+dependencies = [
+    "torch>=2.6",
+    "numpy>=2.0",
+    "pydantic>=2.8",
+    "langchain-core>=0.3",
+    "langgraph>=0.2",
+    "langgraph-checkpoint-sqlite>=2.0",
+    "langchain-openai>=0.2",
+    "pypdf>=5.0",
+    "matplotlib>=3.9",
+]
+
+[project.scripts]
+cipher-agent = "cipher_agent.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["cipher_agent", "cipher_agent.*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+pythonpath = ["src"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src", "tests"]
+mypy_path = ["src"]
+ignore_missing_imports = true
