@@ -15,14 +15,34 @@ from torch import Tensor
 
 from cipher_lab.present_public import PRESENT_P_LAYER
 from cipher_lab.representations.feistel_pair import features as feistel_features
-from cipher_lab.representations.input import validate_bits
+from cipher_lab.representations.input import public_backstep, validate_bits
 
 RepresentationKind = Literal[
-    'R0', 'R0+', 'R1', 'R2', 'R3', 'R2_4x16', 'R0+_128', 'R2_4x32', 'R2_rot4x32',
+    'R0',
+    'R0+',
+    'R1',
+    'R2',
+    'R3',
+    'R2_4x16',
+    'R0+_128',
+    'R2_4x32',
+    'R2_rot4x32',
+    'R3_speck_gpd',
+    'R3_skinny_gpd',
 ]
 REPRESENTATION_KINDS: tuple[RepresentationKind, ...] = ('R0', 'R0+', 'R1', 'R2', 'R3')
 ALL_REPRESENTATION_KINDS: tuple[RepresentationKind, ...] = (
-    'R0', 'R0+', 'R1', 'R2', 'R3', 'R2_4x16', 'R0+_128', 'R2_4x32', 'R2_rot4x32',
+    'R0',
+    'R0+',
+    'R1',
+    'R2',
+    'R3',
+    'R2_4x16',
+    'R0+_128',
+    'R2_4x32',
+    'R2_rot4x32',
+    'R3_speck_gpd',
+    'R3_skinny_gpd',
 )
 _BLOCK_128_KINDS: frozenset[RepresentationKind] = frozenset({
     'R0+_128', 'R2_4x32', 'R2_rot4x32',
@@ -30,6 +50,7 @@ _BLOCK_128_KINDS: frozenset[RepresentationKind] = frozenset({
 # Public inverse cyclic shifts on MSB0 32-bit LEA ciphertext words:
 # Y0=ROL(s0,9)->ROR(9)=roll(+9), Y1=ROR(s1,5)->ROL(5)=roll(-5), Y2=ROR(s2,3)->ROL(3)=roll(-3), Y3=X0
 LEA_INVERSE_WORD_SHIFTS: tuple[int, int, int, int] = (9, -5, -3, 0)
+SPECK_INVERSE_Y_SHIFT = 3
 REPRESENTATION_SHAPES: dict[RepresentationKind, tuple[int, int]] = {
     'R0': (2, 64),
     'R0+': (3, 64),
@@ -40,6 +61,8 @@ REPRESENTATION_SHAPES: dict[RepresentationKind, tuple[int, int]] = {
     'R0+_128': (3, 128),
     'R2_4x32': (12, 32),
     'R2_rot4x32': (12, 32),
+    'R3_speck_gpd': (6, 32),
+    'R3_skinny_gpd': (12, 16),
 }
 
 
@@ -77,6 +100,7 @@ def encode_representation(
     *,
     permutation: tuple[int, ...] | None = None,
     rotations: tuple[int, int, int] | None = None,
+    backstep_rounds: int | None = None,
 ) -> Tensor:
     """Encode dense FP32 [B, 1, 2, 64|128] bits into supported cross-rep formats."""
     if kind not in REPRESENTATION_SHAPES:
@@ -86,15 +110,19 @@ def encode_representation(
     if bits.dtype != torch.float32:
         raise ValueError('expected FP32 bits')
 
-    if kind in ('R0', 'R0+', 'R2', 'R2_4x16', 'R0+_128', 'R2_4x32', 'R2_rot4x32'):
-        if permutation is not None or rotations is not None:
+    if kind in ('R0', 'R0+', 'R2', 'R2_4x16', 'R0+_128', 'R2_4x32', 'R2_rot4x32', 'R3_speck_gpd'):
+        if permutation is not None or rotations is not None or backstep_rounds is not None:
             raise ValueError('UNEXPECTED_REPRESENTATION_PARAMETERS')
     elif kind == 'R1':
-        if permutation is None or rotations is not None:
+        if permutation is None or rotations is not None or backstep_rounds is not None:
             raise ValueError('R1_REQUIRES_PERMUTATION_ONLY')
         perm = validate_permutation(permutation)
+    elif kind == 'R3_skinny_gpd':
+        if (permutation is not None or rotations is not None
+                or type(backstep_rounds) is not int or not 1 <= backstep_rounds <= 32):
+            raise ValueError('R3_SKINNY_GPD_REQUIRES_BACKSTEP_ROUNDS')
     else:
-        if permutation is not None:
+        if permutation is not None or backstep_rounds is not None:
             raise ValueError('R3_FORBIDS_PERMUTATION')
         if rotations is not None:
             _validate_rotations(rotations)
@@ -114,9 +142,22 @@ def encode_representation(
         left, right, other_left, other_right = bits.bool().reshape(-1, 4, 32).unbind(1)
         dl, dr = left ^ other_left, right ^ other_right
         return torch.stack((left, right, other_left, other_right, dl, dr), dim=1).float()
+    if kind == 'R3_speck_gpd':
+        left, right, other_left, other_right = bits.bool().reshape(-1, 4, 32).unbind(1)
+        y_prev = torch.roll(left ^ right, shifts=SPECK_INVERSE_Y_SHIFT, dims=-1)
+        other_y_prev = torch.roll(other_left ^ other_right, shifts=SPECK_INVERSE_Y_SHIFT, dims=-1)
+        dl, dy_prev = left ^ other_left, y_prev ^ other_y_prev
+        return torch.stack((left, y_prev, other_left, other_y_prev, dl, dy_prev), dim=1).float()
     if kind == 'R2_4x16':
         c_words = bits[:, 0, 0].bool().reshape(-1, 4, 16)
         cp_words = bits[:, 0, 1].bool().reshape(-1, 4, 16)
+        d_words = c_words ^ cp_words
+        return torch.cat((c_words, cp_words, d_words), dim=1).float()
+    if kind == 'R3_skinny_gpd':
+        assert backstep_rounds is not None
+        back = public_backstep(bits, backstep_rounds, pair_count=1)
+        c_words = back[:, 0, 0].bool().reshape(-1, 4, 16)
+        cp_words = back[:, 0, 1].bool().reshape(-1, 4, 16)
         d_words = c_words ^ cp_words
         return torch.cat((c_words, cp_words, d_words), dim=1).float()
     if kind == 'R2_4x32':
@@ -162,6 +203,7 @@ def representation_identity(
     *,
     permutation: tuple[int, ...] | None = None,
     rotations: tuple[int, int, int] | None = None,
+    backstep_rounds: int | None = None,
 ) -> dict[str, Any]:
     """Canonical JSON-serializable identity and SHA-256 for a representation spec."""
     if kind not in REPRESENTATION_SHAPES:
@@ -173,12 +215,12 @@ def representation_identity(
         'explicit_xor': kind != 'R0',
     }
     if kind == 'R1':
-        if permutation is None or rotations is not None:
+        if permutation is None or rotations is not None or backstep_rounds is not None:
             raise ValueError('R1_REQUIRES_PERMUTATION_ONLY')
         perm = validate_permutation(permutation)
         record['permutation_sha256'] = _permutation_sha256(perm)
     elif kind == 'R3':
-        if permutation is not None:
+        if permutation is not None or backstep_rounds is not None:
             raise ValueError('R3_FORBIDS_PERMUTATION')
         if rotations is not None:
             rot = _validate_rotations(rotations)
@@ -186,10 +228,19 @@ def representation_identity(
             record['rotations'] = list(rot)
         else:
             record['seventh_channel'] = 'zero'
+    elif kind == 'R3_skinny_gpd':
+        if (permutation is not None or rotations is not None
+                or type(backstep_rounds) is not int or not 1 <= backstep_rounds <= 32):
+            raise ValueError('R3_SKINNY_GPD_REQUIRES_BACKSTEP_ROUNDS')
+        record['gpd'] = 'skinny-public-backstep-4x16'
+        record['backstep_rounds'] = backstep_rounds
     else:
-        if permutation is not None or rotations is not None:
+        if permutation is not None or rotations is not None or backstep_rounds is not None:
             raise ValueError('UNEXPECTED_REPRESENTATION_PARAMETERS')
         if kind == 'R2_rot4x32':
             record['word_rotations'] = list(LEA_INVERSE_WORD_SHIFTS)
+        elif kind == 'R3_speck_gpd':
+            record['gpd'] = 'speck-keyless-y-prev-ror3'
+            record['y_inverse_shift'] = SPECK_INVERSE_Y_SHIFT
     body = dumps(record, sort_keys=True, separators=(',', ':')).encode('ascii')
     return dict(record, sha256=sha256(body).hexdigest())

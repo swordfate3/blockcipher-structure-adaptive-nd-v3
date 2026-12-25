@@ -1354,3 +1354,174 @@ def test_prospective_lea128_end_to_end_and_report(
         'R2_rot4x32_minus_R0+_128',
         'R2_rot4x32_minus_R2_4x32',
     }
+
+
+PROSPECTIVE_GPD_CONFIG_DIR = Path(__file__).resolve().parents[1] / 'configs' / 'cross-rep-gpd'
+
+
+def test_gpd_representations_bijection_and_params() -> None:
+    import numpy as np
+    import torch
+    from cipher_lab_plugins.cross_rep import config, model, representations, training
+
+    from cipher_lab.representations.input import public_backstep
+
+    rng = np.random.default_rng(11)
+    bits_np = rng.integers(0, 2, size=(6, 1, 2, 64), dtype=np.int64).astype(np.float32)
+    bits = torch.from_numpy(bits_np)
+
+    # SPECK GPD: exact ROR(x ^ y, 3) recovery and same shape [6, 32] as R2
+    r2 = representations.encode_representation(bits, 'R2')
+    speck_gpd = representations.encode_representation(bits, 'R3_speck_gpd')
+    assert speck_gpd.shape == (6, 6, 32)
+    assert r2.shape == speck_gpd.shape
+    x0, y0 = bits[:, 0, 0, :32].bool(), bits[:, 0, 0, 32:].bool()
+    x1, y1 = bits[:, 0, 1, :32].bool(), bits[:, 0, 1, 32:].bool()
+    y0_prev = torch.roll(x0 ^ y0, shifts=3, dims=-1)
+    y1_prev = torch.roll(x1 ^ y1, shifts=3, dims=-1)
+    expected_speck = torch.stack(
+        (x0, y0_prev, x1, y1_prev, x0 ^ x1, y0_prev ^ y1_prev), dim=1
+    ).float()
+    assert torch.equal(speck_gpd, expected_speck)
+    # Lossless bijection check: recover original y0 from (x0, y0_prev)
+    assert torch.equal(torch.roll(speck_gpd[:, 1].bool(), shifts=-3, dims=-1) ^ x0, y0)
+
+    # SKINNY GPD: public_backstep(rounds=7, pair_count=1) folded to [12, 16]
+    r2_4x16 = representations.encode_representation(bits, 'R2_4x16')
+    skinny_gpd = representations.encode_representation(bits, 'R3_skinny_gpd', backstep_rounds=7)
+    assert skinny_gpd.shape == (6, 12, 16)
+    assert r2_4x16.shape == skinny_gpd.shape
+    back = public_backstep(bits, 7, pair_count=1)
+    expected_skinny = representations.encode_representation(back, 'R2_4x16')
+    assert torch.equal(skinny_gpd, expected_skinny)
+
+    with pytest.raises(ValueError, match='R3_SKINNY_GPD_REQUIRES_BACKSTEP_ROUNDS'):
+        representations.encode_representation(bits, 'R3_skinny_gpd')
+    with pytest.raises(ValueError, match='UNEXPECTED_REPRESENTATION_PARAMETERS'):
+        representations.encode_representation(bits, 'R3_speck_gpd', backstep_rounds=7)
+
+    # Check exact parameter counts and shared trunk across all 3 arms for all 4 GPD methods
+    for method, exp_params in (
+        (
+            config.PROSPECTIVE_GPD_SPECK_METHOD,
+            {'R0+': 108_697, 'R2': 109_425, 'R3_speck_gpd': 109_425},
+        ),
+        (
+            config.PROSPECTIVE_GPD_SPECK_MLP_METHOD,
+            {'R0+': 106_785, 'R2': 106_785, 'R3_speck_gpd': 106_785},
+        ),
+        (
+            config.PROSPECTIVE_GPD_SKINNY_METHOD,
+            {'R0+': 108_697, 'R2_4x16': 110_881, 'R3_skinny_gpd': 110_881},
+        ),
+        (
+            config.PROSPECTIVE_GPD_SKINNY_MLP_METHOD,
+            {'R0+': 106_785, 'R2_4x16': 106_785, 'R3_skinny_gpd': 106_785},
+        ),
+    ):
+        trunks: set[str] = set()
+        for idx, mode in enumerate(config.expected_modes_for_method(method)):
+            ch, length = representations.REPRESENTATION_SHAPES[mode]
+            inst: model.UnifiedRepModel = training._construct_model(ch, length, method)
+            inst.initialize_paired(shared_seed=26122571, adapter_seed=26122571 + 1000 + idx)
+            assert inst.parameter_count() == exp_params[mode]
+            assert inst.parameter_count() == training.expected_parameter_count(mode, method)
+            trunks.add(inst.trunk_readout_sha256())
+        assert len(trunks) == 1
+
+
+@pytest.mark.parametrize(
+    ('filename', 'run_id', 'gpd_mode', 'exp_arch', 'exp_shape', 'exp_params', 'exp_backstep'),
+    [
+        (
+            'speck-r7.json', 'gpd-speck-res', 'R3_speck_gpd',
+            'unified-rep-resnet-v1', [6, 32], 109_425, False,
+        ),
+        (
+            'speck-r7-mlp.json', 'gpd-speck-mlp', 'R3_speck_gpd',
+            'unified-rep-mlp-v1', [6, 32], 106_785, False,
+        ),
+        (
+            'skinny-r7.json', 'gpd-skinny-res', 'R3_skinny_gpd',
+            'unified-rep-resnet-v1', [12, 16], 110_881, True,
+        ),
+        (
+            'skinny-r7-mlp.json', 'gpd-skinny-mlp', 'R3_skinny_gpd',
+            'unified-rep-mlp-v1', [12, 16], 106_785, True,
+        ),
+    ],
+)
+def test_prospective_gpd_end_to_end_and_report(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    filename: str,
+    run_id: str,
+    gpd_mode: Any,
+    exp_arch: str,
+    exp_shape: list[int],
+    exp_params: int,
+    exp_backstep: bool,
+) -> None:
+    import secrets
+
+    import torch
+    from cipher_lab_plugins.cross_rep import application, config, report
+    from cipher_lab_plugins.innovation1 import resources
+
+    from cipher_lab.artifacts import read_saved
+
+    monkeypatch.setattr(resources, 'production_rss_bytes', lambda: 1024)
+    raw = json.loads((PROSPECTIVE_GPD_CONFIG_DIR / filename).read_text(encoding='utf-8'))
+    cfg = replace(
+        config.parse(raw),
+        device='cuda:0',
+        train=4,
+        dev=4,
+        test=4,
+        batch=2,
+        eval_batch=2,
+        epochs=2,
+    )
+
+    monkeypatch.setattr(application, 'load_config', lambda _p: cfg)
+    monkeypatch.setattr(secrets, 'token_bytes', lambda n: bytes(range(n)))
+    monkeypatch.setattr(application, 'validate_output_root', lambda p, **_kw: p)
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: False)
+    monkeypatch.setattr(
+        torch.cuda, 'get_device_properties', lambda _d: Mock(total_memory=48 * 1024**3)
+    )
+    monkeypatch.setattr(torch.cuda, 'set_per_process_memory_fraction', lambda _f, _d: None)
+    monkeypatch.setattr(torch.nn.Module, 'to', lambda self, *_a, **_kw: self)
+    orig_tensor = torch.tensor
+
+    def cpu_tensor(data: Any, *args: Any, **kwargs: Any) -> Any:
+        kwargs['device'] = 'cpu'
+        return orig_tensor(data, *args, **kwargs)
+
+    monkeypatch.setattr(torch, 'tensor', cpu_tensor)
+    _install_fake_runtime(monkeypatch)
+
+    rc = application.main([
+        'run',
+        '--config',
+        str(PROSPECTIVE_GPD_CONFIG_DIR / filename),
+        '--root',
+        str(tmp_path),
+        '--id',
+        run_id,
+    ])
+    assert rc == 0
+    assert 'CROSS_REP_FINAL_BUDGET_OK' in capsys.readouterr().out
+
+    saved = read_saved(tmp_path, run_id)
+    assert saved['status'] == 'SUCCEEDED'
+    report.verify_saved(saved, cfg)
+
+    summary = saved['summary']
+    assert isinstance(summary, dict)
+    assert summary['matched_policy']['skinny_backstep'] is exp_backstep
+    slot_gpd = config.model_slot(cfg.cipher, gpd_mode)
+    assert summary['models'][slot_gpd]['architecture'] == exp_arch
+    assert summary['models'][slot_gpd]['parameter_count'] == exp_params
+    assert summary['models'][slot_gpd]['input_shape'] == exp_shape

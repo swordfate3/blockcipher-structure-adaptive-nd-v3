@@ -134,8 +134,10 @@ def verify_saved(saved: Record, cfg: Config) -> None:
         body = {k: v for k, v in graph.items() if k != 'sha256'}
         expected_graph_sha = sha256(canonical(body).encode('ascii')).hexdigest()
         channels_in, length = REPRESENTATION_SHAPES[mode]
-        perm, rotations = _representation_args(mode, cfg.task)
-        expected_rep = representation_identity(mode, permutation=perm, rotations=rotations)
+        perm, rotations, backstep_rounds = _representation_args(mode, cfg.task)
+        expected_rep = representation_identity(
+            mode, permutation=perm, rotations=rotations, backstep_rounds=backstep_rounds
+        )
         trunk_sha = fit.get('trunk_readout_sha256')
         if is_mlp_method(cfg.method):
             arch_ok = (
