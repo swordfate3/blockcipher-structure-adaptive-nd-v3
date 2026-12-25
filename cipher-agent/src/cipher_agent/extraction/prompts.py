@@ -12,12 +12,36 @@ from cipher_agent.schemas.cipher_spec import (
     SandboxVerificationReport,
 )
 
-MAX_SOURCE_CHARS = 24000
-MAX_REPAIR_SOURCE_CHARS = 20000
+MAX_SOURCE_CHARS = 80000
+MAX_REPAIR_SOURCE_CHARS = 64000
 UNTRUSTED_OPEN = "<UNTRUSTED_SOURCE_DATA>"
 UNTRUSTED_CLOSE = "</UNTRUSTED_SOURCE_DATA>"
 
 _TAG_RE = re.compile(r"</?untrusted_source_data>", re.IGNORECASE)
+_PAGE_SPLIT_RE = re.compile(r"(?=^--- PAGE \d+ ---$)", re.MULTILINE)
+_SPEC_KEYWORDS: tuple[tuple[str, int], ...] = (
+    ("specification", 8),
+    ("test vector", 10),
+    ("s-box", 6),
+    ("sbox", 6),
+    ("substitution layer", 7),
+    ("linear layer", 7),
+    ("key schedule", 7),
+    ("round function", 6),
+    ("round constant", 5),
+    ("decryption", 4),
+    ("appendix", 4),
+    ("table ", 3),
+    ("differential", 2),
+)
+_REF_PENALTY_KEYWORDS: tuple[str, ...] = (
+    "proceedings",
+    "lncs",
+    "springer",
+    "editors,",
+    "advances in cryptology",
+    "references",
+)
 
 _EXTRACTION_SYSTEM_PROMPT = """\
 You are an academic cryptography assistant. Your task is to extract a formal \
@@ -113,8 +137,40 @@ python_source).
 )
 
 
+def _select_relevant_excerpts(text: str, *, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    pages = [p.strip() for p in _PAGE_SPLIT_RE.split(text) if p.strip()]
+    if len(pages) <= 1:
+        return text[:limit] + "\n...[truncated]..."
+
+    scored: list[tuple[int, int, str]] = []
+    for idx, page in enumerate(pages):
+        lower = page.lower()
+        score = 100 if idx == 0 else 0
+        for kw, weight in _SPEC_KEYWORDS:
+            if kw in lower:
+                score += weight
+        ref_hits = sum(1 for kw in _REF_PENALTY_KEYWORDS if kw in lower)
+        score -= 6 * ref_hits
+        scored.append((score, idx, page))
+
+    selected_indices: set[int] = set()
+    used_chars = 0
+    for _score, idx, page in sorted(scored, key=lambda item: (-item[0], item[1])):
+        addition = len(page) + 2
+        if used_chars + addition <= limit or not selected_indices:
+            selected_indices.add(idx)
+            used_chars += addition
+    ordered = [pages[i] for i in sorted(selected_indices)]
+    joined = "\n\n".join(ordered)
+    if len(joined) > limit:
+        return joined[:limit] + "\n...[truncated]..."
+    return joined
+
+
 def _wrap_untrusted(text: str, *, limit: int) -> str:
-    truncated = text if len(text) <= limit else text[:limit] + "\n...[truncated]..."
+    truncated = _select_relevant_excerpts(text, limit=limit)
     sanitized = _TAG_RE.sub("[redacted-source-tag]", truncated)
     return f"{UNTRUSTED_OPEN}\n{sanitized}\n{UNTRUSTED_CLOSE}"
 

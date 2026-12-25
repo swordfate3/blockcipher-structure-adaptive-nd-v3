@@ -57,11 +57,11 @@ def _read_pdf(
     pages = list(reader.pages)
     page_count = len(pages)
     chunks: list[str] = []
-    for page in pages:
+    for idx, page in enumerate(pages, start=1):
         extracted = page.extract_text()
         if extracted:
-            chunks.append(extracted)
-    text = "\n".join(chunks).strip()
+            chunks.append(f"--- PAGE {idx} ---\n{extracted}")
+    text = "\n\n".join(chunks).strip()
     ocr_used = False
     if not text and ocr_hook is not None:
         text = ocr_hook(path)

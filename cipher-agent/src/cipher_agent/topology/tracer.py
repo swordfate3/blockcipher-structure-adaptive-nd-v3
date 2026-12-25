@@ -291,6 +291,7 @@ def trace_final_round_topology(
     cipher_module: Any,
     spec: CipherSpecIR,
     *,
+    target_rounds: int | None = None,
     probe_samples: int = 32,
     seed: int = 17,
 ) -> tuple[
@@ -303,6 +304,9 @@ def trace_final_round_topology(
 
     if probe_samples < 1:
         raise ValueError("probe_samples must be positive")
+    effective_rounds = spec.total_rounds if target_rounds is None else target_rounds
+    if effective_rounds < 1 or effective_rounds > spec.total_rounds:
+        raise ValueError("target_rounds must be in 1..spec.total_rounds")
     block_bits = spec.block_bits
     rng = np.random.default_rng(seed)
     key_bytes = max(1, spec.key_bits // 8)
@@ -310,13 +314,13 @@ def trace_final_round_topology(
         int(value)
         for value in rng.integers(0, 256, size=key_bytes, dtype=np.uint8)
     )
-    round_keys = cipher_module.expand_key(master_key, spec.total_rounds)
-    if len(round_keys) < spec.total_rounds:
+    round_keys = cipher_module.expand_key(master_key, effective_rounds)
+    if len(round_keys) < effective_rounds:
         raise ValueError(
             f"expand_key returned {len(round_keys)} round keys, "
-            f"expected at least {spec.total_rounds}"
+            f"expected at least {effective_rounds}"
         )
-    round_idx = spec.total_rounds - 1
+    round_idx = effective_rounds - 1
     round_key = round_keys[round_idx]
 
     states = rng.integers(0, 2, size=(probe_samples, block_bits), dtype=np.uint8)

@@ -359,8 +359,11 @@ def diagnose_topology(state: AnalysisState, ctx: WorkflowContext) -> dict[str, A
     if verified_raw is None:
         raise RuntimeError("missing verified_cipher for topology diagnosis")
     artifact = VerifiedCipherArtifact.model_validate(verified_raw)
+    target_rounds = state.get("rounds_override")
     with _no_bytecode():
-        diagnosis = diagnose_and_plan_representations(artifact)
+        diagnosis = diagnose_and_plan_representations(
+            artifact, target_rounds=target_rounds
+        )
     payload = diagnosis.model_dump(mode="json")
     if ctx.store.current_attempt is None:
         ctx.store.start_attempt()

@@ -50,6 +50,7 @@ def _verify_feistel_derived(
 def diagnose_and_plan_representations(
     artifact: VerifiedCipherArtifact,
     *,
+    target_rounds: int | None = None,
     llm: GuardedLLMClient | None = None,
 ) -> TopologyDiagnosis:
     """Deterministically trace topology and plan scored representation candidates."""
@@ -62,7 +63,9 @@ def diagnose_and_plan_representations(
         detected_word_grid,
         detected_word_rotations,
         detected_permutation,
-    ) = trace_final_round_topology(cipher_module, spec)
+    ) = trace_final_round_topology(
+        cipher_module, spec, target_rounds=target_rounds
+    )
 
     candidates: list[RepresentationSpec] = [
         RepresentationSpec(
