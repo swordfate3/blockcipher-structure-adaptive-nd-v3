@@ -41,6 +41,7 @@ select = ["E", "F", "I", "UP"]
 [tool.mypy]
 python_version = "3.12"
 strict = true
+explicit_package_bases = true
 files = ["src", "tests"]
 mypy_path = ["src"]
 ignore_missing_imports = true
