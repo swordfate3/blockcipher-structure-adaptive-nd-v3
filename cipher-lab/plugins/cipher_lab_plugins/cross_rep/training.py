@@ -30,6 +30,11 @@ from .config import (
     MLP_METHOD,
     PROSPECTIVE_4X16_METHOD,
     PROSPECTIVE_4X16_MLP_METHOD,
+    PROSPECTIVE_GPD_SKINNY_METHOD,
+    PROSPECTIVE_GPD_SKINNY_METHODS,
+    PROSPECTIVE_GPD_SKINNY_MLP_METHOD,
+    PROSPECTIVE_GPD_SPECK_METHOD,
+    PROSPECTIVE_GPD_SPECK_MLP_METHOD,
     PROSPECTIVE_LEA128_METHOD,
     PROSPECTIVE_LEA128_MLP_METHOD,
     Config,
@@ -96,6 +101,26 @@ _EXPECTED_PARAMETER_COUNTS_BY_METHOD: dict[str, dict[RepMode, int]] = {
         'R2_4x32': 125_217,
         'R2_rot4x32': 125_217,
     },
+    PROSPECTIVE_GPD_SPECK_METHOD: {
+        'R0+': 108_697,
+        'R2': 109_425,
+        'R3_speck_gpd': 109_425,
+    },
+    PROSPECTIVE_GPD_SPECK_MLP_METHOD: {
+        'R0+': 106_785,
+        'R2': 106_785,
+        'R3_speck_gpd': 106_785,
+    },
+    PROSPECTIVE_GPD_SKINNY_METHOD: {
+        'R0+': 108_697,
+        'R2_4x16': 110_881,
+        'R3_skinny_gpd': 110_881,
+    },
+    PROSPECTIVE_GPD_SKINNY_MLP_METHOD: {
+        'R0+': 106_785,
+        'R2_4x16': 106_785,
+        'R3_skinny_gpd': 106_785,
+    },
 }
 
 
@@ -138,20 +163,24 @@ def protocol(cfg: Config) -> Record:
             else 'shared trunk+readout seed across modes; independent stem+projection per mode'
         ),
         test='once per arm on shared fresh TEST panel after all persisted reloads and freezes',
-        skinny_backstep=False,
+        skinny_backstep=cfg.method in PROSPECTIVE_GPD_SKINNY_METHODS,
     )
 
 
 def _representation_args(mode: RepMode, task: Task) -> tuple[
-    tuple[int, ...] | None, tuple[int, int, int] | None
+    tuple[int, ...] | None, tuple[int, int, int] | None, int | None
 ]:
     if mode == 'R1':
         perm = present_bit_permutation() if task.cipher == 'PRESENT' else column_scan_permutation()
-        return perm, None
+        return perm, None, None
     if mode == 'R3' and task.cipher in ('SIMON', 'SIMECK'):
         a, b, c = WORD_ROTATIONS[task.cipher]
-        return None, (int(a), int(b), int(c))
-    return None, None
+        return None, (int(a), int(b), int(c)), None
+    if mode == 'R3_skinny_gpd':
+        if task.cipher != 'SKINNY':
+            raise ValueError('R3_SKINNY_GPD_REQUIRES_SKINNY')
+        return None, None, task.rounds
+    return None, None, None
 
 
 def _construct_model(channels_in: int, length: int, method: str = METHOD) -> UnifiedRepModel:
@@ -171,8 +200,10 @@ def _initialize_arm(
     mode: RepMode, task: Task, cfg: Config, arm_index: int
 ) -> tuple[UnifiedRepModel, Callable[[torch.Tensor], torch.Tensor], Record]:
     channels_in, length = REPRESENTATION_SHAPES[mode]
-    perm, rotations = _representation_args(mode, task)
-    rep_id = representation_identity(mode, permutation=perm, rotations=rotations)
+    perm, rotations, backstep_rounds = _representation_args(mode, task)
+    rep_id = representation_identity(
+        mode, permutation=perm, rotations=rotations, backstep_rounds=backstep_rounds
+    )
     model = _construct_model(channels_in, length, cfg.method)
     model.initialize_paired(
         shared_seed=cfg.init_seed,
@@ -184,7 +215,9 @@ def _initialize_arm(
     all_sha = model.all_parameters_sha256()
 
     def encode_fn(bits: torch.Tensor) -> torch.Tensor:
-        return encode_representation(bits, mode, permutation=perm, rotations=rotations)
+        return encode_representation(
+            bits, mode, permutation=perm, rotations=rotations, backstep_rounds=backstep_rounds
+        )
 
     if isinstance(model, UnifiedRepMLP):
         graph_body: Record = dict(

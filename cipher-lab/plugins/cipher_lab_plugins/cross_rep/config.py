@@ -13,6 +13,10 @@ PROSPECTIVE_4X16_METHOD = 'cross-rep-4x16-src-v1'
 PROSPECTIVE_4X16_MLP_METHOD = 'cross-rep-4x16-mlp-src-v1'
 PROSPECTIVE_LEA128_METHOD = 'cross-rep-lea128-src-v1'
 PROSPECTIVE_LEA128_MLP_METHOD = 'cross-rep-lea128-mlp-src-v1'
+PROSPECTIVE_GPD_SPECK_METHOD = 'cross-rep-gpd-speck-src-v1'
+PROSPECTIVE_GPD_SPECK_MLP_METHOD = 'cross-rep-gpd-speck-mlp-src-v1'
+PROSPECTIVE_GPD_SKINNY_METHOD = 'cross-rep-gpd-skinny-src-v1'
+PROSPECTIVE_GPD_SKINNY_MLP_METHOD = 'cross-rep-gpd-skinny-mlp-src-v1'
 SUPPORTED_METHODS: tuple[str, ...] = (
     METHOD,
     MLP_METHOD,
@@ -20,11 +24,17 @@ SUPPORTED_METHODS: tuple[str, ...] = (
     PROSPECTIVE_4X16_MLP_METHOD,
     PROSPECTIVE_LEA128_METHOD,
     PROSPECTIVE_LEA128_MLP_METHOD,
+    PROSPECTIVE_GPD_SPECK_METHOD,
+    PROSPECTIVE_GPD_SPECK_MLP_METHOD,
+    PROSPECTIVE_GPD_SKINNY_METHOD,
+    PROSPECTIVE_GPD_SKINNY_MLP_METHOD,
 )
 MLP_METHODS: frozenset[str] = frozenset({
     MLP_METHOD,
     PROSPECTIVE_4X16_MLP_METHOD,
     PROSPECTIVE_LEA128_MLP_METHOD,
+    PROSPECTIVE_GPD_SPECK_MLP_METHOD,
+    PROSPECTIVE_GPD_SKINNY_MLP_METHOD,
 })
 PROSPECTIVE_4X16_METHODS: frozenset[str] = frozenset({
     PROSPECTIVE_4X16_METHOD,
@@ -34,15 +44,35 @@ PROSPECTIVE_LEA128_METHODS: frozenset[str] = frozenset({
     PROSPECTIVE_LEA128_METHOD,
     PROSPECTIVE_LEA128_MLP_METHOD,
 })
+PROSPECTIVE_GPD_SPECK_METHODS: frozenset[str] = frozenset({
+    PROSPECTIVE_GPD_SPECK_METHOD,
+    PROSPECTIVE_GPD_SPECK_MLP_METHOD,
+})
+PROSPECTIVE_GPD_SKINNY_METHODS: frozenset[str] = frozenset({
+    PROSPECTIVE_GPD_SKINNY_METHOD,
+    PROSPECTIVE_GPD_SKINNY_MLP_METHOD,
+})
 CipherName = Literal['PRESENT', 'SKINNY', 'SIMON', 'SIMECK', 'SPECK', 'CHAM', 'LEA']
 FamilyName = Literal['SPN', 'Feistel', 'ARX']
 RepMode = Literal[
-    'R0', 'R0+', 'R1', 'R2', 'R3', 'R2_4x16', 'R0+_128', 'R2_4x32', 'R2_rot4x32',
+    'R0',
+    'R0+',
+    'R1',
+    'R2',
+    'R3',
+    'R2_4x16',
+    'R0+_128',
+    'R2_4x32',
+    'R2_rot4x32',
+    'R3_speck_gpd',
+    'R3_skinny_gpd',
 ]
 
 MODES: tuple[RepMode, ...] = ('R0', 'R0+', 'R1', 'R2', 'R3')
 PROSPECTIVE_4X16_MODES: tuple[RepMode, ...] = ('R0+', 'R2', 'R2_4x16')
 PROSPECTIVE_LEA128_MODES: tuple[RepMode, ...] = ('R0+_128', 'R2_4x32', 'R2_rot4x32')
+PROSPECTIVE_GPD_SPECK_MODES: tuple[RepMode, ...] = ('R0+', 'R2', 'R3_speck_gpd')
+PROSPECTIVE_GPD_SKINNY_MODES: tuple[RepMode, ...] = ('R0+', 'R2_4x16', 'R3_skinny_gpd')
 _MODE_TOKENS: dict[RepMode, str] = {
     'R0': 'R0',
     'R0+': 'R0plus',
@@ -53,6 +83,8 @@ _MODE_TOKENS: dict[RepMode, str] = {
     'R0+_128': 'R0plus128',
     'R2_4x32': 'R2_4x32',
     'R2_rot4x32': 'R2_rot4x32',
+    'R3_speck_gpd': 'R3_speck_gpd',
+    'R3_skinny_gpd': 'R3_skinny_gpd',
 }
 
 
@@ -69,6 +101,10 @@ def expected_modes_for_method(method: str) -> tuple[RepMode, ...]:
         return PROSPECTIVE_4X16_MODES
     if method in PROSPECTIVE_LEA128_METHODS:
         return PROSPECTIVE_LEA128_MODES
+    if method in PROSPECTIVE_GPD_SPECK_METHODS:
+        return PROSPECTIVE_GPD_SPECK_MODES
+    if method in PROSPECTIVE_GPD_SKINNY_METHODS:
+        return PROSPECTIVE_GPD_SKINNY_MODES
     return MODES
 
 
@@ -126,6 +162,20 @@ _OFFICIAL_LEA128_STAGE_TASKS: dict[
 ] = {
     (9_000_000, 1_000_000, 262_144, 10, 5_000, 4_096, 14_400, 28_800): frozenset({
         ('LEA', 10),
+    }),
+}
+_OFFICIAL_GPD_SPECK_STAGE_TASKS: dict[
+    tuple[int, int, int, int, int, int, int, int], frozenset[tuple[CipherName, int]]
+] = {
+    (9_000_000, 1_000_000, 262_144, 10, 5_000, 4_096, 14_400, 28_800): frozenset({
+        ('SPECK', 7),
+    }),
+}
+_OFFICIAL_GPD_SKINNY_STAGE_TASKS: dict[
+    tuple[int, int, int, int, int, int, int, int], frozenset[tuple[CipherName, int]]
+] = {
+    (9_000_000, 1_000_000, 262_144, 10, 5_000, 4_096, 14_400, 28_800): frozenset({
+        ('SKINNY', 7),
     }),
 }
 _OFFICIAL_LR = 0.001
@@ -287,6 +337,10 @@ def parse(raw: object, *, allow_custom_budget: bool = False) -> Config:
             stage_registry = _OFFICIAL_4X16_STAGE_TASKS
         elif method in PROSPECTIVE_LEA128_METHODS:
             stage_registry = _OFFICIAL_LEA128_STAGE_TASKS
+        elif method in PROSPECTIVE_GPD_SPECK_METHODS:
+            stage_registry = _OFFICIAL_GPD_SPECK_STAGE_TASKS
+        elif method in PROSPECTIVE_GPD_SKINNY_METHODS:
+            stage_registry = _OFFICIAL_GPD_SKINNY_STAGE_TASKS
         elif method == MLP_METHOD:
             stage_registry = _OFFICIAL_MLP_STAGE_TASKS
         else:
