@@ -26,6 +26,8 @@ ALLOWED_IMPORTS: frozenset[str] = frozenset(
     }
 )
 
+_ALLOWED_NUMPY_MODULES: frozenset[str] = frozenset({"numpy", "numpy.typing"})
+
 FORBIDDEN_CALLS: frozenset[str] = frozenset(
     {
         "eval",
@@ -132,6 +134,10 @@ def check_ast_safety(source_code: str) -> list[str]:
                     violations.append(
                         f"disallowed import '{alias.name}' at line {lineno}"
                     )
+                elif root == "numpy" and alias.name not in _ALLOWED_NUMPY_MODULES:
+                    violations.append(
+                        f"disallowed numpy submodule import '{alias.name}' at line {lineno}"
+                    )
         elif isinstance(node, ast.ImportFrom):
             if node.level != 0:
                 violations.append(f"relative import is not allowed at line {lineno}")
@@ -141,6 +147,24 @@ def check_ast_safety(source_code: str) -> list[str]:
                 violations.append(
                     f"disallowed import from '{node.module}' at line {lineno}"
                 )
+                continue
+            if root == "numpy" and node.module not in _ALLOWED_NUMPY_MODULES:
+                violations.append(
+                    f"disallowed numpy submodule import from '{node.module}' at line {lineno}"
+                )
+                continue
+            for alias in node.names:
+                name = alias.name
+                if name == "*":
+                    violations.append(f"wildcard import is not allowed at line {lineno}")
+                elif (
+                    name in _NUMPY_FORBIDDEN_ATTRIBUTES
+                    or name in FORBIDDEN_CALLS
+                    or name in _FORBIDDEN_DUNDER_NAMES
+                ):
+                    violations.append(
+                        f"disallowed imported name '{name}' at line {lineno}"
+                    )
         elif isinstance(node, ast.Attribute):
             attr = node.attr
             if attr.startswith("__") and attr.endswith("__"):
@@ -155,11 +179,7 @@ def check_ast_safety(source_code: str) -> list[str]:
                 violations.append(
                     f"forbidden method access '.{attr}' at line {lineno}"
                 )
-            elif (
-                isinstance(node.value, ast.Name)
-                and node.value.id in {"np", "numpy"}
-                and attr in _NUMPY_FORBIDDEN_ATTRIBUTES
-            ):
+            elif attr in _NUMPY_FORBIDDEN_ATTRIBUTES:
                 violations.append(
                     f"forbidden numpy attribute access '.{attr}' at line {lineno}"
                 )

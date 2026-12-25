@@ -98,6 +98,11 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Approve the pending human approval gate and continue",
     )
+    resume_parser.add_argument(
+        "--approve-all",
+        action="store_true",
+        help="Approve the pending gate and auto-approve all remaining gates",
+    )
 
     report_parser = subparsers.add_parser(
         "report", help="Read-only re-render of charts and report from saved artifacts"
@@ -327,8 +332,13 @@ def _cmd_resume(args: argparse.Namespace) -> int:
             _print_json(summary)
             return 0 if bool(summary["ok"]) else 1
 
+        approved = bool(args.approve or args.approve_all)
+        approve_all = bool(args.approve_all)
         raw_result: object = graph.invoke(
-            Command(resume={"approved": bool(args.approve)}), config
+            Command(
+                resume={"approved": approved, "approve_all": approve_all}
+            ),
+            config,
         )
         result: dict[str, Any] = (
             dict(raw_result) if isinstance(raw_result, dict) else {}

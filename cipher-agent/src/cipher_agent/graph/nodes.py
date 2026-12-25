@@ -79,11 +79,12 @@ def _append_event(
     return [*list(state.get("events") or []), event]
 
 
-def _parse_approval_decision(decision: object) -> bool:
+def _parse_approval_decision(decision: object) -> tuple[bool, bool]:
     if isinstance(decision, dict):
-        raw = decision.get("approved", False)
-        return bool(raw)
-    return bool(decision)
+        approved = bool(decision.get("approved", False))
+        approve_all = bool(decision.get("approve_all", False))
+        return approved, approve_all
+    return bool(decision), False
 
 
 def ingest_input(state: AnalysisState, ctx: WorkflowContext) -> dict[str, Any]:
@@ -303,7 +304,7 @@ def approval_extraction(state: AnalysisState, ctx: WorkflowContext) -> dict[str,
     }
     assert_no_runtime_secrets(request_payload)
     decision: Any = interrupt(request_payload)
-    approved = _parse_approval_decision(decision)
+    approved, approve_all = _parse_approval_decision(decision)
 
     if not approved:
         event = {
@@ -326,16 +327,13 @@ def approval_extraction(state: AnalysisState, ctx: WorkflowContext) -> dict[str,
         "node": "approval_extraction",
         "run_id": state.get("run_id", ""),
         "kat_status": kat_status,
-        "approval_scope": "run",
+        "approval_scope": "all_gates" if approve_all else "current_gate",
     }
     events = _append_event(state, ctx, event)
-    return _guard_update(
-        {
-            "approved": True,
-            "auto_approve": True,
-            "events": events,
-        }
-    )
+    update: dict[str, Any] = {"approved": True, "events": events}
+    if approve_all:
+        update["auto_approve"] = True
+    return _guard_update(update)
 
 
 def diagnose_topology(state: AnalysisState, ctx: WorkflowContext) -> dict[str, Any]:
@@ -412,7 +410,7 @@ def approval_training(state: AnalysisState, ctx: WorkflowContext) -> dict[str, A
     }
     assert_no_runtime_secrets(request_payload)
     decision: Any = interrupt(request_payload)
-    approved = _parse_approval_decision(decision)
+    approved, approve_all = _parse_approval_decision(decision)
 
     if not approved:
         event = {
@@ -435,15 +433,13 @@ def approval_training(state: AnalysisState, ctx: WorkflowContext) -> dict[str, A
         "run_id": state.get("run_id", ""),
         "execution_mode": ctx.budget.execution_mode,
         "device": ctx.budget.device,
+        "approval_scope": "all_gates" if approve_all else "current_gate",
     }
     events = _append_event(state, ctx, event)
-    return _guard_update(
-        {
-            "approved": True,
-            "auto_approve": True,
-            "events": events,
-        }
-    )
+    update: dict[str, Any] = {"approved": True, "events": events}
+    if approve_all:
+        update["auto_approve"] = True
+    return _guard_update(update)
 
 
 def run_innovation1(state: AnalysisState, ctx: WorkflowContext) -> dict[str, Any]:

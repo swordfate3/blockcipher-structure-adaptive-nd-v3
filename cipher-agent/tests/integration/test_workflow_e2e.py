@@ -391,23 +391,43 @@ def test_e2e_interrupt_and_resume_creates_attempt_002_without_modifying_attempt_
     assert (attempt1 / "verified_cipher.json").is_file()
     assert (attempt1 / "verified_cipher.py").is_file()
     assert not (attempt1 / "topology_diagnosis.json").exists()
-    before = _snapshot_tree(attempt1)
+    before1 = _snapshot_tree(attempt1)
 
-    rc = cli_main(["resume", "--root", str(root), "--run-id", run_id, "--approve"])
-    assert rc == 0
-    captured = capsys.readouterr()
-    summary: dict[str, Any] = json.loads(captured.out)
-    assert summary["ok"] is True
-    assert summary["status"] == "SUCCEEDED"
-    assert summary["interrupted"] is False
+    # First resume: approve the extraction gate only. With
+    # require_human_approval=True the training gate must still interrupt after
+    # diagnose_topology writes its artifact into attempts/002/.
+    rc1 = cli_main(["resume", "--root", str(root), "--run-id", run_id, "--approve"])
+    assert rc1 == 0
+    captured1 = capsys.readouterr()
+    summary1: dict[str, Any] = json.loads(captured1.out)
+    assert summary1["ok"] is True
+    assert summary1["interrupted"] is True
+    assert summary1["status"] == "RUNNING"
+    assert _snapshot_tree(attempt1) == before1
+    assert fake.call_count == 2
 
-    after = _snapshot_tree(attempt1)
-    assert after == before
     attempt2 = store.run_dir / "attempts" / "002"
     assert (attempt2 / "topology_diagnosis.json").is_file()
-    assert (attempt2 / "innovation1_result.json").is_file()
-    assert (attempt2 / "innovation2_result.json").is_file()
-    report_dir = attempt2 / "report"
+    assert not (attempt2 / "innovation1_result.json").exists()
+    assert not (attempt2 / "report").exists()
+    before2 = _snapshot_tree(attempt2)
+
+    # Second resume: approve the training gate; Innovation 1/2 and the report
+    # are written into attempts/003/ without touching attempts/001 or 002.
+    rc2 = cli_main(["resume", "--root", str(root), "--run-id", run_id, "--approve"])
+    assert rc2 == 0
+    captured2 = capsys.readouterr()
+    summary2: dict[str, Any] = json.loads(captured2.out)
+    assert summary2["ok"] is True
+    assert summary2["status"] == "SUCCEEDED"
+    assert summary2["interrupted"] is False
+
+    assert _snapshot_tree(attempt1) == before1
+    assert _snapshot_tree(attempt2) == before2
+    attempt3 = store.run_dir / "attempts" / "003"
+    assert (attempt3 / "innovation1_result.json").is_file()
+    assert (attempt3 / "innovation2_result.json").is_file()
+    report_dir = attempt3 / "report"
     for name in (
         "report.md",
         "report.html",
@@ -426,7 +446,14 @@ def test_e2e_interrupt_and_resume_creates_attempt_002_without_modifying_attempt_
     assert (
         sum(1 for e in events if e.get("event") == "cipher_verification_attempt") == 2
     )
-    assert any(e.get("event") == "approval_extraction_granted" for e in events)
+    extraction_granted = next(
+        e for e in events if e.get("event") == "approval_extraction_granted"
+    )
+    training_granted = next(
+        e for e in events if e.get("event") == "approval_training_granted"
+    )
+    assert extraction_granted["approval_scope"] == "current_gate"
+    assert training_granted["approval_scope"] == "current_gate"
 
     reopened = RunStore.open_existing(root, run_id)
     assert reopened.verify_manifest() is True
@@ -442,6 +469,7 @@ def test_e2e_interrupt_and_resume_creates_attempt_002_without_modifying_attempt_
         final_values: dict[str, Any] = dict(final_snapshot.values)
         assert final_values["status"] == "SUCCEEDED"
         assert final_values["approved"] is True
+        assert final_values["auto_approve"] is False
         assert final_values["llm_call_count"] == 2
         assert_no_runtime_secrets(final_values)
 

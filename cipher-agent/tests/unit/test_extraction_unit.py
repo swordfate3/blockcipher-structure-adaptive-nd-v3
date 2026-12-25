@@ -323,6 +323,8 @@ def test_ast_safety_blocks_os_eval_dunder_and_getattr() -> None:
         "from dataclasses import dataclass\n"
         "import math\n"
         "import numpy as np\n"
+        "import numpy.typing as npt\n"
+        "from numpy import array\n"
         "import functools\n"
         "import itertools\n\n"
         "@dataclass\n"
@@ -359,6 +361,16 @@ def test_ast_safety_blocks_os_eval_dunder_and_getattr() -> None:
         "def f(x):\n    return x.__code__\n",
         "def f(x):\n    return x.__bases__\n",
         "import numpy as np\nx = np.load('weights.npy')\n",
+        "import numpy as n\nx = n.load('weights.npy')\n",
+        "from numpy import load\n",
+        "from numpy import save\n",
+        "from numpy import ctypeslib\n",
+        "from numpy import *\n",
+        "from typing import *\n",
+        "import numpy.ctypeslib\n",
+        "import numpy.testing\n",
+        "import numpy.f2py\n",
+        "from numpy.ctypeslib import as_array\n",
     ]
     for source in bad_sources:
         violations = check_ast_safety(source)
@@ -371,6 +383,15 @@ def test_ast_safety_blocks_os_eval_dunder_and_getattr() -> None:
         for v in check_ast_safety("def f(x):\n    return x.__class__.__subclasses__()\n")
     )
     assert any("getattr" in v for v in check_ast_safety("getattr(1, 'real')"))
+    assert any(
+        "load" in v
+        for v in check_ast_safety("import numpy as n\nx = n.load('weights.npy')\n")
+    )
+    assert any("load" in v for v in check_ast_safety("from numpy import load\n"))
+    assert any(
+        "ctypeslib" in v for v in check_ast_safety("import numpy.ctypeslib\n")
+    )
+    assert any("wildcard" in v for v in check_ast_safety("from numpy import *\n"))
     assert any("syntax" in v.lower() for v in check_ast_safety("def broken(:\n"))
 
 
