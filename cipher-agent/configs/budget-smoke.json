@@ -3,7 +3,7 @@
   "device": "cpu",
   "max_llm_calls": 12,
   "max_kat_repair_attempts": 2,
-  "max_total_gpu_minutes": 0.0,
+  "max_total_gpu_minutes": 15.0,
   "train_samples": 256,
   "dev_samples": 64,
   "test_samples": 64,

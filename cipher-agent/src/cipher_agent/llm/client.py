@@ -27,7 +27,7 @@ class LLMConfig(BaseModel):
     base_url: str | None = None
     model: str = "deepseek-chat"
     temperature: float = Field(default=0.0, ge=0.0)
-    timeout_sec: float = Field(default=60.0, gt=0.0)
+    timeout_sec: float = Field(default=240.0, gt=0.0)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> LLMConfig:
@@ -35,7 +35,14 @@ class LLMConfig(BaseModel):
         api_key = source.get("CIPHER_AGENT_API_KEY") or None
         base_url = source.get("CIPHER_AGENT_BASE_URL") or None
         model = source.get("CIPHER_AGENT_MODEL") or "deepseek-chat"
-        return cls(api_key=api_key, base_url=base_url, model=model)
+        raw_timeout = source.get("CIPHER_AGENT_TIMEOUT_SEC")
+        timeout_sec = float(raw_timeout) if raw_timeout else 240.0
+        return cls(
+            api_key=api_key,
+            base_url=base_url,
+            model=model,
+            timeout_sec=timeout_sec,
+        )
 
 
 class GuardedLLMClient:
@@ -95,6 +102,7 @@ class GuardedLLMClient:
             "model": self.config.model,
             "temperature": self.config.temperature,
             "timeout": self.config.timeout_sec,
+            "max_retries": 1,
             "api_key": self.config.api_key,
         }
         if self.config.base_url:
@@ -172,7 +180,14 @@ class GuardedLLMClient:
                     raise LLMInvocationError(
                         "structured LLM backend does not expose invoke()"
                     )
-                raw = invoke(list(messages))
+                try:
+                    raw = invoke(list(messages))
+                except LLMInvocationError:
+                    raise
+                except Exception as exc:
+                    raise LLMInvocationError(
+                        f"structured LLM call failed: {type(exc).__name__}: {exc}"
+                    ) from exc
             result = self._coerce_structured(raw, schema)
             success = True
             return result
@@ -192,7 +207,14 @@ class GuardedLLMClient:
                 invoke = getattr(backend, "invoke", None)
                 if not callable(invoke):
                     raise LLMInvocationError("LLM backend does not support text invocation")
-                raw = invoke(list(messages))
+                try:
+                    raw = invoke(list(messages))
+                except LLMInvocationError:
+                    raise
+                except Exception as exc:
+                    raise LLMInvocationError(
+                        f"text LLM call failed: {type(exc).__name__}: {exc}"
+                    ) from exc
             text = self._coerce_text(raw)
             success = True
             return text
