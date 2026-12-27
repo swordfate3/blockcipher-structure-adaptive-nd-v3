@@ -588,12 +588,19 @@ def _cipher_name(verified_cipher: dict[str, Any] | None) -> str | None:
     return name if isinstance(name, str) and name else None
 
 
-def _summarize_run(runs_root: Path, run_id: str) -> RunSummary:
+def _summarize_run(
+    runs_root: Path,
+    run_id: str,
+    *,
+    active_process: bool = False,
+) -> RunSummary:
     run_dir = safe_run_dir(runs_root, run_id)
     attempts = list_attempts(run_dir)
     pending = read_pending_interrupt(run_dir, run_id)
     events = read_events(run_dir)
-    status = _derive_status(events, pending_interrupt=pending, active_process=False)
+    status = _derive_status(
+        events, pending_interrupt=pending, active_process=active_process
+    )
     verified, _ = _load_tracked_json(run_dir, None, "verified_cipher.json")
     innovation1, _ = _load_tracked_json(run_dir, None, "innovation1_result.json")
     innovation2, _ = _load_tracked_json(run_dir, None, "innovation2_result.json")
@@ -611,11 +618,16 @@ def _summarize_run(runs_root: Path, run_id: str) -> RunSummary:
     )
 
 
-def list_runs(runs_root: Path) -> list[RunSummary]:
+def list_runs(
+    runs_root: Path,
+    *,
+    active_run_id: str | None = None,
+) -> list[RunSummary]:
     """List persisted runs under ``runs_root`` newest-first.
 
     Only directory entries are traversed; files such as ``.active_job.json``
-    and hidden directories are skipped.
+    and hidden directories are skipped. ``active_run_id`` marks the single
+    managed active run so its status is derived as ``RUNNING``.
     """
     root = Path(runs_root).expanduser()
     if not root.is_dir():
@@ -639,7 +651,13 @@ def list_runs(runs_root: Path) -> list[RunSummary]:
     summaries: list[RunSummary] = []
     for _, run_id, _ in entries:
         try:
-            summaries.append(_summarize_run(root, run_id))
+            summaries.append(
+                _summarize_run(
+                    root,
+                    run_id,
+                    active_process=(active_run_id == run_id),
+                )
+            )
         except (RunNotFoundError, InvalidRunIdError):
             continue
     return summaries

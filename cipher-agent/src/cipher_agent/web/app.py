@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import ValidationError
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
-from cipher_agent.schemas.cipher_spec import validate_hex_string
+from cipher_agent.schemas.cipher_spec import KatVector, validate_hex_string
 from cipher_agent.schemas.experiment import BudgetPolicy
 from cipher_agent.web import reader
 from cipher_agent.web.manager import (
@@ -49,7 +49,7 @@ PRESET_FILES: dict[str, str] = {
     "screen": "budget-screen.json",
     "formal": "budget-formal.json",
 }
-CHECK_FIELDS = frozenset({"input_file", "preset", "budget_json"})
+CHECK_FIELDS = frozenset({"input_file", "preset", "budget_json", "use_pi_ds_flash"})
 RUN_FIELDS = frozenset(
     {
         "input_file",
@@ -356,6 +356,7 @@ def create_app(
     def get_health() -> HealthResponse:
         active = manager.active_job()
         env_key = os.environ.get("CIPHER_AGENT_API_KEY")
+        env_llm_configured = bool(env_key)
         pi_ok, pi_base_url = manager.pi_ds_flash_status()
         if env_key:
             llm_configured = True
@@ -374,6 +375,7 @@ def create_app(
             ok=True,
             runs_root=str(resolved_runs_root),
             llm_configured=llm_configured,
+            env_llm_configured=env_llm_configured,
             llm_model=llm_model,
             llm_base_url=llm_base_url,
             pi_ds_flash_configured=pi_ok,
@@ -392,8 +394,11 @@ def create_app(
 
     @app.get("/api/v1/runs")
     def get_runs() -> list[dict[str, Any]]:
-        manager.active_job()
-        summaries: list[RunSummary] = reader.list_runs(resolved_runs_root)
+        active = manager.active_job()
+        active_run_id = active.run_id if active is not None else None
+        summaries: list[RunSummary] = reader.list_runs(
+            resolved_runs_root, active_run_id=active_run_id
+        )
         redacted = manager.redact_obj(
             [summary.model_dump(mode="json") for summary in summaries]
         )
@@ -535,19 +540,21 @@ def create_app(
             raise _error(400, str(exc)) from exc
         preset = _as_optional_str(form.get("preset"), "preset")
         budget_json = _as_optional_str(form.get("budget_json"), "budget_json")
+        use_pi_ds_flash = _as_bool(
+            form.get("use_pi_ds_flash"), "use_pi_ds_flash"
+        )
         try:
             budget = _resolve_budget(presets, budget_json, preset)
         except ValueError as exc:
             raise _error(400, str(exc)) from exc
         env_configured = bool(os.environ.get("CIPHER_AGENT_API_KEY"))
-        pi_ok, _ = manager.pi_ds_flash_status()
-        llm_configured = env_configured or pi_ok
         env_model = os.environ.get("CIPHER_AGENT_MODEL") or "deepseek-chat"
-        if env_configured:
-            llm_model = env_model
-        elif pi_ok:
+        if use_pi_ds_flash:
+            pi_ok, _ = manager.pi_ds_flash_status()
+            llm_configured = pi_ok
             llm_model = "deepseek-flash"
         else:
+            llm_configured = env_configured
             llm_model = env_model
         return CheckResponse(
             ok=True,
@@ -602,6 +609,26 @@ def create_app(
                 raise _error(400, "kat_file must be valid JSON") from exc
             if not isinstance(parsed_kat, list):
                 raise _error(400, "kat_file must contain a JSON list of KAT objects")
+            for index, entry in enumerate(parsed_kat):
+                if not isinstance(entry, dict):
+                    raise _error(
+                        400, f"kat_file entry {index} must be a JSON object"
+                    )
+                try:
+                    KatVector.model_validate(entry)
+                except ValidationError as exc:
+                    errors = exc.errors()
+                    if errors:
+                        first = errors[0]
+                        loc = ".".join(str(part) for part in first.get("loc", ()))
+                        msg = str(first.get("msg", "validation error"))
+                        detail = f"kat_file entry {index} invalid KatVector"
+                        if loc:
+                            detail += f" ({loc})"
+                        detail += f": {msg}"
+                    else:
+                        detail = f"kat_file entry {index} invalid KatVector"
+                    raise _error(400, detail) from exc
         preset = _as_optional_str(form.get("preset"), "preset")
         budget_json = _as_optional_str(form.get("budget_json"), "budget_json")
         try:
@@ -662,7 +689,14 @@ def create_app(
         response_model=ResumeResponse,
     )
     def post_resume(run_id: str, body: ResumeRequest) -> ResumeResponse:
-        _run_dir_or_http(run_id)
+        run_dir = _run_dir_or_http(run_id)
+        if not manager.uses_custom_runner:
+            pending = reader.read_pending_interrupt(run_dir, run_id)
+            if pending is None:
+                raise _error(
+                    409,
+                    f"run {run_id} has no pending approval interrupt to resume",
+                )
         try:
             active = manager.submit_resume(run_id=run_id, action=body.action)
         except JobConflictError as exc:

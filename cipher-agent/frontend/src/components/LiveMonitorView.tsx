@@ -346,7 +346,7 @@ function ApprovalCard({
               <div className="kv-item">
                 <div className="kv-label">算法名称</div>
                 <div className="kv-value mono">
-                  {scalarText(payload.cipher_name ?? detail?.verified_cipher?.spec.name)}
+                  {scalarText(payload.cipher_name ?? detail?.verified_cipher?.spec?.name)}
                 </div>
               </div>
               <div className="kv-item">
@@ -718,7 +718,7 @@ export default function LiveMonitorView({
   const activeProcess = liveStatus?.active_process ?? detail?.active_process ?? false;
   const statusMeta = runStatusMeta(currentStatus);
   const cipherName =
-    detail?.verified_cipher?.spec.name ??
+    detail?.verified_cipher?.spec?.name ??
     (typeof detail?.pending_interrupt?.payload?.cipher_name === "string"
       ? detail.pending_interrupt.payload.cipher_name
       : null);

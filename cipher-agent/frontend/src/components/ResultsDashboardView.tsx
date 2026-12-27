@@ -334,6 +334,10 @@ function VerifiedCipherSection({
   );
 }
 
+function isRunRootReportPath(relPath: string): boolean {
+  return relPath.startsWith("report/");
+}
+
 function findReportPath(
   files: string[],
   suffix: string,
@@ -346,6 +350,11 @@ function findReportPath(
       file.startsWith(`attempts/${attempt}/`),
     );
     if (scoped.length > 0) return scoped[0];
+    // Strict attempt isolation: only the run-root report/ directory may serve
+    // as a fallback; never silently borrow another attempt's report.
+    const rootReport = matches.filter((file) => isRunRootReportPath(file));
+    if (rootReport.length > 0) return rootReport[0];
+    return null;
   }
   return matches.length > 0 ? matches[0] : null;
 }
@@ -361,6 +370,8 @@ function pickAttemptCharts(
       file.startsWith(`attempts/${attempt}/`),
     );
     if (scoped.length > 0) return scoped;
+    // Strict attempt isolation: only fall back to run-root report/ charts.
+    return charts.filter((file) => isRunRootReportPath(file));
   }
   return charts;
 }
@@ -573,6 +584,18 @@ export default function ResultsDashboardView({
     () => pickAttemptCharts(reportFiles, activeAttempt),
     [reportFiles, activeAttempt],
   );
+  const htmlFromRootFallback =
+    htmlPath !== null &&
+    activeAttempt !== null &&
+    isRunRootReportPath(htmlPath);
+  const mdFromRootFallback =
+    mdPath !== null &&
+    activeAttempt !== null &&
+    isRunRootReportPath(mdPath);
+  const chartsFromRootFallback =
+    charts.length > 0 &&
+    activeAttempt !== null &&
+    charts.every((path) => isRunRootReportPath(path));
 
   const verified = detail?.verified_cipher ?? null;
   const topology = detail?.topology_diagnosis ?? null;
@@ -699,6 +722,7 @@ export default function ResultsDashboardView({
                     href={artifactUrl(runId, htmlPath)}
                     target="_blank"
                     rel="noreferrer"
+                    title={`打开 ${htmlPath}`}
                   >
                     <ExternalLink size={13} /> 打开 report.html
                   </a>
@@ -706,12 +730,23 @@ export default function ResultsDashboardView({
                     className="btn btn-sm"
                     href={artifactUrl(runId, htmlPath)}
                     download="report.html"
+                    title={`下载 ${htmlPath}`}
                   >
                     <Download size={13} /> 下载 HTML
                   </a>
+                  <span className="tag" title={`相对路径来源：${htmlPath}`}>
+                    来源 {htmlPath}
+                  </span>
+                  {htmlFromRootFallback ? (
+                    <span className="tag warn">run 根目录 report/ 回退</span>
+                  ) : null}
                 </>
               ) : (
-                <span className="tag">未生成 report.html</span>
+                <span className="tag">
+                  {activeAttempt
+                    ? `attempts/${activeAttempt} 暂无 report.html`
+                    : "未生成 report.html"}
+                </span>
               )}
 
               {mdPath ? (
@@ -721,6 +756,7 @@ export default function ResultsDashboardView({
                     href={artifactUrl(runId, mdPath)}
                     target="_blank"
                     rel="noreferrer"
+                    title={`打开 ${mdPath}`}
                   >
                     <ExternalLink size={13} /> 打开 report.md
                   </a>
@@ -728,12 +764,23 @@ export default function ResultsDashboardView({
                     className="btn btn-sm"
                     href={artifactUrl(runId, mdPath)}
                     download="report.md"
+                    title={`下载 ${mdPath}`}
                   >
                     <Download size={13} /> 下载 MD
                   </a>
+                  <span className="tag" title={`相对路径来源：${mdPath}`}>
+                    来源 {mdPath}
+                  </span>
+                  {mdFromRootFallback ? (
+                    <span className="tag warn">run 根目录 report/ 回退</span>
+                  ) : null}
                 </>
               ) : (
-                <span className="tag">未生成 report.md</span>
+                <span className="tag">
+                  {activeAttempt
+                    ? `attempts/${activeAttempt} 暂无 report.md`
+                    : "未生成 report.md"}
+                </span>
               )}
 
               {charts.length > 0 ? (
@@ -1240,14 +1287,25 @@ export default function ResultsDashboardView({
                 {activeAttempt ? (
                   <span className="tag">attempts/{activeAttempt}</span>
                 ) : null}
+                {chartsFromRootFallback ? (
+                  <span className="tag warn">run 根目录 report/ 回退</span>
+                ) : null}
               </div>
             </div>
 
             {charts.length === 0 ? (
               <MissingBlock
                 icon={FileWarning}
-                title="该 attempt 尚未生成 PNG / SVG 图表"
-                desc="可点击上方「重渲染离线报告」按只读产物重新生成图表与 HTML/Markdown 报告。"
+                title={
+                  activeAttempt
+                    ? `attempts/${activeAttempt} 暂无 PNG / SVG 图表`
+                    : "该运行尚未生成 PNG / SVG 图表"
+                }
+                desc={
+                  activeAttempt
+                    ? `已严格隔离 attempts/${activeAttempt}，不会回退到其他 attempt 的报告或图表；run 根目录 report/ 中亦无可用图表。可点击上方「重渲染离线报告」按只读产物重新生成。`
+                    : "可点击上方「重渲染离线报告」按只读产物重新生成图表与 HTML/Markdown 报告。"
+                }
               />
             ) : (
               <div className="artifact-grid">

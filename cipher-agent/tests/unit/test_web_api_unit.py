@@ -333,6 +333,15 @@ def _write_saved_run(
     return store.run_dir
 
 
+class _ResumeState(TypedDict, total=False):
+    status: str
+    llm_call_count: int
+
+
+def _noop_resume_node(state: _ResumeState) -> _ResumeState:
+    return {"llm_call_count": int(state.get("llm_call_count", 0))}
+
+
 class _GateState(TypedDict, total=False):
     x: int
 
@@ -827,6 +836,7 @@ def test_create_run_validation_and_staging_without_claim_conflict(
     claim_script = (
         "import sys\n"
         "from cipher_agent.storage.run_store import RunStore\n"
+        "assert open(sys.argv[3], 'rb').read() == b'x=1\\n'\n"
         "store = RunStore.claim(sys.argv[1], sys.argv[2])\n"
         "store.start_attempt()\n"
         "store.write_json_atomic('budget.json', {'claimed': True})\n"
@@ -841,6 +851,7 @@ def test_create_run_validation_and_staging_without_claim_conflict(
             claim_script,
             str(kwargs["root"]),
             str(kwargs["run_id"]),
+            str(kwargs["input_path"]),
         ]
 
     app = create_app(
@@ -973,10 +984,11 @@ def test_create_run_validation_and_staging_without_claim_conflict(
         assert captured, "factory should be called"
         call = captured[-1]
         staged_input = Path(str(call["input_path"]))
+        staging_root = (tmp_path / ".web_staging").resolve()
         assert staged_input.name == "evil.py"
-        assert staged_input.parent.parent == (tmp_path / ".web_staging").resolve()
+        assert staged_input.parent.name == "input"
+        assert staged_input.parent.parent.parent == staging_root
         assert runs_root.resolve() not in staged_input.resolve().parents
-        assert staged_input.read_bytes() == b"x=1\n"
         argv = [str(item) for item in call["argv"]]
         assert "--root" in argv and "--run-id" in argv
         assert call["kind"] == "analyze"
@@ -987,6 +999,8 @@ def test_create_run_validation_and_staging_without_claim_conflict(
         assert "--input-diff" in argv and "8000" in argv
         assert "--auto-approve" in argv
         assert call["kat_path"] is not None
+        assert Path(str(call["kat_path"])).parent.name == "kat"
+        assert Path(str(call["budget_path"])).name == "budget.json"
 
         manager: JobManager = app.state.job_manager
         run_dir = runs_root / "stage-claim"
@@ -999,6 +1013,7 @@ def test_create_run_validation_and_staging_without_claim_conflict(
             (run_dir / "attempts" / "001" / "budget.json").read_text(encoding="utf-8")
         ) == {"claimed": True}
         assert not (run_dir / ".web_staging").exists()
+        assert not staging_root.exists() or list(staging_root.iterdir()) == []
         detail = client.get("/api/v1/runs/stage-claim")
         assert detail.status_code == 200
         assert detail.json()["manifest_valid"] is True
@@ -1372,7 +1387,11 @@ def test_resume_action_command_mapping(
         )
         assert invalid_run_id.status_code == 400
 
-        # Missing LLM env without factory -> 400.
+        # Missing LLM env without factory -> 400 when a gate is pending.
+        no_llm_gate_dir = _write_saved_run(runs_root, "resume-no-llm")
+        _build_interrupt_checkpoint_db(
+            no_llm_gate_dir / "checkpoints.sqlite", "resume-no-llm"
+        )
         no_llm_app = create_app(
             runs_root,
             configs_dir=CONFIGS_DIR,
@@ -1380,7 +1399,7 @@ def test_resume_action_command_mapping(
         )
         with TestClient(no_llm_app) as no_llm_client:
             no_llm = no_llm_client.post(
-                "/api/v1/runs/resume-run/resume", json={"action": "approve"}
+                "/api/v1/runs/resume-no-llm/resume", json={"action": "approve"}
             )
             assert no_llm.status_code == 400
 
@@ -1705,9 +1724,11 @@ def test_lifespan_shutdown_terminates_managed_child_and_releases_lock(
     _clear_llm_env(monkeypatch)
     runs_root = tmp_path / "runs"
     captured: list[dict[str, Any]] = []
+    staging_root = tmp_path / "shutdown-staging"
     app = create_app(
         runs_root,
         configs_dir=CONFIGS_DIR,
+        staging_dir=staging_root,
         pi_models_path=tmp_path / "missing-models.json",
         runner_cmd_factory=_factory_from_script(
             captured, "import time\ntime.sleep(5)\n"
@@ -1732,12 +1753,545 @@ def test_lifespan_shutdown_terminates_managed_child_and_releases_lock(
         assert alive_before is True
     _wait_until(lambda: manager.active_job() is None)
     assert not lock_path.exists()
+    assert not staging_root.exists() or list(staging_root.iterdir()) == []
     try:
         os.kill(child_pid, 0)
         alive_after = True
     except ProcessLookupError:
         alive_after = False
     assert alive_after is False
+
+
+# ----------------------------------------------------------------------
+# Regression tests for code-review findings (Important #1-#5, Minor #6/#9)
+# ----------------------------------------------------------------------
+def test_resume_pi_only_fallback_and_env_precedence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_llm_env(monkeypatch)
+    pi_secret = "sk-pi-resume-secret-1122334455"
+    pi_path = tmp_path / "models.json"
+    pi_path.write_text(
+        json.dumps(
+            {
+                "providers": {
+                    "subopenai": {
+                        "apiKey": pi_secret,
+                        "baseUrl": "https://pi-resume.invalid/v1",
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    runs_root = tmp_path / "runs"
+    gate_dir = _write_saved_run(runs_root, "pi-resume")
+    _build_interrupt_checkpoint_db(gate_dir / "checkpoints.sqlite", "pi-resume")
+
+    dump_paths = [tmp_path / "env_pi.json", tmp_path / "env_var.json"]
+    counter = {"index": 0}
+    captured: list[dict[str, Any]] = []
+    dump_script = (
+        "import json, os, sys\n"
+        "keys = ['CIPHER_AGENT_API_KEY', 'CIPHER_AGENT_BASE_URL', "
+        "'CIPHER_AGENT_MODEL', 'CIPHER_AGENT_TIMEOUT_SEC']\n"
+        "with open(sys.argv[1], 'w', encoding='utf-8') as handle:\n"
+        "    json.dump({key: os.environ.get(key) for key in keys}, handle)\n"
+    )
+
+    def factory(**kwargs: Any) -> list[str]:
+        captured.append(kwargs)
+        out_path = dump_paths[min(counter["index"], len(dump_paths) - 1)]
+        counter["index"] += 1
+        return [sys.executable, "-B", "-c", dump_script, str(out_path)]
+
+    app = create_app(
+        runs_root,
+        configs_dir=CONFIGS_DIR,
+        pi_models_path=pi_path,
+        runner_cmd_factory=factory,
+    )
+    manager: JobManager = app.state.job_manager
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/runs/pi-resume/resume", json={"action": "approve"}
+        )
+        assert response.status_code == 202
+        assert pi_secret not in response.text
+        assert captured[-1]["use_pi_ds_flash"] is True
+        _wait_until(
+            lambda: manager.active_job() is None and dump_paths[0].is_file()
+        )
+        pi_env: dict[str, str] = json.loads(dump_paths[0].read_text(encoding="utf-8"))
+        assert pi_env["CIPHER_AGENT_API_KEY"] == pi_secret
+        assert pi_env["CIPHER_AGENT_BASE_URL"] == "https://pi-resume.invalid/v1"
+        assert pi_env["CIPHER_AGENT_MODEL"] == "deepseek-flash"
+        assert pi_env["CIPHER_AGENT_TIMEOUT_SEC"] == "300"
+
+        env_secret = "sk-env-resume-secret-66778899"
+        monkeypatch.setenv("CIPHER_AGENT_API_KEY", env_secret)
+        monkeypatch.setenv("CIPHER_AGENT_BASE_URL", "https://env-resume.invalid/v1")
+        monkeypatch.setenv("CIPHER_AGENT_MODEL", "env-resume-model")
+        response2 = client.post(
+            "/api/v1/runs/pi-resume/resume", json={"action": "approve_all"}
+        )
+        assert response2.status_code == 202
+        assert env_secret not in response2.text
+        assert pi_secret not in response2.text
+        assert captured[-1]["use_pi_ds_flash"] is False
+        _wait_until(
+            lambda: manager.active_job() is None and dump_paths[1].is_file()
+        )
+        env_var_env: dict[str, str] = json.loads(
+            dump_paths[1].read_text(encoding="utf-8")
+        )
+        assert env_var_env["CIPHER_AGENT_API_KEY"] == env_secret
+        assert env_var_env["CIPHER_AGENT_BASE_URL"] == "https://env-resume.invalid/v1"
+        assert env_var_env["CIPHER_AGENT_MODEL"] == "env-resume-model"
+        assert env_var_env["CIPHER_AGENT_TIMEOUT_SEC"] != "300"
+
+
+def test_staging_cleanup_on_exit_shutdown_and_orphan_init(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_llm_env(monkeypatch)
+    runs_root = tmp_path / "runs"
+    runs_root.mkdir()
+    staging_root = tmp_path / "staging"
+    staging_root.mkdir()
+    orphan = staging_root / "orphan-run-aaaa1111"
+    orphan.mkdir()
+    (orphan / "input").write_text("orphan", encoding="utf-8")
+    live = staging_root / "live-run-bbbb2222"
+    live.mkdir()
+    (live / "input").write_text("live", encoding="utf-8")
+    live_process = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(5)"]
+    )
+    try:
+        (runs_root / ".active_job.json").write_text(
+            json.dumps(
+                {
+                    "pid": live_process.pid,
+                    "run_id": "live-run",
+                    "started_at": "2026-01-01T00:00:00+00:00",
+                    "kind": "analyze",
+                }
+            ),
+            encoding="utf-8",
+        )
+        _ = JobManager(
+            runs_root,
+            staging_dir=staging_root,
+            pi_models_path=tmp_path / "missing-models.json",
+        )
+        assert not orphan.exists()
+        assert live.is_dir()
+    finally:
+        live_process.terminate()
+        live_process.wait(timeout=5)
+        (runs_root / ".active_job.json").unlink(missing_ok=True)
+
+    # Stale orphan dirs with no live lock are removed at manager startup.
+    staging_dead = tmp_path / "staging-dead"
+    staging_dead.mkdir()
+    dead_dir = staging_dead / "ghost-run-cccc3333"
+    dead_dir.mkdir()
+    (runs_root / ".active_job.json").write_text(
+        json.dumps(
+            {
+                "pid": 99999999,
+                "run_id": "ghost-run",
+                "started_at": "2026-01-01T00:00:00+00:00",
+                "kind": "analyze",
+            }
+        ),
+        encoding="utf-8",
+    )
+    _ = JobManager(
+        runs_root,
+        staging_dir=staging_dead,
+        pi_models_path=tmp_path / "missing-models.json",
+    )
+    assert not dead_dir.exists()
+    assert not (runs_root / ".active_job.json").exists()
+
+    # Normal process exit cleans its staging directory.
+    runs_clean = tmp_path / "runs-clean"
+    staging_clean = tmp_path / "staging-clean"
+    app_clean = create_app(
+        runs_clean,
+        configs_dir=CONFIGS_DIR,
+        staging_dir=staging_clean,
+        pi_models_path=tmp_path / "missing-models.json",
+        runner_cmd_factory=_factory_from_script([], "import time\ntime.sleep(0.1)\n"),
+    )
+    manager_clean: JobManager = app_clean.state.job_manager
+    with TestClient(app_clean) as client_clean:
+        response = client_clean.post(
+            "/api/v1/runs",
+            files={"input_file": ("toy.py", b"x=1", "text/plain")},
+            data={"run_id": "clean-exit", "preset": "smoke"},
+        )
+        assert response.status_code == 202
+        assert staging_clean.is_dir() and list(staging_clean.iterdir())
+        _wait_until(lambda: manager_clean.active_job() is None)
+        assert not staging_clean.exists() or list(staging_clean.iterdir()) == []
+
+    # Shutdown cleans any staging directory of the terminated managed child.
+    runs_shutdown = tmp_path / "runs-shutdown"
+    staging_shutdown = tmp_path / "staging-shutdown"
+    app_shutdown = create_app(
+        runs_shutdown,
+        configs_dir=CONFIGS_DIR,
+        staging_dir=staging_shutdown,
+        pi_models_path=tmp_path / "missing-models.json",
+        runner_cmd_factory=_factory_from_script([], "import time\ntime.sleep(5)\n"),
+    )
+    manager_shutdown: JobManager = app_shutdown.state.job_manager
+    with TestClient(app_shutdown) as client_shutdown:
+        response = client_shutdown.post(
+            "/api/v1/runs",
+            files={"input_file": ("toy.py", b"x=1", "text/plain")},
+            data={"run_id": "shutdown-clean", "preset": "smoke"},
+        )
+        assert response.status_code == 202
+        assert staging_shutdown.is_dir() and list(staging_shutdown.iterdir())
+    _wait_until(lambda: manager_shutdown.active_job() is None)
+    assert not staging_shutdown.exists() or list(staging_shutdown.iterdir()) == []
+
+
+def test_get_runs_marks_active_run_as_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_llm_env(monkeypatch)
+    runs_root = tmp_path / "runs"
+    script = (
+        "import sys, time\n"
+        "from cipher_agent.storage.run_store import RunStore\n"
+        "store = RunStore.claim(sys.argv[1], sys.argv[2])\n"
+        "store.start_attempt()\n"
+        "time.sleep(1.0)\n"
+    )
+
+    def factory(**kwargs: Any) -> list[str]:
+        return [
+            sys.executable,
+            "-B",
+            "-c",
+            script,
+            str(kwargs["root"]),
+            str(kwargs["run_id"]),
+        ]
+
+    app = create_app(
+        runs_root,
+        configs_dir=CONFIGS_DIR,
+        pi_models_path=tmp_path / "missing-models.json",
+        runner_cmd_factory=factory,
+    )
+    manager: JobManager = app.state.job_manager
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/runs",
+            files={"input_file": ("toy.py", b"x=1", "text/plain")},
+            data={"run_id": "active-status", "preset": "smoke"},
+        )
+        assert response.status_code == 202
+        _wait_until(lambda: (runs_root / "active-status" / "manifest.json").is_file())
+        summaries = client.get("/api/v1/runs").json()
+        active_summary = next(
+            item for item in summaries if item["run_id"] == "active-status"
+        )
+        assert active_summary["status"] == "RUNNING"
+        detail = client.get("/api/v1/runs/active-status")
+        assert detail.status_code == 200
+        assert detail.json()["status"] == "RUNNING"
+        assert detail.json()["active_process"] is True
+        _wait_until(lambda: manager.active_job() is None)
+
+
+def test_kat_file_named_budget_json_does_not_overwrite_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_llm_env(monkeypatch)
+    runs_root = tmp_path / "runs"
+    kat_payload = json.dumps(
+        [
+            {
+                "plaintext_hex": "0000",
+                "key_hex": "0000",
+                "ciphertext_hex": "0000",
+                "rounds": 4,
+            }
+        ]
+    ).encode("utf-8")
+    captured: list[dict[str, Any]] = []
+
+    def factory(**kwargs: Any) -> list[str]:
+        entry = dict(kwargs)
+        entry["_budget_text"] = Path(str(kwargs["budget_path"])).read_text(
+            encoding="utf-8"
+        )
+        entry["_kat_bytes"] = Path(str(kwargs["kat_path"])).read_bytes()
+        entry["_input_bytes"] = Path(str(kwargs["input_path"])).read_bytes()
+        captured.append(entry)
+        return [sys.executable, "-B", "-c", "pass"]
+
+    app = create_app(
+        runs_root,
+        configs_dir=CONFIGS_DIR,
+        pi_models_path=tmp_path / "missing-models.json",
+        runner_cmd_factory=factory,
+    )
+    manager: JobManager = app.state.job_manager
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/runs",
+            files={
+                "input_file": ("toy.py", b"input-bytes", "text/plain"),
+                "kat_file": ("budget.json", kat_payload, "application/json"),
+            },
+            data={"run_id": "kat-budget", "preset": "smoke"},
+        )
+        assert response.status_code == 202
+        _wait_until(lambda: manager.active_job() is None)
+    assert captured, "factory should capture staged files"
+    call = captured[0]
+    budget_path = Path(str(call["budget_path"]))
+    kat_path = Path(str(call["kat_path"]))
+    input_path = Path(str(call["input_path"]))
+    assert budget_path.name == "budget.json"
+    assert budget_path.parent.name.startswith("kat-budget-")
+    assert kat_path.name == "budget.json"
+    assert kat_path.parent.name == "kat"
+    assert kat_path.parent.parent == budget_path.parent
+    assert input_path.parent.name == "input"
+    assert input_path.parent.parent == budget_path.parent
+    budget_policy = BudgetPolicy.model_validate_json(str(call["_budget_text"]))
+    assert budget_policy.execution_mode == "demo_fast"
+    assert json.loads(str(call["_budget_text"])) == budget_policy.model_dump(mode="json")
+    assert call["_kat_bytes"] == kat_payload
+    assert call["_input_bytes"] == b"input-bytes"
+    staging_root = (tmp_path / ".web_staging").resolve()
+    assert not staging_root.exists() or list(staging_root.iterdir()) == []
+
+
+def test_check_auth_mode_consistency_and_health_env_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_llm_env(monkeypatch)
+    pi_secret = "sk-check-pi-secret-abcdef123456"
+    pi_path = tmp_path / "models.json"
+    pi_path.write_text(
+        json.dumps(
+            {
+                "providers": {
+                    "subopenai": {
+                        "apiKey": pi_secret,
+                        "baseUrl": "https://pi-check.invalid/v1",
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    runs_root = tmp_path / "runs"
+    app = create_app(
+        runs_root,
+        configs_dir=CONFIGS_DIR,
+        pi_models_path=pi_path,
+    )
+    with TestClient(app) as client:
+        health = client.get("/api/v1/health")
+        assert health.status_code == 200
+        assert pi_secret not in health.text
+        health_payload: dict[str, Any] = health.json()
+        assert health_payload["env_llm_configured"] is False
+        assert health_payload["pi_ds_flash_configured"] is True
+        assert health_payload["llm_configured"] is True
+
+        default_check = client.post(
+            "/api/v1/check",
+            files={"input_file": ("toy.py", b"x=1", "text/plain")},
+            data={"preset": "smoke"},
+        )
+        assert default_check.status_code == 200
+        assert default_check.json()["llm_configured"] is False
+        assert default_check.json()["llm_model"] == "deepseek-chat"
+
+        pi_check = client.post(
+            "/api/v1/check",
+            files={"input_file": ("toy.py", b"x=1", "text/plain")},
+            data={"preset": "smoke", "use_pi_ds_flash": "true"},
+        )
+        assert pi_check.status_code == 200
+        assert pi_secret not in pi_check.text
+        assert pi_check.json()["llm_configured"] is True
+        assert pi_check.json()["llm_model"] == "deepseek-flash"
+
+        monkeypatch.setenv("CIPHER_AGENT_API_KEY", "sk-env-check-secret-123456")
+        monkeypatch.setenv("CIPHER_AGENT_MODEL", "env-check-model")
+        env_health = client.get("/api/v1/health")
+        assert env_health.status_code == 200
+        assert env_health.json()["env_llm_configured"] is True
+        assert "sk-env-check-secret-123456" not in env_health.text
+        env_check = client.post(
+            "/api/v1/check",
+            files={"input_file": ("toy.py", b"x=1", "text/plain")},
+            data={"preset": "smoke"},
+        )
+        assert env_check.status_code == 200
+        assert env_check.json()["llm_configured"] is True
+        assert env_check.json()["llm_model"] == "env-check-model"
+
+    _clear_llm_env(monkeypatch)
+    missing_app = create_app(
+        runs_root,
+        configs_dir=CONFIGS_DIR,
+        pi_models_path=tmp_path / "missing-pi.json",
+    )
+    with TestClient(missing_app) as missing_client:
+        missing_pi_check = missing_client.post(
+            "/api/v1/check",
+            files={"input_file": ("toy.py", b"x=1", "text/plain")},
+            data={"preset": "smoke", "use_pi_ds_flash": "true"},
+        )
+        assert missing_pi_check.status_code == 200
+        assert missing_pi_check.json()["llm_configured"] is False
+        assert missing_pi_check.json()["llm_model"] == "deepseek-flash"
+
+
+def test_post_resume_without_pending_interrupt_returns_409_and_cli_creates_no_attempt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _clear_llm_env(monkeypatch)
+    monkeypatch.setenv("CIPHER_AGENT_API_KEY", "sk-env-resume-guard")
+    runs_root = tmp_path / "runs"
+    _write_saved_run(runs_root, "no-gate-run")
+    app = create_app(
+        runs_root,
+        configs_dir=CONFIGS_DIR,
+        pi_models_path=tmp_path / "missing-pi.json",
+    )
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/runs/no-gate-run/resume", json={"action": "approve"}
+        )
+        assert response.status_code == 409
+        assert "no pending approval interrupt" in response.json()["detail"]
+        attempts_dir = runs_root / "no-gate-run" / "attempts"
+        assert sorted(p.name for p in attempts_dir.iterdir()) == ["001"]
+
+    # CLI resume without interrupts must not create an empty attempts/002.
+    cli_root = tmp_path / "cli-runs"
+    run_id = "cli-no-interrupt"
+    store = RunStore.claim(cli_root, run_id)
+    store.start_attempt()
+    store.write_json_atomic("budget.json", BudgetPolicy().model_dump(mode="json"))
+    builder: StateGraph[_ResumeState] = StateGraph(_ResumeState)
+    builder.add_node("noop", _noop_resume_node)
+    builder.add_edge(START, "noop")
+    builder.add_edge("noop", END)
+    with SqliteSaver.from_conn_string(str(store.run_dir / "checkpoints.sqlite")) as saver:
+        saver.setup()
+        graph = builder.compile(checkpointer=saver)
+        graph.invoke(
+            {"status": "SUCCEEDED", "llm_call_count": 0},
+            {"configurable": {"thread_id": run_id}},
+        )
+    rc = cli_main(["resume", "--root", str(cli_root), "--run-id", run_id])
+    captured_out = capsys.readouterr()
+    summary: dict[str, Any] = json.loads(captured_out.out)
+    assert rc == 0
+    assert summary["ok"] is True
+    assert summary["interrupted"] is False
+    assert summary["status"] == "SUCCEEDED"
+    attempts_dir = store.run_dir / "attempts"
+    assert sorted(p.name for p in attempts_dir.iterdir()) == ["001"]
+    assert not (attempts_dir / "002").exists()
+
+
+def test_kat_file_vector_validation_rejects_invalid_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_llm_env(monkeypatch)
+    runs_root = tmp_path / "runs"
+    app = create_app(
+        runs_root,
+        configs_dir=CONFIGS_DIR,
+        pi_models_path=tmp_path / "missing-pi.json",
+    )
+    invalid_entries: list[tuple[Any, str]] = [
+        (
+            [
+                {
+                    "plaintext_hex": "zz",
+                    "key_hex": "0000",
+                    "ciphertext_hex": "0000",
+                    "rounds": 4,
+                }
+            ],
+            "entry 0",
+        ),
+        (
+            ["not-an-object"],
+            "entry 0",
+        ),
+        (
+            [
+                {
+                    "plaintext_hex": "0000",
+                    "key_hex": "0000",
+                    "ciphertext_hex": "0000",
+                }
+            ],
+            "entry 0",
+        ),
+        (
+            [
+                {
+                    "plaintext_hex": "0000",
+                    "key_hex": "0000",
+                    "ciphertext_hex": "0000",
+                    "rounds": 4,
+                },
+                {
+                    "plaintext_hex": "0000",
+                    "key_hex": "0000",
+                    "ciphertext_hex": "0000",
+                    "rounds": 0,
+                },
+            ],
+            "entry 1",
+        ),
+    ]
+    with TestClient(app) as client:
+        for index, (entries, expected_fragment) in enumerate(invalid_entries):
+            response = client.post(
+                "/api/v1/runs",
+                files={
+                    "input_file": ("toy.py", b"x=1", "text/plain"),
+                    "kat_file": (
+                        "kat.json",
+                        json.dumps(entries).encode("utf-8"),
+                        "application/json",
+                    ),
+                },
+                data={"run_id": f"bad-kat-vector-{index}", "preset": "smoke"},
+            )
+            assert response.status_code == 400
+            detail = str(response.json()["detail"])
+            assert "kat_file" in detail
+            assert expected_fragment in detail
+            assert "KatVector" in detail or "JSON object" in detail
+    assert not (tmp_path / ".web_staging").exists()
+    assert not any(
+        (runs_root / f"bad-kat-vector-{index}").exists()
+        for index in range(len(invalid_entries))
+    )
 
 
 # ----------------------------------------------------------------------

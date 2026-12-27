@@ -128,11 +128,14 @@ export function postCheck(input: CheckInput): Promise<CheckResponse> {
   const form = new FormData();
   form.append("input_file", input.inputFile, input.inputFile.name);
   form.append("budget_json", input.budgetJson);
+  form.append("use_pi_ds_flash", input.usePiDsFlash ? "true" : "false");
   return requestJson<CheckResponse>("/api/v1/check", {
     method: "POST",
     body: form,
   });
 }
+
+export const runCheck = postCheck;
 
 export function createRun(input: CreateRunInput): Promise<CreateRunResponse> {
   const form = new FormData();

@@ -234,6 +234,11 @@ class JobManager:
         self._outputs: dict[str, str] = {}
         self._src_root = Path(__file__).resolve().parents[2]
         self._project_root = Path(__file__).resolve().parents[3]
+        self._cleanup_orphan_staging_dirs()
+
+    @property
+    def uses_custom_runner(self) -> bool:
+        return self._runner_cmd_factory is not None
 
     # ------------------------------------------------------------------
     # Secret handling
@@ -312,10 +317,27 @@ class JobManager:
         secrets = self._refresh_secrets()
         return _redact_value(value, secrets)
 
-    def _build_child_env(self, *, use_pi_ds_flash: bool) -> tuple[dict[str, str], tuple[str, ...]]:
+    def _build_child_env(
+        self,
+        *,
+        use_pi_ds_flash: bool,
+        allow_pi_fallback: bool = False,
+    ) -> tuple[dict[str, str], tuple[str, ...], bool]:
         secrets_list = list(self._refresh_secrets())
         env = os.environ.copy()
-        if use_pi_ds_flash:
+        use_pi_env = bool(use_pi_ds_flash)
+        if (
+            not use_pi_env
+            and allow_pi_fallback
+            and not env.get("CIPHER_AGENT_API_KEY")
+        ):
+            try:
+                self._load_pi_provider()
+            except JobConfigError:
+                use_pi_env = False
+            else:
+                use_pi_env = True
+        if use_pi_env:
             api_key, base_url = self._load_pi_provider()
             env["CIPHER_AGENT_API_KEY"] = api_key
             if base_url:
@@ -340,7 +362,7 @@ class JobManager:
         )
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         ordered = tuple(sorted(set(secrets_list), key=len, reverse=True))
-        return env, ordered
+        return env, ordered, use_pi_env
 
     # ------------------------------------------------------------------
     # Lock file and liveness
@@ -437,6 +459,7 @@ class JobManager:
             self._monitor_thread = None
             if job is not None:
                 self._remove_lock_file_locked(job.pid, job.run_id)
+                self._cleanup_staging(job.staging_dir)
 
     def _busy_job(self) -> ActiveJob | None:
         with self._lock:
@@ -507,6 +530,7 @@ class JobManager:
                 self._active = None
                 self._monitor_thread = None
                 self._remove_lock_file_locked(job.pid, job.run_id)
+            self._cleanup_staging(job.staging_dir)
 
     def _terminate_process(self, proc: subprocess.Popen[str], timeout: float = 3.0) -> None:
         if proc.poll() is not None:
@@ -546,6 +570,7 @@ class JobManager:
                 self._finalize_locked(proc, current_rc if current_rc is not None else -15)
             if job is not None:
                 self._remove_lock_file_locked(job.pid, job.run_id)
+                self._cleanup_staging(job.staging_dir)
 
     # ------------------------------------------------------------------
     # Staging and command building
@@ -563,6 +588,26 @@ class JobManager:
             shutil.rmtree(staging, ignore_errors=True)
         except OSError:
             pass
+
+    def _cleanup_orphan_staging_dirs(self) -> None:
+        """Remove staging directories not associated with a live locked job."""
+        if not self.staging_root.is_dir():
+            return
+        active_run_id: str | None = None
+        with self._lock:
+            lock_job = self._lockfile_job_locked()
+            if lock_job is not None and lock_job.run_id:
+                active_run_id = lock_job.run_id
+        try:
+            entries = list(self.staging_root.iterdir())
+        except OSError:
+            return
+        for entry in entries:
+            if entry.is_symlink() or not entry.is_dir():
+                continue
+            if active_run_id is not None and entry.name.startswith(f"{active_run_id}-"):
+                continue
+            self._cleanup_staging(entry)
 
     def _run_factory(
         self,
@@ -684,7 +729,9 @@ class JobManager:
         safe_kat: str | None = None
         if kat_filename is not None:
             safe_kat = sanitize_upload_filename(kat_filename, KAT_SUFFIXES)
-        env, secrets = self._build_child_env(use_pi_ds_flash=use_pi_ds_flash)
+        env, secrets, _used_pi = self._build_child_env(
+            use_pi_ds_flash=use_pi_ds_flash
+        )
         with self._lock:
             if self._process is not None and self._process.poll() is None:
                 raise JobConflictError("another job is already active")
@@ -701,7 +748,9 @@ class JobManager:
             staging: Path | None = None
             try:
                 staging = self._create_staging_dir_locked(run_id)
-                input_path = staging / safe_input
+                input_dir = staging / "input"
+                input_dir.mkdir(parents=True, exist_ok=True)
+                input_path = input_dir / safe_input
                 input_path.write_bytes(input_bytes)
                 budget_path = staging / "budget.json"
                 budget_path.write_text(
@@ -716,7 +765,9 @@ class JobManager:
                 )
                 kat_path: Path | None = None
                 if safe_kat is not None and kat_bytes is not None:
-                    kat_path = staging / safe_kat
+                    kat_dir = staging / "kat"
+                    kat_dir.mkdir(parents=True, exist_ok=True)
+                    kat_path = kat_dir / safe_kat
                     kat_path.write_bytes(kat_bytes)
                 default_argv = build_analyze_argv(
                     root=self.runs_root,
@@ -770,7 +821,9 @@ class JobManager:
             raise JobConflictError(
                 f"another job is already active (run_id={busy.run_id or 'unknown'})"
             )
-        env, secrets = self._build_child_env(use_pi_ds_flash=False)
+        env, secrets, used_pi = self._build_child_env(
+            use_pi_ds_flash=False, allow_pi_fallback=True
+        )
         default_argv = build_resume_argv(
             root=self.runs_root, run_id=run_id, action=action
         )
@@ -800,7 +853,7 @@ class JobManager:
                     input_diff=None,
                     auto_approve=False,
                     action=action,
-                    use_pi_ds_flash=False,
+                    use_pi_ds_flash=used_pi,
                 )
                 job = ActiveJob(
                     run_id=run_id,

@@ -63,6 +63,7 @@ class HealthResponse(BaseModel):
     ok: bool
     runs_root: str
     llm_configured: bool
+    env_llm_configured: bool = False
     llm_model: str
     llm_base_url: str | None = None
     pi_ds_flash_configured: bool = False

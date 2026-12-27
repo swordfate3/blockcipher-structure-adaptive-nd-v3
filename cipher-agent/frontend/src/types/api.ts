@@ -238,6 +238,7 @@ export interface HealthResponse {
   ok: boolean;
   runs_root: string;
   llm_configured: boolean;
+  env_llm_configured?: boolean;
   llm_model: string;
   llm_base_url: string | null;
   pi_ds_flash_configured: boolean;
@@ -307,6 +308,7 @@ export interface StreamStatusPayload {
 export interface CheckInput {
   inputFile: File;
   budgetJson: string;
+  usePiDsFlash: boolean;
 }
 
 export interface CreateRunInput {

@@ -43,7 +43,7 @@ const INPUT_SUFFIXES = [
   ".md",
 ];
 const RUN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
-const HEX_RE = /^(0x)?[0-9a-fA-F]+$/;
+const HEX_RE = /^(0[xX])?[0-9a-fA-F]+$/;
 
 const PRESET_ORDER = ["smoke", "screen", "formal"];
 const PRESET_LABELS: Record<string, { title: string; desc: string }> = {
@@ -97,6 +97,7 @@ export default function NewRunView({ health, onLaunched }: NewRunViewProps) {
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const katRef = useRef<HTMLInputElement | null>(null);
+  const piDefaultAppliedRef = useRef(false);
 
   const [runId, setRunId] = useState<string>(() => makeDefaultRunId());
 
@@ -142,6 +143,19 @@ export default function NewRunView({ health, onLaunched }: NewRunViewProps) {
       }
     }
   }, [health, presets]);
+
+  // When the backend has no environment API key but a local Pi deepseek-flash
+  // configuration is available, default the switch on once (user may uncheck).
+  useEffect(() => {
+    if (!health || piDefaultAppliedRef.current) return;
+    if (
+      health.pi_ds_flash_configured === true &&
+      health.env_llm_configured === false
+    ) {
+      piDefaultAppliedRef.current = true;
+      setUsePiDsFlash(true);
+    }
+  }, [health]);
 
   const applyPreset = useCallback(
     (name: string, source: Record<string, BudgetPolicy>) => {
@@ -297,6 +311,7 @@ export default function NewRunView({ health, onLaunched }: NewRunViewProps) {
       const result = await postCheck({
         inputFile,
         budgetJson: JSON.stringify(draft.budget),
+        usePiDsFlash: effectiveUsePi,
       });
       setCheckResult(result);
     } catch (error) {

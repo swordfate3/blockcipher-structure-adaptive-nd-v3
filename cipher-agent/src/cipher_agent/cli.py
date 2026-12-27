@@ -317,7 +317,6 @@ def _cmd_resume(args: argparse.Namespace) -> int:
     root = Path(str(args.root))
     run_id = str(args.run_id)
     store = RunStore.open_existing(root, run_id)
-    store.start_attempt()
     checkpointer_path = store.run_dir / "checkpoints.sqlite"
     if not checkpointer_path.is_file():
         raise FileNotFoundError(f"checkpoint database not found for run {run_id}")
@@ -351,6 +350,7 @@ def _cmd_resume(args: argparse.Namespace) -> int:
             _print_json(summary)
             return 0 if bool(summary["ok"]) else 1
 
+        store.start_attempt()
         approved = bool(args.approve or args.approve_all)
         approve_all = bool(args.approve_all)
         raw_result: object = graph.invoke(
