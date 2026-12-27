@@ -1,0 +1,168 @@
+{
+  "amp": false,
+  "architecture": "WordResNet(2)",
+  "arm_inputs": {
+    "peeled-inv-3r": "frozen GPU FP32 inverse predictor C_10 -> S_hat_7 applied independently to each half"
+  },
+  "arms": [
+    "peeled-inv-3r"
+  ],
+  "batch_size": 256,
+  "checkpoint_bytes": 67108864,
+  "chunk_rows": 65536,
+  "ci_alpha": 0.05,
+  "ci_family": 2,
+  "ci_method": "Hoeffding-Bonferroni simultaneous two-sided 95% intervals",
+  "cipher": "present",
+  "classifier_input": "FP32 [N,128], left block then right block in MSB0 order",
+  "count_caps": {
+    "forward_rows": 221622016,
+    "null_words": 0,
+    "optimizer_updates": 781280,
+    "real_blocks": 21081361
+  },
+  "cpu_seconds": 28800,
+  "cublas_workspace_config": ":16:8",
+  "design": "PRESENT-80 R10 whitened ciphertext pair, single peeled arm per key sharing plaintext pairs, masks, labels and TEST indices",
+  "deterministic": true,
+  "dev_selections": 0,
+  "difference": 13631488,
+  "domain": "cipher-lab/present-r10-peel-pair/v1",
+  "dtype": "FP32",
+  "epochs": 20,
+  "fits": 2,
+  "gpu_device": "cuda:0",
+  "gpu_free_bytes_min": 25165824000,
+  "gpu_name": "NVIDIA RTX A6000",
+  "gpu_utilization_max_percent": 30,
+  "gpu_uuid": "GPU-171dfbbe-c1a7-d93b-549d-8824cb8a18c7",
+  "grad_clip": null,
+  "init_seed": 73,
+  "input_bits": 128,
+  "kat_real_blocks": 17,
+  "key_archive": {
+    "archive_env": "ROUTED64_KEY_ARCHIVE",
+    "bytes": 80,
+    "id": "routed64-v1",
+    "key_bytes": 10,
+    "present_byte_slices": [
+      [
+        0,
+        10
+      ],
+      [
+        16,
+        26
+      ]
+    ],
+    "sha256": "9457dbe37887472862a236a8000c8b8dc1d7136e7ad39b4cdcf7523e2a1ad6e6",
+    "sha256_env": "ROUTED64_KEY_ARCHIVE_SHA256"
+  },
+  "key_cpu_seconds": 28800,
+  "key_ids": [
+    "k01",
+    "k02"
+  ],
+  "key_wall_seconds": 28800,
+  "label": "balanced hard labels; positive pairs differ by the fixed XOR difference, negative masks exclude zero and the positive difference",
+  "loss": "mean BCE with logits",
+  "method": "direct-block-present-r10-peel-pair-v1",
+  "optimizer": {
+    "alpha": 0.9,
+    "centered": false,
+    "eps": 1e-07,
+    "foreach": false,
+    "lr": 0.001,
+    "momentum": 0.0,
+    "name": "RMSprop",
+    "weight_decay": 0.0
+  },
+  "order": "shared full TRAIN permutation across all arms of one key",
+  "order_seed": 20261201,
+  "output_bytes": 2147483648,
+  "pair": "plaintext pair (P_0, P_1 = P_0 XOR mask), encrypted once via encrypt_prefixes(..., (7, 10)); classifier reads both halves",
+  "paired_contrasts": [],
+  "parameters": 85025,
+  "peel_arms": [
+    "peeled-inv-3r"
+  ],
+  "peel_target_rounds": {
+    "peeled-inv-3r": 7
+  },
+  "physical_gpu_index": 0,
+  "prediction": "logits >= 0; ties predict 1",
+  "predictor": {
+    "application": "independent per half; never sees labels or the other half",
+    "architecture": {
+      "dropout": 0,
+      "input_tokens": 16,
+      "lstm_blocks": 3,
+      "lstm_layers": 2,
+      "lstm_width": 300,
+      "parameters": 3998464,
+      "readout": "head(hidden[-1] + final_inputs[:, -1, :])",
+      "token_bits": 4
+    },
+    "archive_bytes": 16001813,
+    "archive_env": "PRESENT_R10_INV_PREDICTOR_MODEL_ARCHIVE",
+    "archive_sha256": {
+      "k01": {
+        "peeled-inv-3r": "a2f6f86996dc6f7c3f8e3e5ae13068750a13c6727ff49c2f9731e90fd7b4f356"
+      },
+      "k02": {
+        "peeled-inv-3r": "7c0e76b0663361ae4c166d6d060fc6d3a09a18f98ee9b84d9643e3a4e3a9e6e9"
+      }
+    },
+    "descriptor": "direct-block-present-r10-inv-pred-v1/checkpoint-v1/<descriptor SHA256>",
+    "device": "cuda:0",
+    "frozen": true,
+    "input_bits": 64,
+    "packing": "MSB0 64-bit words",
+    "run_id": "innovation2-present-r10-inv-pred-20261227",
+    "slots": {
+      "k01": {
+        "peeled-inv-3r": "present-r10-to-r7-k01"
+      },
+      "k02": {
+        "peeled-inv-3r": "present-r10-to-r7-k02"
+      }
+    },
+    "source_sha256": "5df81fc8d6b4ed1df3ed05d3c79b2b82463f97227a095441f1f3a53f0e6fa325",
+    "threshold": "raw logit >= 0",
+    "weights_only": true
+  },
+  "predictor_batch_size": 4096,
+  "retry_count": 0,
+  "rss_bytes": 8589934592,
+  "run_id": "innovation2-present-r10-peel-pair-20261227",
+  "sampling": "fixed SHAKE plaintext anchors, masks and labels per split; each key's single arm uses the ordered rows and labels of one panel",
+  "selection": "final epoch only, no DEV selection",
+  "slots": [
+    "k01-peeled-inv-3r",
+    "k02-peeled-inv-3r"
+  ],
+  "source_pin_env": "PRESENT_R10_PEEL_PAIR_SOURCE_SHA256",
+  "source_round": 10,
+  "split_rows": {
+    "dev": 8192,
+    "test": 262144,
+    "train": 5000000
+  },
+  "split_seed": 20261227,
+  "state_encoding": "MSB0 64-bit whitened PRESENT-80 states; 80-bit key unpacked as low-first (uint32, uint32, uint16)",
+  "target_rounds": [
+    7
+  ],
+  "test_admission": "global gate: all 2 final checkpoints read back, SHA-verified and DEV-scored before any TEST panel",
+  "tf32": false,
+  "wall_seconds": 28800,
+  "work_caps": {
+    "dev_forward_pairs": 16384,
+    "fits": 2,
+    "kat_blocks": 17,
+    "predictor_rows": 21081344,
+    "prefix_blocks": 21081344,
+    "test_forward_pairs": 524288,
+    "train_presentations": 200000000
+  }
+}
