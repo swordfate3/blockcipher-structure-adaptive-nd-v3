@@ -10,3 +10,5 @@ dist/
 frontend/node_modules/
 frontend/.vite/
 .web_staging/
+.web-server.pid
+.web-server.log
