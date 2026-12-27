@@ -4,7 +4,8 @@
 - Block size: 16 bits (two 8-bit words, MSB0)
 - Key size: 16 bits
 - Total rounds: 4
-- Round function: XOR round key -> bytewise 8-bit S-box -> 16-bit permutation P[i] = (5*i + 3) mod 16
+- Round function: XOR round key -> bytewise 8-bit S-box -> 16-bit permutation
+  P[i] = (5*i + 3) mod 16
 - Recommended input differential: input_diff_hex = 8000
 """
 
