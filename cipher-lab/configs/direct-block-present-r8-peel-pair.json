@@ -1,0 +1,238 @@
+{
+  "amp": false,
+  "architecture": "WordResNet(2)",
+  "arm_inputs": {
+    "direct-r8": "actual whitened R8 ciphertext pair [C_8^0, C_8^1]",
+    "oracle-true-r5": "actual whitened R5 state pair [S_5^0, S_5^1]",
+    "peeled-inv-1r": "frozen GPU FP32 inverse predictor C_8 -> S_hat_7 applied independently to each half",
+    "peeled-inv-2r": "frozen GPU FP32 inverse predictor C_8 -> S_hat_6 applied independently to each half",
+    "peeled-inv-3r": "frozen GPU FP32 inverse predictor C_8 -> S_hat_5 applied independently to each half",
+    "public-unmix-r8": "keyless exact inverse P-layer applied independently to each half of C_8; K_9 post-whitening blocks keyless inverse S-box"
+  },
+  "arms": [
+    "direct-r8",
+    "public-unmix-r8",
+    "peeled-inv-1r",
+    "peeled-inv-2r",
+    "peeled-inv-3r",
+    "oracle-true-r5"
+  ],
+  "batch_size": 256,
+  "checkpoint_bytes": 67108864,
+  "chunk_rows": 65536,
+  "ci_alpha": 0.05,
+  "ci_family": 26,
+  "ci_method": "Hoeffding-Bonferroni simultaneous two-sided 95% intervals",
+  "cipher": "present",
+  "classifier_input": "FP32 [N,128], left block then right block in MSB0 order",
+  "count_caps": {
+    "forward_rows": 1266488064,
+    "null_words": 0,
+    "optimizer_updates": 4687680,
+    "real_blocks": 21081367
+  },
+  "cpu_seconds": 259200,
+  "cublas_workspace_config": ":16:8",
+  "design": "PRESENT-80 R8 whitened ciphertext pair, six arms per key sharing plaintext pairs, masks, labels and TEST indices",
+  "deterministic": true,
+  "dev_selections": 0,
+  "difference": 13631488,
+  "domain": "cipher-lab/present-r8-peel-pair/v1",
+  "dtype": "FP32",
+  "epochs": 20,
+  "fits": 12,
+  "gpu_device": "cuda:0",
+  "gpu_free_bytes_min": 25165824000,
+  "gpu_name": "NVIDIA RTX A6000",
+  "gpu_utilization_max_percent": 30,
+  "gpu_uuid": "GPU-171dfbbe-c1a7-d93b-549d-8824cb8a18c7",
+  "grad_clip": null,
+  "init_seed": 73,
+  "input_bits": 128,
+  "kat_real_blocks": 23,
+  "key_archive": {
+    "archive_env": "ROUTED64_KEY_ARCHIVE",
+    "bytes": 80,
+    "id": "routed64-v1",
+    "key_bytes": 10,
+    "present_byte_slices": [
+      [
+        0,
+        10
+      ],
+      [
+        16,
+        26
+      ]
+    ],
+    "sha256": "9457dbe37887472862a236a8000c8b8dc1d7136e7ad39b4cdcf7523e2a1ad6e6",
+    "sha256_env": "ROUTED64_KEY_ARCHIVE_SHA256"
+  },
+  "key_cpu_seconds": 259200,
+  "key_ids": [
+    "k01",
+    "k02"
+  ],
+  "key_wall_seconds": 259200,
+  "label": "balanced hard labels; positive pairs differ by the fixed XOR difference, negative masks exclude zero and the positive difference",
+  "loss": "mean BCE with logits",
+  "method": "direct-block-present-r8-peel-pair-v1",
+  "optimizer": {
+    "alpha": 0.9,
+    "centered": false,
+    "eps": 1e-07,
+    "foreach": false,
+    "lr": 0.001,
+    "momentum": 0.0,
+    "name": "RMSprop",
+    "weight_decay": 0.0
+  },
+  "oracle_round": 5,
+  "order": "shared full TRAIN permutation across all arms of one key",
+  "order_seed": 20261201,
+  "output_bytes": 2147483648,
+  "pair": "plaintext pair (P_0, P_1 = P_0 XOR mask), encrypted once via encrypt_prefixes(..., (5, 6, 7, 8)); classifier reads both halves",
+  "paired_contrasts": [
+    [
+      "peeled-inv-1r",
+      "direct-r8"
+    ],
+    [
+      "peeled-inv-2r",
+      "direct-r8"
+    ],
+    [
+      "peeled-inv-3r",
+      "direct-r8"
+    ],
+    [
+      "peeled-inv-3r",
+      "public-unmix-r8"
+    ],
+    [
+      "peeled-inv-3r",
+      "oracle-true-r5"
+    ],
+    [
+      "peeled-inv-3r",
+      "peeled-inv-1r"
+    ],
+    [
+      "public-unmix-r8",
+      "direct-r8"
+    ]
+  ],
+  "parameters": 85025,
+  "peel_arms": [
+    "peeled-inv-1r",
+    "peeled-inv-2r",
+    "peeled-inv-3r"
+  ],
+  "peel_target_rounds": {
+    "peeled-inv-1r": 7,
+    "peeled-inv-2r": 6,
+    "peeled-inv-3r": 5
+  },
+  "physical_gpu_index": 0,
+  "prediction": "logits >= 0; ties predict 1",
+  "predictor": {
+    "application": "independent per half; never sees labels or the other half",
+    "architecture": {
+      "dropout": 0,
+      "input_tokens": 16,
+      "lstm_blocks": 3,
+      "lstm_layers": 2,
+      "lstm_width": 300,
+      "parameters": 3998464,
+      "readout": "head(hidden[-1] + final_inputs[:, -1, :])",
+      "token_bits": 4
+    },
+    "archive_bytes": 16001813,
+    "archive_env": "PRESENT_R8_INV_PREDICTOR_MODEL_ARCHIVE",
+    "archive_sha256": {
+      "k01": {
+        "peeled-inv-1r": "698ca43158e10a3a05825d5e963185647ae31b92dc2f3f60ce5026ee1f468e90",
+        "peeled-inv-2r": "6cec31d2d3661519a250cd4546e077cc129fc5d70f63c9be9cd8df7932c35850",
+        "peeled-inv-3r": "ac956b17e749c8ca311cb56d63287684141c027aa7a810162942ce4757be842c"
+      },
+      "k02": {
+        "peeled-inv-1r": "c9aaa444ac56544b5cf4fcfd47059ad8ae8804ab657adb83d3dbff2d233cdfbf",
+        "peeled-inv-2r": "873b693ef73790118db2fb9ca9c4c52f4032c9f0d30951da0cb7de74f91eef7d",
+        "peeled-inv-3r": "53fd40387c9afe42ec0f648685dace891aaa38af8d8d3b221dc32087d6664899"
+      }
+    },
+    "descriptor": "direct-block-present-r8-inv-pred-v1/checkpoint-v1/<descriptor SHA256>",
+    "device": "cuda:0",
+    "frozen": true,
+    "input_bits": 64,
+    "packing": "MSB0 64-bit words",
+    "run_id": "innovation2-present-r8-inv-pred-20261226",
+    "slots": {
+      "k01": {
+        "peeled-inv-1r": "present-r8-to-r7-k01",
+        "peeled-inv-2r": "present-r8-to-r6-k01",
+        "peeled-inv-3r": "present-r8-to-r5-k01"
+      },
+      "k02": {
+        "peeled-inv-1r": "present-r8-to-r7-k02",
+        "peeled-inv-2r": "present-r8-to-r6-k02",
+        "peeled-inv-3r": "present-r8-to-r5-k02"
+      }
+    },
+    "source_sha256": "614a5707e13ae0dc64cf8be4414726eb080498eb768e1b4bb9a8901aace1962e",
+    "threshold": "raw logit >= 0",
+    "weights_only": true
+  },
+  "predictor_batch_size": 4096,
+  "public_unmix": {
+    "cipher_blocks": 0,
+    "inv_p_layer": "LSB0 bit j -> 4*j mod 63 (bit 63 fixed); MSB0 gather 16*d mod 63",
+    "keyless": true,
+    "sbox_inverted": false
+  },
+  "retry_count": 0,
+  "rss_bytes": 8589934592,
+  "run_id": "innovation2-present-r8-peel-pair-20261227",
+  "sampling": "fixed SHAKE plaintext anchors, masks and labels per split; all six arms share the ordered rows and labels of one panel",
+  "selection": "final epoch only, no DEV selection",
+  "slots": [
+    "k01-direct-r8",
+    "k01-public-unmix-r8",
+    "k01-peeled-inv-1r",
+    "k01-peeled-inv-2r",
+    "k01-peeled-inv-3r",
+    "k01-oracle-true-r5",
+    "k02-direct-r8",
+    "k02-public-unmix-r8",
+    "k02-peeled-inv-1r",
+    "k02-peeled-inv-2r",
+    "k02-peeled-inv-3r",
+    "k02-oracle-true-r5"
+  ],
+  "source_pin_env": "PRESENT_R8_PEEL_PAIR_SOURCE_SHA256",
+  "source_round": 8,
+  "split_rows": {
+    "dev": 8192,
+    "test": 262144,
+    "train": 5000000
+  },
+  "split_seed": 20261227,
+  "state_encoding": "MSB0 64-bit whitened PRESENT-80 states; 80-bit key unpacked as low-first (uint32, uint32, uint16)",
+  "target_rounds": [
+    7,
+    6,
+    5
+  ],
+  "test_admission": "global gate: all 12 final checkpoints read back, SHA-verified and DEV-scored before any TEST panel",
+  "tf32": false,
+  "wall_seconds": 259200,
+  "work_caps": {
+    "dev_forward_pairs": 98304,
+    "fits": 12,
+    "kat_blocks": 23,
+    "predictor_rows": 63244032,
+    "prefix_blocks": 21081344,
+    "test_forward_pairs": 3145728,
+    "train_presentations": 1200000000
+  }
+}
