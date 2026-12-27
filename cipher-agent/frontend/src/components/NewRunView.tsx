@@ -1,0 +1,934 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  FileText,
+  Info,
+  Loader2,
+  Play,
+  ShieldCheck,
+  UploadCloud,
+  X,
+} from "lucide-react";
+import type {
+  BudgetPolicy,
+  CheckResponse,
+  HealthResponse,
+} from "../types/api";
+import {
+  ApiError,
+  createRun,
+  fetchPresets,
+  postCheck,
+} from "../api/client";
+import { fmtBytes, fmtInt, scalarText } from "../utils/format";
+
+interface NewRunViewProps {
+  health: HealthResponse | null;
+  onLaunched: (runId: string) => void;
+}
+
+const INPUT_SUFFIXES = [
+  ".pdf",
+  ".py",
+  ".c",
+  ".h",
+  ".cpp",
+  ".hpp",
+  ".cc",
+  ".cxx",
+  ".hh",
+  ".hxx",
+  ".txt",
+  ".md",
+];
+const RUN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const HEX_RE = /^(0x)?[0-9a-fA-F]+$/;
+
+const PRESET_ORDER = ["smoke", "screen", "formal"];
+const PRESET_LABELS: Record<string, { title: string; desc: string }> = {
+  smoke: { title: "快速冒烟", desc: "demo_fast 演示参数" },
+  screen: { title: "筛选扫描", desc: "screen 中等预算" },
+  formal: { title: "正式拟合", desc: "formal 完整预算" },
+};
+
+function makeDefaultRunId(): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(
+    d.getHours(),
+  )}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  const rand = Math.random().toString(36).slice(2, 5);
+  return `web-${stamp}-${rand}`;
+}
+
+function normalizeDevice(device: string): string {
+  if (device === "cpu") return "cpu";
+  if (device === "cuda") return "cuda:0";
+  return device;
+}
+
+function hasAllowedSuffix(name: string, allowed: string[]): boolean {
+  const lower = name.toLowerCase();
+  return allowed.some((suffix) => lower.endsWith(suffix));
+}
+
+function errorMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    return error.message;
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
+export default function NewRunView({ health, onLaunched }: NewRunViewProps) {
+  const [presets, setPresets] = useState<Record<string, BudgetPolicy> | null>(
+    null,
+  );
+  const [presetsError, setPresetsError] = useState<string | null>(null);
+  const [presetName, setPresetName] = useState<string>("");
+  const [budget, setBudget] = useState<BudgetPolicy | null>(null);
+
+  const [inputFile, setInputFile] = useState<File | null>(null);
+  const [katFile, setKatFile] = useState<File | null>(null);
+  const [inputFileError, setInputFileError] = useState<string | null>(null);
+  const [katFileError, setKatFileError] = useState<string | null>(null);
+  const [dragInput, setDragInput] = useState(false);
+  const [dragKat, setDragKat] = useState(false);
+
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const katRef = useRef<HTMLInputElement | null>(null);
+
+  const [runId, setRunId] = useState<string>(() => makeDefaultRunId());
+
+  const [trainSamples, setTrainSamples] = useState("256");
+  const [devSamples, setDevSamples] = useState("64");
+  const [testSamples, setTestSamples] = useState("64");
+  const [epochs, setEpochs] = useState("2");
+  const [rounds, setRounds] = useState("");
+  const [inputDiff, setInputDiff] = useState("");
+  const [usePiDsFlash, setUsePiDsFlash] = useState(false);
+
+  const [checkLoading, setCheckLoading] = useState(false);
+  const [checkResult, setCheckResult] = useState<CheckResponse | null>(null);
+  const [launchLoading, setLaunchLoading] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [checkError, setCheckError] = useState<string | null>(null);
+  const [launchError, setLaunchError] = useState<string | null>(null);
+
+  // Load the real preset budgets from /api/v1/presets (fallback to health.presets).
+  useEffect(() => {
+    let cancelled = false;
+    fetchPresets()
+      .then((data) => {
+        if (cancelled) return;
+        if (data && Object.keys(data).length > 0) {
+          setPresets(data);
+        }
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        setPresetsError(errorMessage(error));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (presets === null && health?.presets) {
+      const keys = Object.keys(health.presets);
+      if (keys.length > 0) {
+        setPresets(health.presets);
+      }
+    }
+  }, [health, presets]);
+
+  const applyPreset = useCallback(
+    (name: string, source: Record<string, BudgetPolicy>) => {
+      const raw = source[name];
+      if (!raw) return;
+      const next: BudgetPolicy = {
+        ...raw,
+        device: normalizeDevice(raw.device || "cpu"),
+      };
+      setPresetName(name);
+      setBudget(next);
+      setTrainSamples(String(next.train_samples));
+      setDevSamples(String(next.dev_samples));
+      setTestSamples(String(next.test_samples));
+      setEpochs(String(next.epochs));
+      setCheckResult(null);
+      setCheckError(null);
+      setLaunchError(null);
+      setFormError(null);
+    },
+    [],
+  );
+
+  const presetNames = useMemo(() => {
+    if (!presets) return [];
+    const keys = Object.keys(presets);
+    const ordered = PRESET_ORDER.filter((name) => keys.includes(name));
+    const rest = keys.filter((name) => !PRESET_ORDER.includes(name)).sort();
+    return [...ordered, ...rest];
+  }, [presets]);
+
+  useEffect(() => {
+    if (!budget && presets && presetNames.length > 0) {
+      const initial = presetNames.includes("smoke") ? "smoke" : presetNames[0];
+      applyPreset(initial, presets);
+    }
+  }, [budget, presets, presetNames, applyPreset]);
+
+  const piAvailable = health?.pi_ds_flash_configured === true;
+  const effectiveUsePi = usePiDsFlash && piAvailable;
+
+  const patchBudget = (patch: Partial<BudgetPolicy>) => {
+    setBudget((prev) => (prev ? { ...prev, ...patch } : prev));
+    setCheckResult(null);
+  };
+
+  const acceptInputFile = (file: File | null) => {
+    setFormError(null);
+    if (!file) {
+      setInputFile(null);
+      return;
+    }
+    if (!hasAllowedSuffix(file.name, INPUT_SUFFIXES)) {
+      setInputFile(null);
+      setInputFileError(
+        `不支持的文件类型：${file.name}（允许 PDF 或 .py/.c/.cpp/.txt 等源码文本）`,
+      );
+      return;
+    }
+    setInputFileError(null);
+    setInputFile(file);
+    setCheckResult(null);
+  };
+
+  const acceptKatFile = (file: File | null) => {
+    setFormError(null);
+    if (!file) {
+      setKatFile(null);
+      return;
+    }
+    if (!file.name.toLowerCase().endsWith(".json")) {
+      setKatFile(null);
+      setKatFileError("Public KAT 文件必须为 .json 格式");
+      return;
+    }
+    setKatFileError(null);
+    setKatFile(file);
+    setCheckResult(null);
+  };
+
+  const buildDraft = (
+    requireRunId: boolean,
+  ): { budget: BudgetPolicy; roundsValue: number | null; diffValue: string | null } | null => {
+    const errors: string[] = [];
+    if (!inputFile) {
+      errors.push("请上传算法论文 PDF 或密码实现源码文件");
+    }
+    if (!budget) {
+      errors.push("预算预设尚未加载完成");
+    }
+    if (requireRunId && !RUN_ID_RE.test(runId.trim())) {
+      errors.push("run_id 必须匹配 [A-Za-z0-9][A-Za-z0-9_-]{0,63}");
+    }
+
+    const parsePositiveInt = (label: string, raw: string, min = 1): number => {
+      const value = Number(raw);
+      if (!Number.isInteger(value) || value < min) {
+        errors.push(`${label}必须为 >= ${min} 的整数`);
+        return min;
+      }
+      return value;
+    };
+
+    const train = parsePositiveInt("训练样本数", trainSamples);
+    const dev = parsePositiveInt("验证样本数", devSamples);
+    const test = parsePositiveInt("测试样本数", testSamples);
+    const ep = parsePositiveInt("训练 epochs", epochs);
+
+    let roundsValue: number | null = null;
+    if (rounds.trim() !== "") {
+      const parsed = Number(rounds);
+      if (!Number.isInteger(parsed) || parsed < 1) {
+        errors.push("目标轮次 --rounds 必须为 >= 1 的整数");
+      } else {
+        roundsValue = parsed;
+      }
+    }
+
+    let diffValue: string | null = null;
+    if (inputDiff.trim() !== "") {
+      const trimmed = inputDiff.trim();
+      if (!HEX_RE.test(trimmed)) {
+        errors.push("输入差分 --input-diff 必须为十六进制字符串");
+      } else {
+        diffValue = trimmed;
+      }
+    }
+
+    if (errors.length > 0 || !budget) {
+      setFormError(errors.join("；"));
+      return null;
+    }
+    setFormError(null);
+
+    const nextBudget: BudgetPolicy = {
+      ...budget,
+      train_samples: train,
+      dev_samples: dev,
+      test_samples: test,
+      epochs: ep,
+    };
+    return { budget: nextBudget, roundsValue, diffValue };
+  };
+
+  const handleCheck = async () => {
+    setCheckError(null);
+    setCheckResult(null);
+    const draft = buildDraft(false);
+    if (!draft || !inputFile) return;
+    setBudget(draft.budget);
+    setCheckLoading(true);
+    try {
+      const result = await postCheck({
+        inputFile,
+        budgetJson: JSON.stringify(draft.budget),
+      });
+      setCheckResult(result);
+    } catch (error) {
+      setCheckError(errorMessage(error));
+    } finally {
+      setCheckLoading(false);
+    }
+  };
+
+  const handleLaunch = async () => {
+    setLaunchError(null);
+    const draft = buildDraft(true);
+    if (!draft || !inputFile) return;
+    setBudget(draft.budget);
+    setLaunchLoading(true);
+    try {
+      const result = await createRun({
+        inputFile,
+        katFile,
+        runId: runId.trim(),
+        budgetJson: JSON.stringify(draft.budget),
+        rounds: draft.roundsValue,
+        inputDiff: draft.diffValue,
+        autoApprove: !draft.budget.require_human_approval,
+        usePiDsFlash: effectiveUsePi,
+      });
+      onLaunched(result.run_id);
+    } catch (error) {
+      setLaunchError(errorMessage(error));
+    } finally {
+      setLaunchLoading(false);
+    }
+  };
+
+  return (
+    <div className="view">
+      <div className="view-header">
+        <div>
+          <h1 className="view-title">
+            <Play size={20} color="#1d4ed8" />
+            新建分析任务
+          </h1>
+          <div className="view-sub">
+            上传减轮分组密码论文或源码，预检预算与 SHA-256 指纹后启动 8
+            节点自动化分析流水线。
+          </div>
+        </div>
+        {health?.active_run_id ? (
+          <div className="notice-box warn">
+            <AlertTriangle size={15} className="icon" />
+            <span>
+              当前已有活跃任务 <code>{health.active_run_id}</code>
+              ，单卡服务同时仅允许运行 1 个分析任务。
+            </span>
+          </div>
+        ) : null}
+      </div>
+
+      {health && !health.llm_configured && !piAvailable ? (
+        <div className="notice-box warn">
+          <AlertTriangle size={16} className="icon" />
+          <span>
+            后端当前未检测到 LLM 配置（<code>CIPHER_AGENT_API_KEY</code>
+            ）。可在本机设置 <code>~/.pi/agent/models.json</code> 的{" "}
+            <code>providers.subopenai</code> 配置后勾选“使用本机 Pi deepseek-flash
+            配置”，否则启动任务将返回 400。
+          </span>
+        </div>
+      ) : null}
+
+      <div className="form-grid">
+        {/* Inputs */}
+        <section className="card">
+          <div className="card-title-row">
+            <div>
+              <div className="card-title">
+                <FileText size={16} className="icon" />
+                输入材料
+              </div>
+              <div className="card-sub">
+                论文 PDF 或密码参考实现源码（必填），可附带公开 KAT 向量 JSON。
+              </div>
+            </div>
+          </div>
+
+          <div className="form-stack">
+            <div className="field">
+              <label className="field-label">
+                算法论文 / 源码文件 <span className="req">*</span>
+              </label>
+              <div
+                className={`upload-zone ${dragInput ? "drag" : ""} ${
+                  inputFile ? "has-file" : ""
+                }`}
+                onClick={() => inputRef.current?.click()}
+                onDragOver={(event) => {
+                  event.preventDefault();
+                  setDragInput(true);
+                }}
+                onDragLeave={() => setDragInput(false)}
+                onDrop={(event) => {
+                  event.preventDefault();
+                  setDragInput(false);
+                  const file = event.dataTransfer.files?.[0] ?? null;
+                  acceptInputFile(file);
+                }}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    inputRef.current?.click();
+                  }
+                }}
+              >
+                <UploadCloud size={22} className="upload-icon" />
+                {inputFile ? (
+                  <>
+                    <div className="upload-filename">{inputFile.name}</div>
+                    <div className="upload-sub">
+                      {fmtBytes(inputFile.size)} · 点击更换文件
+                    </div>
+                    <button
+                      type="button"
+                      className="upload-remove"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        acceptInputFile(null);
+                        if (inputRef.current) inputRef.current.value = "";
+                      }}
+                    >
+                      <X size={12} /> 移除文件
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <div className="upload-main">拖拽或点击上传</div>
+                    <div className="upload-sub">
+                      支持 .pdf / .py / .c / .cpp / .h / .txt / .md
+                    </div>
+                  </>
+                )}
+                <input
+                  ref={inputRef}
+                  type="file"
+                  accept={INPUT_SUFFIXES.join(",")}
+                  style={{ display: "none" }}
+                  onClick={(event) => event.stopPropagation()}
+                  onChange={(event) => {
+                    acceptInputFile(event.target.files?.[0] ?? null);
+                    event.target.value = "";
+                  }}
+                />
+              </div>
+              {inputFileError ? (
+                <div className="field-error">{inputFileError}</div>
+              ) : null}
+            </div>
+
+            <div className="field">
+              <label className="field-label">
+                Public KAT 向量 <span className="opt">可选 · .json</span>
+              </label>
+              <div
+                className={`upload-zone optional ${dragKat ? "drag" : ""} ${
+                  katFile ? "has-file" : ""
+                }`}
+                onClick={() => katRef.current?.click()}
+                onDragOver={(event) => {
+                  event.preventDefault();
+                  setDragKat(true);
+                }}
+                onDragLeave={() => setDragKat(false)}
+                onDrop={(event) => {
+                  event.preventDefault();
+                  setDragKat(false);
+                  const file = event.dataTransfer.files?.[0] ?? null;
+                  acceptKatFile(file);
+                }}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    katRef.current?.click();
+                  }
+                }}
+              >
+                <UploadCloud size={20} className="upload-icon" />
+                {katFile ? (
+                  <>
+                    <div className="upload-filename">{katFile.name}</div>
+                    <div className="upload-sub">
+                      {fmtBytes(katFile.size)} · 点击更换文件
+                    </div>
+                    <button
+                      type="button"
+                      className="upload-remove"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        acceptKatFile(null);
+                        if (katRef.current) katRef.current.value = "";
+                      }}
+                    >
+                      <X size={12} /> 移除文件
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <div className="upload-main">拖拽或点击上传 KAT JSON</div>
+                    <div className="upload-sub">
+                      包含明文 / 密钥 / 密文向量列表，用于校验抽取实现
+                    </div>
+                  </>
+                )}
+                <input
+                  ref={katRef}
+                  type="file"
+                  accept=".json"
+                  style={{ display: "none" }}
+                  onClick={(event) => event.stopPropagation()}
+                  onChange={(event) => {
+                    acceptKatFile(event.target.files?.[0] ?? null);
+                    event.target.value = "";
+                  }}
+                />
+              </div>
+              {katFileError ? (
+                <div className="field-error">{katFileError}</div>
+              ) : null}
+            </div>
+
+            <div className="field">
+              <label className="field-label" htmlFor="run-id-input">
+                运行标识 run_id <span className="req">*</span>
+              </label>
+              <div className="link-row">
+                <input
+                  id="run-id-input"
+                  className="input mono"
+                  value={runId}
+                  onChange={(event) => setRunId(event.target.value)}
+                  placeholder="例如 web-20261227-153000-abc"
+                  spellCheck={false}
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setRunId(makeDefaultRunId())}
+                >
+                  重新生成
+                </button>
+              </div>
+              <div className="field-hint">
+                需匹配 <code>[A-Za-z0-9][A-Za-z0-9_-]{"{0,63}"}</code>
+                ，且不能与历史运行重名（冲突返回 409）。
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Budget & parameters */}
+        <section className="card">
+          <div className="card-title-row">
+            <div>
+              <div className="card-title">
+                <ShieldCheck size={16} className="icon" />
+                预算预设与参数
+              </div>
+              <div className="card-sub">
+                预设数值来自后端 <code>/api/v1/presets</code>
+                ，可在表单内微调后随请求提交。
+              </div>
+            </div>
+          </div>
+
+          {presetsError ? (
+            <div className="error-box">
+              <AlertTriangle size={15} className="icon" />
+              <span>加载预设失败：{presetsError}</span>
+            </div>
+          ) : null}
+
+          {budget === null ? (
+            <div className="loading-inline">
+              <Loader2 size={15} className="spin" /> 正在加载预算预设…
+            </div>
+          ) : (
+            <div className="form-stack">
+              <div className="field">
+                <label className="field-label">预算预设</label>
+                <div className="preset-grid">
+                  {presetNames.map((name) => {
+                    const preset = presets?.[name];
+                    const label = PRESET_LABELS[name] ?? {
+                      title: name,
+                      desc: preset?.execution_mode ?? "",
+                    };
+                    return (
+                      <button
+                        key={name}
+                        type="button"
+                        className={`preset-card ${presetName === name ? "active" : ""}`}
+                        onClick={() => presets && applyPreset(name, presets)}
+                      >
+                        <div className="preset-head">
+                          <span>{label.title}</span>
+                          <span className="tag">{name}</span>
+                        </div>
+                        <div className="preset-meta">
+                          {label.desc}
+                          <br />
+                          mode={preset?.execution_mode ?? "—"} · dev=
+                          {preset?.device ?? "—"}
+                          <br />
+                          epochs={preset?.epochs ?? "—"} · train=
+                          {preset?.train_samples ?? "—"}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="input-row">
+                <div className="field">
+                  <label className="field-label" htmlFor="device-select">
+                    设备 device
+                  </label>
+                  <select
+                    id="device-select"
+                    className="select mono"
+                    value={budget.device}
+                    onChange={(event) =>
+                      patchBudget({ device: event.target.value })
+                    }
+                  >
+                    <option value="cpu">cpu</option>
+                    <option value="cuda:0">cuda:0</option>
+                    <option value="cuda">cuda</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label className="field-label" htmlFor="epochs-input">
+                    训练 epochs
+                  </label>
+                  <input
+                    id="epochs-input"
+                    className="input mono"
+                    type="number"
+                    min={1}
+                    value={epochs}
+                    onChange={(event) => setEpochs(event.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="input-row">
+                <div className="field">
+                  <label className="field-label" htmlFor="train-input">
+                    训练样本数
+                  </label>
+                  <input
+                    id="train-input"
+                    className="input mono"
+                    type="number"
+                    min={1}
+                    value={trainSamples}
+                    onChange={(event) => setTrainSamples(event.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label className="field-label" htmlFor="dev-input">
+                    验证样本数
+                  </label>
+                  <input
+                    id="dev-input"
+                    className="input mono"
+                    type="number"
+                    min={1}
+                    value={devSamples}
+                    onChange={(event) => setDevSamples(event.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label className="field-label" htmlFor="test-input">
+                    测试样本数
+                  </label>
+                  <input
+                    id="test-input"
+                    className="input mono"
+                    type="number"
+                    min={1}
+                    value={testSamples}
+                    onChange={(event) => setTestSamples(event.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="input-row">
+                <div className="field">
+                  <label className="field-label" htmlFor="rounds-input">
+                    目标轮次 <span className="opt">--rounds 可选</span>
+                  </label>
+                  <input
+                    id="rounds-input"
+                    className="input mono"
+                    type="number"
+                    min={1}
+                    placeholder="自动检测"
+                    value={rounds}
+                    onChange={(event) => setRounds(event.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label className="field-label" htmlFor="diff-input">
+                    输入差分 <span className="opt">--input-diff 可选</span>
+                  </label>
+                  <input
+                    id="diff-input"
+                    className="input mono"
+                    placeholder="例如 0000008080000000"
+                    value={inputDiff}
+                    onChange={(event) => setInputDiff(event.target.value)}
+                    spellCheck={false}
+                  />
+                </div>
+              </div>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={budget.include_mlp_control}
+                  onChange={(event) =>
+                    patchBudget({ include_mlp_control: event.target.checked })
+                  }
+                />
+                <span>
+                  <span className="cb-title">包含 MLP 对照臂</span>
+                  <span className="cb-hint" style={{ display: "block" }}>
+                    include_mlp_control：在创新 1 中额外训练 MLP
+                    对照以比较表示增益是否来自骨干架构。
+                  </span>
+                </span>
+              </label>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={budget.require_human_approval}
+                  onChange={(event) =>
+                    patchBudget({
+                      require_human_approval: event.target.checked,
+                    })
+                  }
+                />
+                <span>
+                  <span className="cb-title">开启双人工门禁审批</span>
+                  <span className="cb-hint" style={{ display: "block" }}>
+                    require_human_approval：在{" "}
+                    <code>approval_extraction</code> 与{" "}
+                    <code>approval_training</code>{" "}
+                    两个节点暂停等待人工放行（未勾选时自动放行）。
+                  </span>
+                </span>
+              </label>
+
+              <label
+                className={`checkbox-row ${piAvailable ? "" : "disabled"}`}
+                title={
+                  piAvailable
+                    ? "仅当勾选时由后端注入本机 Pi deepseek-flash 配置环境变量"
+                    : "未检测到 ~/.pi/agent/models.json 中的 providers.subopenai 配置"
+                }
+              >
+                <input
+                  type="checkbox"
+                  disabled={!piAvailable}
+                  checked={effectiveUsePi}
+                  onChange={(event) => setUsePiDsFlash(event.target.checked)}
+                />
+                <span>
+                  <span className="cb-title">使用本机 Pi deepseek-flash 配置</span>
+                  <span className="cb-hint" style={{ display: "block" }}>
+                    use_pi_ds_flash：
+                    {piAvailable
+                      ? "已检测到本机配置；密钥仅留在后端内存，不会下发到浏览器。"
+                      : "当前后端未检测到本机 Pi 配置。"}
+                  </span>
+                </span>
+              </label>
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Actions & preflight result */}
+      <section className="card">
+        <div className="card-title-row">
+          <div>
+            <div className="card-title">
+              <ShieldCheck size={16} className="icon" />
+              预检与启动
+            </div>
+            <div className="card-sub">
+              预检调用 <code>POST /api/v1/check</code>{" "}
+              校验上传文件与预算（零副作用）；启动调用{" "}
+              <code>POST /api/v1/runs</code> 拉起独立分析子进程。
+            </div>
+          </div>
+        </div>
+
+        {formError ? (
+          <div className="error-box" style={{ marginBottom: 12 }}>
+            <AlertTriangle size={15} className="icon" />
+            <span>{formError}</span>
+          </div>
+        ) : null}
+
+        <div className="actions-bar" style={{ marginTop: 0, paddingTop: 0, borderTop: "none" }}>
+          <button
+            type="button"
+            className="btn"
+            onClick={handleCheck}
+            disabled={checkLoading || launchLoading || budget === null}
+          >
+            {checkLoading ? (
+              <Loader2 size={15} className="spin" />
+            ) : (
+              <ShieldCheck size={15} />
+            )}
+            {checkLoading ? "预检中…" : "预检配置（Check）"}
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary btn-lg"
+            onClick={handleLaunch}
+            disabled={launchLoading || checkLoading || budget === null}
+          >
+            {launchLoading ? (
+              <Loader2 size={16} className="spin" />
+            ) : (
+              <Play size={16} />
+            )}
+            {launchLoading ? "正在启动…" : "启动自动化分析"}
+          </button>
+          <span className="field-hint">
+            启动成功后自动跳转到该 <code>run_id</code> 的实时监控页。
+          </span>
+        </div>
+
+        {checkError ? (
+          <div className="error-box check-result">
+            <AlertTriangle size={15} className="icon" />
+            <span>预检失败：{checkError}</span>
+          </div>
+        ) : null}
+
+        {launchError ? (
+          <div className="error-box check-result">
+            <AlertTriangle size={15} className="icon" />
+            <span>启动失败：{launchError}</span>
+          </div>
+        ) : null}
+
+        {checkResult ? (
+          <div className="check-result">
+            <div className="notice-box success" style={{ marginBottom: 10 }}>
+              <CheckCircle2 size={15} className="icon" />
+              <span>
+                预检通过：文件 <code>{checkResult.input_filename}</code>（
+                {fmtBytes(checkResult.input_size)}），预算校验{" "}
+                {checkResult.budget_valid ? "有效" : "无效"}，执行模式{" "}
+                <code>{checkResult.execution_mode}</code>，设备{" "}
+                <code>{checkResult.device}</code>。
+              </span>
+            </div>
+            <div className="kv-grid">
+              <div className="kv-item">
+                <div className="kv-label">输入文件名</div>
+                <div className="kv-value mono">{scalarText(checkResult.input_filename)}</div>
+              </div>
+              <div className="kv-item">
+                <div className="kv-label">输入大小</div>
+                <div className="kv-value mono">{fmtBytes(checkResult.input_size)}</div>
+              </div>
+              <div className="kv-item">
+                <div className="kv-label">预算校验</div>
+                <div className="kv-value">
+                  <span className={`tag ${checkResult.budget_valid ? "ok" : "bad"}`}>
+                    {checkResult.budget_valid ? "VALID" : "INVALID"}
+                  </span>
+                </div>
+              </div>
+              <div className="kv-item">
+                <div className="kv-label">执行模式 / 设备</div>
+                <div className="kv-value mono">
+                  {checkResult.execution_mode} / {checkResult.device}
+                </div>
+              </div>
+              <div className="kv-item">
+                <div className="kv-label">LLM 配置</div>
+                <div className="kv-value">
+                  <span className={`tag ${checkResult.llm_configured ? "ok" : "warn"}`}>
+                    {checkResult.llm_configured
+                      ? `已配置 · ${checkResult.llm_model}`
+                      : "未配置"}
+                  </span>
+                </div>
+              </div>
+              <div className="kv-item">
+                <div className="kv-label">预算样本 / epochs</div>
+                <div className="kv-value mono">
+                  {fmtInt(Number(trainSamples))} / {fmtInt(Number(devSamples))} /{" "}
+                  {fmtInt(Number(testSamples))} · {epochs} ep
+                </div>
+              </div>
+              <div className="kv-item" style={{ gridColumn: "1 / -1" }}>
+                <div className="kv-label">输入 SHA-256</div>
+                <div className="kv-value mono break-all">
+                  {checkResult.input_sha256}
+                </div>
+              </div>
+            </div>
+            <div className="field-hint mt-8">
+              <Info size={12} style={{ verticalAlign: "-2px", marginRight: 4 }} />
+              预检不创建任何运行目录；KAT 向量可选，若提供将在沙箱核验阶段参与
+              PASS/FAIL 判定。
+            </div>
+          </div>
+        ) : null}
+      </section>
+    </div>
+  );
+}
