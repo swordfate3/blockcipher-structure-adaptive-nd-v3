@@ -1,53 +1,184 @@
-# cipher-agent
+# Cipher Agent 使用教程（创新 3：自动化分组密码神经差分分析系统）
 
-创新 3：基于 LangGraph 神经符号状态机的分组密码自动化神经差分分析 Agent。
+`cipher-agent` 是基于 **LangGraph 神经符号状态机** 的自动化分组密码分析系统，完整贯通：
+- **密码规范抽取与四重沙箱验真**（支持算法源码 `.py/.c/.cpp` 与论文 `.pdf`、AST 安全白名单、子进程限额、64 组可逆性 + Public KAT 逐比特核验 + 有界自动修复）
+- **创新 1 自动化**：确定性单比特扰动追踪末轮位耦合拓扑 $\mathcal{P}(E)$ → 计算静态覆盖率 $\mathrm{Cov}_{k1}/\mathrm{Cov}_{k3}/\mathrm{Cov}_{k7}$ 与平均位距 $\bar d$ → 自动筛选表示并执行统一双骨干（`FlexibleUnifiedRepResNet` / `FlexibleUnifiedRepMLP`）受控验证
+- **创新 2 自动化**：逐轮直接区分近随机边界扫描（定位 $r_{\mathrm{rand}}$）→ 零密钥公开逆混合探测 → 结构对齐逆剥离器（`ARXCarryLSTM`/`SPNGroupLSTM`/`GenericBitBiLSTM`）探测 → 同索引冻结两阶段 vs `sigmoid` 软门控端到端 1:5 差异化学习率融合
+- **只读可视化与本地 Web 工作台**：单命令启动本地交互式分析工作台（FastAPI + SSE + React + Recharts），严守产物不可覆盖与零密钥泄漏边界。
 
-本目录为独立 Python 3.12 项目，与 `cipher-lab/` 并列，使用独立的 `cipher-agent/.venv`。所有实验仅针对公开减轮分组密码、程序生成的合成密钥与合成数据，用于学术评估神经网络与密码结构适配机理。
+> 研究范围限定：仅用于公开减轮分组密码、程序生成的合成密钥与合成数据的学术研究。
 
-## 快速开始
+---
+
+## 一、一键启动本地 Web 工作台
+
+脚本位于 `cipher-agent/start-web.sh`，已自动兼容**容器环境**与**宿主机环境**，默认仅绑定回环地址 `http://127.0.0.1:8765`（不开放公网）。
+
+### 1. 宿主机首次启动（推荐）
+
+```bash
+cd /home/fate/gitproject/blockcipher-structure-adaptive-nd-v3/.worktrees/innovation3-agent/cipher-agent
+./start-web.sh
+```
+
+说明：
+- 若宿主机已有 Python 3.12（含 conda 环境），脚本会自动探测并零安装复用已有 `site-packages` 直接启动。
+- 若提示宿主机未探测到 Python 3.12，只需执行一次宿主机独立虚拟环境初始化（创建 `.venv-host/`，不影响容器 `.venv/`）：
+  ```bash
+  # 轻量模式（浏览历史结果 + 调用 LLM 抽取与拓扑分析）
+  ./start-web.sh --setup-host
+
+  # 完整模式（在宿主机直接执行本地 CPU/GPU 训练）
+  ./start-web.sh --setup-host --with-torch
+  ```
+- 若宿主机已有现成 Python 3.12 环境，也可直接显式指定解释器：
+  ```bash
+  CIPHER_AGENT_PYTHON=/path/to/python3.12 ./start-web.sh
+  ```
+
+### 2. 常用启停命令
+
+```bash
+./start-web.sh                  # 前台启动，Ctrl+C 退出
+./start-web.sh --bg             # 后台启动并自动等待健康检查就绪
+./start-web.sh --status         # 查看后台服务状态与健康检查
+./start-web.sh --stop           # 停止后台服务
+./start-web.sh --port 8766      # 指定端口
+```
+
+启动后浏览器打开 **`http://127.0.0.1:8765`**。
+
+---
+
+## 二、LLM 接口配置
+
+支持两种方式（密钥严格留在后端内存与子进程环境变量中，绝不下发浏览器或写入运行产物）：
+
+1. **方式 A：本机 Pi 配置一键接入（最省事）**
+   - 若本机存在 `~/.pi/agent/models.json` 且含 `providers.subopenai`，Web 顶部状态栏会显示 `Pi deepseek-flash 已就绪`。
+   - 当未设置 `CIPHER_AGENT_API_KEY` 时，「新建分析」页面会自动默认勾选 **“使用本机 Pi `deepseek-flash` 配置”**，直接提交即可。
+2. **方式 B：标准 OpenAI 兼容环境变量**
+   ```bash
+   export CIPHER_AGENT_API_KEY="sk-..."
+   export CIPHER_AGENT_BASE_URL="https://api.deepseek.com/v1"
+   export CIPHER_AGENT_MODEL="deepseek-chat"
+   export CIPHER_AGENT_TIMEOUT_SEC="240"
+   ./start-web.sh
+   ```
+
+---
+
+## 三、Web 工作台完整使用流程
+
+打开 `http://127.0.0.1:8765` 后，左侧栏默认会列出 `runs/` 下已有的历史运行记录（例如已完成的 `live-dsflash-uknit-5080-01`、`live-dsflash-speck64-02`），可直接点击浏览或对比。发起一次新分析的完整步骤如下：
+
+1. **进入「新建分析」标签页**：
+   - 上传算法源码（`.py/.c/.cpp/.txt`）或论文 `.pdf`（必填）；
+   - 上传 Public KAT `.json`（可选但强烈推荐，用于防幻觉逐比特验真）；
+   - 选择预算预设：
+     - `smoke`（CPU 快速联调，约 30–90 秒）
+     - `screen`（GPU 中等筛选，默认开启双人工确认门禁，约 3–10 分钟）
+     - `formal`（GPU 正式规模，默认开启双人工确认门禁）
+   - 按需微调设备（`cpu` / `cuda:0`）、目标轮次（如 `5` 或 `7`）、输入差分（十六进制，如 `0000008080000000`）与是否启用双人工门禁。
+2. **点击「预检配置（Check）」**：
+   - 零副作用校验文件后缀、预算 JSON 与 LLM 接入状态，返回输入文件 SHA-256。
+3. **点击「启动自动化分析」**：
+   - 自动跳转到「实时监控」页，通过 SSE 实时刷新 LangGraph 8 节点状态进度条与 `state_trace.jsonl` 事件流（含 KAT 报错位点与自动修复过程）。
+4. **双门禁人工审批（开启人工门禁或无 KAT 时触发）**：
+   - 门禁 1（`approval_extraction`）：核对抽取出的密码规格与 KAT 校验状态后，点击「放行当前门禁」「放行全部门禁」或「拒绝并终止」；
+   - 门禁 2（`approval_training`）：核对预计训练样本/周期/设备预算后点击放行，系统在新的 `attempts/002/`（或 `003/`）目录继续执行，旧 attempt 逐字节保留不覆盖。
+5. **进入「结果看板」与「横向对比」**：
+   - 切换不同 `attempts/` 查看历史记录与 SHA-256 Manifest 核验状态；
+   - 交互查看创新 1 末轮 $\mathrm{Cov}_{k1/k3/k7}$ 表、DEV 准确率/BCE 曲线、TEST 准确率 Wilson CI 柱状图与 McNemar 检验；
+   - 交互查看创新 2 逐轮近随机前沿图（标出 $r_{\mathrm{rand}}$）、零密钥逆混合、剥离器探测表与软门控融合动态/漂移曲线；
+   - 一键查看或下载 `report.html`、`report.md` 及 PNG/SVG 图表；
+   - 在「横向对比」页勾选多个历史运行，并排对比关键指标并叠加前沿折线图。
+
+---
+
+## 四、开箱即用的内置实战案例（直接上传即可分析）
+
+我们在 `cipher-agent/examples/` 中准备了两套已通过逐比特验真的标准案例，打开 Web「新建分析」页直接选择对应文件即可测试：
+
+### 案例 1：SPECK64/128（ARX 经典分组密码，强烈推荐）
+
+- **算法源码**：`examples/speck64/speck64_128.py`（64-bit 分组、128-bit 密钥、27 轮、ARX `2 × 32`）
+- **官方 KAT 文件**：`examples/speck64/speck64_kat.json`（含 NSA 官方 27 轮标准测试向量）
+- **推荐页面参数**：
+  - **快速体验（CPU，约 1 分钟）**：预算选 `smoke`、`device=cpu`、`rounds=5`、`input_diff=0000008080000000`
+  - **完整科研演示（GPU，约 3–6 分钟）**：预算选 `screen`、`device=cuda:0`、`rounds=7`、`input_diff=0000008080000000`（建议调 `train_samples=32768`, `peel_epochs=15`, `fusion_epochs=8`, `max_scan_rounds=8`）
+- **预期结果**：
+  - 抽取与 27 轮 KAT 逐比特通过（`PASS`）；
+  - 创新 1 自动探测 `2 × 32` 字网格，折叠后 $\mathrm{Cov}_{k3}$ 与 $\bar d$ 较 `R0+` 显著改善；
+  - 创新 2 自动按 ARX 模加匹配 `ARXCarryLSTM` 剥离器，GPU 筛选预算下可观察到逐轮下降前沿与单轮逆剥离恢复曲线。
+
+### 案例 2：TOY-SPN16（16-bit 轻量 SPN，纯 CPU 快速跑出全部三张图）
+
+- **算法源码**：`examples/toy_spn16/toy_spn16.py`（16-bit 分组、16-bit 密钥、4 轮、S 盒 + 位级置换）
+- **官方 KAT 文件**：`examples/toy_spn16/toy_spn16_kat.json`（2 组 4 轮标准向量）
+- **推荐页面参数**：
+  - 预算选 `smoke`、`device=cpu`、`rounds=2`（或留空）、`input_diff=8000`、适当将 `peel_epochs` 改为 `10`、`fusion_epochs` 改为 `4`
+- **预期结果**：
+  - 纯 CPU 约 30–60 秒跑完全部 8 个节点；
+  - 同时点亮 **创新 1 双图 + 创新 2 前沿图 + 创新 2 逆剥离与软门控融合动态图**，适合无 GPU 环境快速体验全链路交互。
+
+### 案例 3：直接上传真实密码论文 PDF
+
+- 可直接将仓库 `papers/算法/` 中的真实学术论文 PDF（例如 `MSX Lightweight Block Ciphers.pdf` 或 `uKNIT（轻量级算法设计）.pdf`）拖入「新建分析」上传区。
+- 系统会自动按页相关性筛选论文的摘要、规格定义、S 盒/线性层附录表并跳过参考文献页；若论文未在正文提供 KAT 向量，系统会自动标记 `UNVERIFIED_NO_KAT` 并在 `approval_extraction` 门禁暂停等待人工确认。
+
+---
+
+## 五、CLI 命令行用法
+
+除 Web 工作台外，所有能力均可通过统一 CLI 调用（`check` 严格不导入 `torch`/`fastapi`/`uvicorn`，不联网，不写文件）：
+
+```bash
+# 1. 无副作用预检
+.venv/bin/cipher-agent check \
+  --input examples/speck64/speck64_128.py \
+  --budget configs/budget-smoke.json
+
+# 2. 启动完整分析（加 --auto-approve 跳过人工门禁）
+OPENBLAS_NUM_THREADS=1 .venv/bin/cipher-agent analyze \
+  --input examples/speck64/speck64_128.py \
+  --kat-file examples/speck64/speck64_kat.json \
+  --budget configs/budget-smoke.json \
+  --root runs \
+  --run-id demo-speck64-01 \
+  --rounds 5 \
+  --input-diff 0000008080000000 \
+  --auto-approve
+
+# 3. 人工审批恢复（--approve 放行当前门禁，--approve-all 放行全部，不传则拒绝）
+.venv/bin/cipher-agent resume --root runs --run-id demo-speck64-01 --approve
+
+# 4. 只读重渲染离线报告与图表
+.venv/bin/cipher-agent report --root runs --run-id demo-speck64-01
+
+# 5. 启动本地 Web 服务
+OPENBLAS_NUM_THREADS=1 .venv/bin/cipher-agent web --root runs --host 127.0.0.1 --port 8765
+```
+
+---
+
+## 六、常见问题排查
+
+| 现象 | 原因与处理 |
+|---|---|
+| 宿主机运行 `./start-web.sh` 报找不到 `.venv/bin/python` | 容器内 `.venv` 软链指向 `/home/node/...`；在宿主机执行 `./start-web.sh --setup-host`（需训练加 `--with-torch`）或传 `CIPHER_AGENT_PYTHON=/path/to/python3.12 ./start-web.sh`。 |
+| 提交任务返回 `409 Conflict` | 当前已有活跃分析任务在运行（单卡并发锁保护），或 `run_id` 已存在（产物不可覆盖规则）；等待当前任务结束或更换新的 `run_id`。 |
+| 容器内运行提示 `OpenBLAS pthread_create failed` | 共享容器线程上限较低；`start-web.sh` 已默认设置 `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1`，手工跑 CLI/pytest 时同样加该环境变量即可。 |
+| 任务停在 `approval_extraction` 门禁 | 预算开启了 `require_human_approval=true` 或论文未提供 KAT（`UNVERIFIED_NO_KAT`）；在 Web 实时监控页点击审批按钮或执行 `cipher-agent resume --approve`。 |
+
+---
+
+## 七、开发者质量门禁
 
 ```bash
 cd cipher-agent
-.venv/bin/python -m cipher_agent --help
-```
-
-统一入口规划为 `check / analyze / resume / report` 四个子命令。其中 `check` 用于校验输入文件与预算配置，严格不导入 PyTorch、不联网、不写运行产物。
-
-## 环境变量
-
-LLM 接入采用 OpenAI 兼容接口，通过以下环境变量配置（`GuardedLLMClient` 强制执行 `max_llm_calls` 硬上限）：
-
-| 环境变量 | 说明 | 默认值 |
-|---|---|---|
-| `CIPHER_AGENT_API_KEY` | OpenAI 兼容接口 API Key（仅从环境读取，不写入日志或运行产物） | 无 |
-| `CIPHER_AGENT_BASE_URL` | OpenAI 兼容接口 Base URL | 无 |
-| `CIPHER_AGENT_MODEL` | 模型名称 | `deepseek-chat` |
-
-未配置 API Key 时仍可使用离线 `FakeStructuredLLM` 完成全部单元测试与无网 smoke。
-
-## 预算配置
-
-三份严格 JSON 预设位于 `configs/`，均通过 `BudgetPolicy.model_validate_json` 严格校验（`extra="forbid"`）：
-
-| 配置 | 模式 | 设备 | 用途 |
-|---|---|---|---|
-| `configs/budget-smoke.json` | `demo_fast` | `cpu` | CPU 快速工程联调与小样本闭环 |
-| `configs/budget-screen.json` | `screen` | `cuda` | 单机 GPU 轻量筛选（需人工批准） |
-| `configs/budget-formal.json` | `formal` | `cuda` | 单机 GPU 正式规模评估（需人工批准） |
-
-## 产物与安全边界
-
-- **不可覆盖产物**：每次分析占用唯一 `runs/<run-id>/`，重试与断点续跑写入追加式 `attempts/001/`、`attempts/002/`，不覆写既有文件。`manifest.json` 记录每个产物的 SHA-256 与字节大小，`state_trace.jsonl` 追加带 UTC ISO 时间戳的事件。
-- **零运行期秘密泄漏**：合成主密钥、明文/密文面板与逐样本标签仅存在于数据生成与训练模块内部；`AnalysisState`、事件日志、LLM Prompt 与公开报告仅包含公开密码规范、Public KAT 与聚合指标。写入运行目录前会通过 `assert_no_runtime_secrets` 检查禁止键名。
-- **轻量基础层**：`schemas/`、`storage/`、`llm/` 保持零 `torch` 依赖，确保 `check` 子命令不加载 PyTorch。
-- **只读报告**：绘图与报告只读取已保存 JSON 与 SHA 清单，不重新加密、不执行模型前向、不重算指标。
-
-## 离线测试与工程门禁
-
-```bash
 /workspace/blockcipher-structure-adaptive-nd-v3/.venv/bin/ruff check .
 .venv/bin/python -m mypy
-.venv/bin/python -m pytest tests/unit/test_schemas_unit.py tests/unit/test_storage_unit.py tests/unit/test_llm_unit.py -v
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 .venv/bin/python -m pytest -q
+cd frontend && npm run typecheck && RAYON_NUM_THREADS=4 npm run build
 ```
-
-测试全程零网络、零 GPU、零真实长训练。

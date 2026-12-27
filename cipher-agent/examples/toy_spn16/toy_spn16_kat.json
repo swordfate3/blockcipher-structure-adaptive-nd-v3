@@ -1,0 +1,14 @@
+[
+  {
+    "plaintext_hex": "0000",
+    "key_hex": "0000",
+    "ciphertext_hex": "c5f0",
+    "rounds": 4
+  },
+  {
+    "plaintext_hex": "1234",
+    "key_hex": "abcd",
+    "ciphertext_hex": "5d7b",
+    "rounds": 4
+  }
+]
