@@ -12,6 +12,7 @@ Subcommands:
   directory and resume from the persisted LangGraph checkpoint.
 - ``report``: read-only re-render of charts and the evidence-bound report from
   saved run artifacts.
+- ``web``: launch the local FastAPI analysis workbench (imports uvicorn lazily).
 """
 
 from __future__ import annotations
@@ -111,6 +112,24 @@ def _build_parser() -> argparse.ArgumentParser:
     report_parser.add_argument("--run-id", required=True, help="Existing run identifier")
     report_parser.add_argument(
         "--out-dir", default=None, help="Optional output directory for report artifacts"
+    )
+
+    web_parser = subparsers.add_parser(
+        "web", help="Launch the local interactive FastAPI analysis workbench"
+    )
+    web_parser.add_argument("--root", required=True, help="Runs root directory")
+    web_parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Bind host (default 127.0.0.1; non-loopback requires --allow-non-local)",
+    )
+    web_parser.add_argument(
+        "--port", type=int, default=8765, help="Bind port (default 8765)"
+    )
+    web_parser.add_argument(
+        "--allow-non-local",
+        action="store_true",
+        help="Explicitly allow binding to a non-loopback host (not recommended)",
     )
     return parser
 
@@ -374,6 +393,43 @@ def _cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _cmd_web(args: argparse.Namespace) -> int:
+    host = str(args.host)
+    allow_non_local = bool(args.allow_non_local)
+    if host.lower() not in _LOOPBACK_HOSTS and not allow_non_local:
+        _print_json(
+            {
+                "ok": False,
+                "command": "web",
+                "error": (
+                    f"refusing to bind non-loopback host {host!r}; "
+                    "pass --allow-non-local to override"
+                ),
+            }
+        )
+        return 1
+    port = int(args.port)
+    if port < 1 or port > 65535:
+        _print_json(
+            {
+                "ok": False,
+                "command": "web",
+                "error": f"invalid port: {port}",
+            }
+        )
+        return 1
+    import uvicorn
+
+    from cipher_agent.web.app import create_app
+
+    app = create_app(Path(str(args.root)))
+    uvicorn.run(app, host=host, port=port)
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
@@ -387,6 +443,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_resume(args)
         if command == "report":
             return _cmd_report(args)
+        if command == "web":
+            return _cmd_web(args)
     except Exception as exc:  # noqa: BLE001 - CLI top-level error boundary
         _print_json({"ok": False, "command": command, "error": str(exc)})
         return 1

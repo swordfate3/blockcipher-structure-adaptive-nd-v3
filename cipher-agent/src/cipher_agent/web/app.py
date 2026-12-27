@@ -1,0 +1,734 @@
+"""FastAPI application for the local Cipher Agent analysis workbench."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import time
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, cast
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from pydantic import ValidationError
+from starlette.datastructures import UploadFile as StarletteUploadFile
+
+from cipher_agent.schemas.cipher_spec import validate_hex_string
+from cipher_agent.schemas.experiment import BudgetPolicy
+from cipher_agent.web import reader
+from cipher_agent.web.manager import (
+    INPUT_SUFFIXES,
+    KAT_SUFFIXES,
+    JobConfigError,
+    JobConflictError,
+    JobLaunchError,
+    JobManager,
+    sanitize_upload_filename,
+)
+from cipher_agent.web.schemas import (
+    CheckResponse,
+    CreateRunResponse,
+    HealthResponse,
+    PendingInterrupt,
+    ReportResponse,
+    ResumeRequest,
+    ResumeResponse,
+    RunDetail,
+    RunSummary,
+)
+
+PRESET_FILES: dict[str, str] = {
+    "smoke": "budget-smoke.json",
+    "screen": "budget-screen.json",
+    "formal": "budget-formal.json",
+}
+CHECK_FIELDS = frozenset({"input_file", "preset", "budget_json"})
+RUN_FIELDS = frozenset(
+    {
+        "input_file",
+        "kat_file",
+        "run_id",
+        "budget_json",
+        "preset",
+        "rounds",
+        "input_diff",
+        "auto_approve",
+        "use_pi_ds_flash",
+    }
+)
+
+_MEDIA_TYPES: dict[str, str] = {
+    ".png": "image/png",
+    ".svg": "image/svg+xml",
+    ".html": "text/html; charset=utf-8",
+    ".md": "text/markdown; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".jsonl": "application/x-ndjson; charset=utf-8",
+    ".py": "text/x-python; charset=utf-8",
+}
+
+
+def _utc_now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _default_presets(configs_dir: Path) -> dict[str, dict[str, Any]]:
+    presets: dict[str, dict[str, Any]] = {}
+    defaults: dict[str, dict[str, Any]] = {
+        "smoke": {
+            "execution_mode": "demo_fast",
+            "device": "cpu",
+            "include_mlp_control": False,
+            "require_human_approval": False,
+        },
+        "screen": {
+            "execution_mode": "screen",
+            "device": "cuda",
+            "require_human_approval": True,
+        },
+        "formal": {
+            "execution_mode": "formal",
+            "device": "cuda",
+            "require_human_approval": True,
+        },
+    }
+    for name, file_name in PRESET_FILES.items():
+        path = configs_dir / file_name
+        try:
+            budget = BudgetPolicy.model_validate_json(path.read_text(encoding="utf-8"))
+            presets[name] = budget.model_dump(mode="json")
+        except (OSError, ValueError, ValidationError):
+            budget = BudgetPolicy.model_validate(defaults[name])
+            presets[name] = budget.model_dump(mode="json")
+    return presets
+
+
+def _resolve_budget(
+    presets: dict[str, dict[str, Any]],
+    budget_json: str | None,
+    preset: str | None,
+) -> BudgetPolicy:
+    if budget_json is not None and budget_json.strip():
+        try:
+            parsed: Any = json.loads(budget_json)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"invalid budget_json: {exc.msg}") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError("budget_json must be a JSON object")
+        try:
+            return BudgetPolicy.model_validate(parsed)
+        except ValidationError as exc:
+            raise ValueError(
+                f"invalid BudgetPolicy: {exc.error_count()} validation error(s)"
+            ) from exc
+    preset_name = preset if preset is not None and preset != "" else "smoke"
+    if preset_name not in presets:
+        raise ValueError(f"unknown preset: {preset_name}")
+    try:
+        return BudgetPolicy.model_validate(presets[preset_name])
+    except ValidationError as exc:
+        raise ValueError(
+            f"invalid preset budget: {exc.error_count()} validation error(s)"
+        ) from exc
+
+
+def _detect_gpu() -> tuple[bool, str | None]:
+    if shutil.which("nvidia-smi") is None:
+        return False, None
+    try:
+        proc = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False, None
+    if proc.returncode != 0:
+        return False, None
+    names = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    if not names:
+        return False, None
+    return True, names[0]
+
+
+def _read_new_events(path: Path, offset: int) -> tuple[list[dict[str, Any]], int]:
+    try:
+        with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            if offset > size:
+                offset = 0
+            handle.seek(offset)
+            data = handle.read()
+    except OSError:
+        return [], offset
+    if not data:
+        return [], offset
+    last_newline = data.rfind(b"\n")
+    if last_newline == -1:
+        return [], offset
+    complete = data[: last_newline + 1]
+    new_offset = offset + len(complete)
+    events: list[dict[str, Any]] = []
+    for raw_line in complete.splitlines():
+        if not raw_line.strip():
+            continue
+        try:
+            parsed: Any = json.loads(raw_line.decode("utf-8", errors="replace"))
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            events.append(cast(dict[str, Any], parsed))
+    return events, new_offset
+
+
+def _is_absent_optional(value: Any) -> bool:
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return value == ""
+    if isinstance(value, StarletteUploadFile):
+        return not value.filename
+    return False
+
+
+async def _read_upload(value: Any, field_name: str) -> tuple[str, bytes]:
+    if not isinstance(value, StarletteUploadFile):
+        raise HTTPException(
+            status_code=400,
+            detail=f"{field_name} must be a multipart file upload",
+        )
+    filename = value.filename
+    if not isinstance(filename, str) or not filename:
+        raise HTTPException(status_code=400, detail=f"{field_name} filename is missing")
+    data = await value.read()
+    return filename, data
+
+
+def _as_optional_str(value: Any, field_name: str) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, StarletteUploadFile):
+        raise HTTPException(
+            status_code=400, detail=f"{field_name} must be a text field"
+        )
+    if isinstance(value, str):
+        return value if value != "" else None
+    raise HTTPException(status_code=400, detail=f"{field_name} must be a text field")
+
+
+def _as_bool(value: Any, field_name: str) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, StarletteUploadFile):
+        raise HTTPException(
+            status_code=400, detail=f"{field_name} must be a boolean"
+        )
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"1", "true", "yes", "on"}:
+            return True
+        if lowered in {"", "0", "false", "no", "off"}:
+            return False
+    raise HTTPException(status_code=400, detail=f"{field_name} must be a boolean")
+
+
+def create_app(
+    runs_root: Path,
+    *,
+    configs_dir: Path | None = None,
+    static_dir: Path | None = None,
+    staging_dir: Path | None = None,
+    pi_models_path: Path | None = None,
+    runner_cmd_factory: Callable[..., list[str]] | None = None,
+) -> FastAPI:
+    """Create the local FastAPI workbench application for ``runs_root``."""
+    resolved_runs_root = Path(runs_root).expanduser().resolve()
+    resolved_configs_dir = (
+        Path(configs_dir).expanduser().resolve()
+        if configs_dir is not None
+        else Path(__file__).resolve().parents[3] / "configs"
+    )
+    resolved_static_dir = (
+        Path(static_dir).expanduser().resolve()
+        if static_dir is not None
+        else Path(__file__).resolve().parent / "static"
+    )
+    manager = JobManager(
+        resolved_runs_root,
+        staging_dir=staging_dir,
+        pi_models_path=pi_models_path,
+        runner_cmd_factory=runner_cmd_factory,
+    )
+    presets = _default_presets(resolved_configs_dir)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            manager.shutdown()
+
+    app = FastAPI(
+        title="Cipher Agent Local Workbench",
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+    app.state.job_manager = manager
+    app.state.runs_root = resolved_runs_root
+    app.state.configs_dir = resolved_configs_dir
+    app.state.static_dir = resolved_static_dir
+
+    def _error(status_code: int, detail: str) -> HTTPException:
+        return HTTPException(status_code=status_code, detail=manager.redact(detail))
+
+    @app.exception_handler(HTTPException)
+    async def _http_exception_handler(
+        _request: Request, exc: HTTPException
+    ) -> JSONResponse:
+        detail = manager.redact_obj(exc.detail)
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": detail},
+            headers=getattr(exc, "headers", None),
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_exception_handler(
+        _request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        safe_errors: list[dict[str, Any]] = []
+        for item in exc.errors():
+            safe_errors.append(
+                {
+                    "loc": [str(part) for part in item.get("loc", ())],
+                    "msg": manager.redact(str(item.get("msg", ""))),
+                    "type": str(item.get("type", "")),
+                }
+            )
+        return JSONResponse(status_code=422, content={"detail": safe_errors})
+
+    @app.exception_handler(Exception)
+    async def _unhandled_exception_handler(
+        _request: Request, _exc: Exception
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=500, content={"detail": "internal server error"}
+        )
+
+    async def _parse_multipart(request: Request, allowed: frozenset[str]) -> dict[str, Any]:
+        content_type = request.headers.get("content-type", "").lower()
+        if "multipart/form-data" not in content_type:
+            raise _error(400, "Content-Type must be multipart/form-data")
+        try:
+            form = await request.form()
+        except Exception as exc:  # noqa: BLE001
+            raise _error(400, f"invalid multipart form: {exc}") from exc
+        keys = set(form.keys())
+        unknown = sorted(keys - allowed)
+        if unknown:
+            raise _error(400, f"unexpected form field(s): {', '.join(unknown)}")
+        return {key: form.get(key) for key in keys}
+
+    def _run_dir_or_http(run_id: str) -> Path:
+        try:
+            return reader.safe_run_dir(resolved_runs_root, run_id)
+        except reader.InvalidRunIdError as exc:
+            raise _error(400, str(exc)) from exc
+        except reader.RunNotFoundError as exc:
+            raise _error(404, str(exc)) from exc
+
+    # ------------------------------------------------------------------
+    # Read-only status endpoints
+    # ------------------------------------------------------------------
+    @app.get("/api/v1/health", response_model=HealthResponse)
+    def get_health() -> HealthResponse:
+        active = manager.active_job()
+        env_key = os.environ.get("CIPHER_AGENT_API_KEY")
+        pi_ok, pi_base_url = manager.pi_ds_flash_status()
+        if env_key:
+            llm_configured = True
+            llm_model = os.environ.get("CIPHER_AGENT_MODEL") or "deepseek-chat"
+            llm_base_url = os.environ.get("CIPHER_AGENT_BASE_URL") or None
+        elif pi_ok:
+            llm_configured = True
+            llm_model = "deepseek-flash"
+            llm_base_url = pi_base_url
+        else:
+            llm_configured = False
+            llm_model = os.environ.get("CIPHER_AGENT_MODEL") or "deepseek-chat"
+            llm_base_url = None
+        cuda_available, gpu_name = _detect_gpu()
+        return HealthResponse(
+            ok=True,
+            runs_root=str(resolved_runs_root),
+            llm_configured=llm_configured,
+            llm_model=llm_model,
+            llm_base_url=llm_base_url,
+            pi_ds_flash_configured=pi_ok,
+            cuda_available=cuda_available,
+            gpu_name=gpu_name,
+            active_run_id=active.run_id if active is not None else None,
+            presets=presets,
+        )
+
+    @app.get("/api/v1/presets")
+    def get_presets() -> dict[str, dict[str, Any]]:
+        redacted = manager.redact_obj(presets)
+        if isinstance(redacted, dict):
+            return cast(dict[str, dict[str, Any]], redacted)
+        return {}
+
+    @app.get("/api/v1/runs")
+    def get_runs() -> list[dict[str, Any]]:
+        manager.active_job()
+        summaries: list[RunSummary] = reader.list_runs(resolved_runs_root)
+        redacted = manager.redact_obj(
+            [summary.model_dump(mode="json") for summary in summaries]
+        )
+        if isinstance(redacted, list):
+            return cast(list[dict[str, Any]], redacted)
+        return []
+
+    @app.get("/api/v1/runs/{run_id}")
+    def get_run(run_id: str, attempt: str | None = None) -> dict[str, Any]:
+        _run_dir_or_http(run_id)
+        active = manager.is_run_active(run_id)
+        try:
+            detail: RunDetail = reader.get_run_detail(
+                resolved_runs_root,
+                run_id,
+                attempt=attempt,
+                active_process=active,
+            )
+        except reader.InvalidRunIdError as exc:
+            raise _error(400, str(exc)) from exc
+        except reader.InvalidAttemptError as exc:
+            raise _error(400, str(exc)) from exc
+        except reader.AttemptNotFoundError as exc:
+            raise _error(404, str(exc)) from exc
+        except reader.RunNotFoundError as exc:
+            raise _error(404, str(exc)) from exc
+        redacted = manager.redact_obj(detail.model_dump(mode="json"))
+        if isinstance(redacted, dict):
+            return cast(dict[str, Any], redacted)
+        return {}
+
+    @app.get("/api/v1/runs/{run_id}/events")
+    def get_run_events(run_id: str) -> list[dict[str, Any]]:
+        run_dir = _run_dir_or_http(run_id)
+        events = reader.read_events(run_dir)
+        redacted = manager.redact_obj(events)
+        if isinstance(redacted, list):
+            return cast(list[dict[str, Any]], redacted)
+        return []
+
+    @app.get("/api/v1/runs/{run_id}/stream")
+    def stream_run(
+        run_id: str,
+        once: bool = False,
+        timeout: float = 300.0,
+    ) -> StreamingResponse:
+        run_dir = _run_dir_or_http(run_id)
+        clamped_timeout = max(0.0, min(float(timeout), 3600.0))
+
+        def _sse(event_name: str, payload: Any) -> str:
+            safe_payload = manager.redact_obj(payload)
+            data = json.dumps(
+                safe_payload, ensure_ascii=False, separators=(",", ":")
+            )
+            return f"event: {event_name}\ndata: {data}\n\n"
+
+        def _event_stream() -> Iterator[str]:
+            events_path = run_dir / "state_trace.jsonl"
+            offset = 0
+            started = time.monotonic()
+            last_status_sig: tuple[Any, ...] | None = None
+            last_heartbeat = started
+            heartbeat_interval = 10.0
+            while True:
+                active = manager.is_run_active(run_id)
+                status, pending = reader.get_run_state(
+                    run_dir, run_id, active_process=active
+                )
+                new_events, offset = _read_new_events(events_path, offset)
+                yielded_events = False
+                for event in new_events:
+                    yield _sse("event", event)
+                    yielded_events = True
+                pending_payload: dict[str, Any] | None = (
+                    pending.model_dump(mode="json")
+                    if isinstance(pending, PendingInterrupt)
+                    else None
+                )
+                signature = (
+                    status,
+                    pending.gate if pending is not None else None,
+                    active,
+                )
+                if yielded_events or signature != last_status_sig:
+                    yield _sse(
+                        "status",
+                        {
+                            "run_id": run_id,
+                            "status": status,
+                            "interrupted": pending is not None,
+                            "pending_interrupt": pending_payload,
+                            "active_process": active,
+                            "timestamp": _utc_now(),
+                        },
+                    )
+                    last_status_sig = signature
+                if once:
+                    yield _sse("heartbeat", {"timestamp": _utc_now()})
+                    break
+                terminal = status in reader.TERMINAL_STATUSES
+                if not active and (terminal or pending is not None):
+                    break
+                now = time.monotonic()
+                if now - started >= clamped_timeout:
+                    yield _sse("heartbeat", {"timestamp": _utc_now()})
+                    break
+                if now - last_heartbeat >= heartbeat_interval:
+                    yield _sse("heartbeat", {"timestamp": _utc_now()})
+                    last_heartbeat = now
+                if not new_events:
+                    remaining = clamped_timeout - (time.monotonic() - started)
+                    if remaining <= 0:
+                        continue
+                    time.sleep(min(0.15, remaining))
+
+        return StreamingResponse(
+            _event_stream(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    # ------------------------------------------------------------------
+    # Preflight and job submission
+    # ------------------------------------------------------------------
+    @app.post("/api/v1/check", response_model=CheckResponse)
+    async def post_check(request: Request) -> CheckResponse:
+        form = await _parse_multipart(request, CHECK_FIELDS)
+        if "input_file" not in form:
+            raise _error(400, "input_file is required")
+        raw_filename, data = await _read_upload(form["input_file"], "input_file")
+        try:
+            safe_name = sanitize_upload_filename(
+                raw_filename, INPUT_SUFFIXES, reject_traversal=True
+            )
+        except ValueError as exc:
+            raise _error(400, str(exc)) from exc
+        preset = _as_optional_str(form.get("preset"), "preset")
+        budget_json = _as_optional_str(form.get("budget_json"), "budget_json")
+        try:
+            budget = _resolve_budget(presets, budget_json, preset)
+        except ValueError as exc:
+            raise _error(400, str(exc)) from exc
+        env_configured = bool(os.environ.get("CIPHER_AGENT_API_KEY"))
+        pi_ok, _ = manager.pi_ds_flash_status()
+        llm_configured = env_configured or pi_ok
+        env_model = os.environ.get("CIPHER_AGENT_MODEL") or "deepseek-chat"
+        if env_configured:
+            llm_model = env_model
+        elif pi_ok:
+            llm_model = "deepseek-flash"
+        else:
+            llm_model = env_model
+        return CheckResponse(
+            ok=True,
+            input_filename=safe_name,
+            input_sha256=hashlib.sha256(data).hexdigest(),
+            input_size=len(data),
+            budget_valid=True,
+            execution_mode=budget.execution_mode,
+            device=budget.device,
+            llm_configured=llm_configured,
+            llm_model=llm_model,
+        )
+
+    @app.post("/api/v1/runs", status_code=202, response_model=CreateRunResponse)
+    async def post_create_run(request: Request) -> CreateRunResponse:
+        form = await _parse_multipart(request, RUN_FIELDS)
+        if "input_file" not in form:
+            raise _error(400, "input_file is required")
+        run_id_raw = _as_optional_str(form.get("run_id"), "run_id")
+        if run_id_raw is None:
+            raise _error(400, "run_id is required")
+        try:
+            reader.validate_run_id(run_id_raw)
+        except reader.InvalidRunIdError as exc:
+            raise _error(400, str(exc)) from exc
+        if (resolved_runs_root / run_id_raw).exists():
+            raise _error(409, f"run already exists: {run_id_raw}")
+        raw_filename, input_bytes = await _read_upload(
+            form["input_file"], "input_file"
+        )
+        try:
+            safe_input_name = sanitize_upload_filename(
+                raw_filename, INPUT_SUFFIXES, reject_traversal=False
+            )
+        except ValueError as exc:
+            raise _error(400, str(exc)) from exc
+        kat_name: str | None = None
+        kat_bytes: bytes | None = None
+        if "kat_file" in form and not _is_absent_optional(form.get("kat_file")):
+            raw_kat_name, kat_bytes = await _read_upload(
+                form.get("kat_file"), "kat_file"
+            )
+            try:
+                kat_name = sanitize_upload_filename(
+                    raw_kat_name, KAT_SUFFIXES, reject_traversal=False
+                )
+            except ValueError as exc:
+                raise _error(400, str(exc)) from exc
+            try:
+                parsed_kat: Any = json.loads(kat_bytes.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise _error(400, "kat_file must be valid JSON") from exc
+            if not isinstance(parsed_kat, list):
+                raise _error(400, "kat_file must contain a JSON list of KAT objects")
+        preset = _as_optional_str(form.get("preset"), "preset")
+        budget_json = _as_optional_str(form.get("budget_json"), "budget_json")
+        try:
+            budget = _resolve_budget(presets, budget_json, preset)
+        except ValueError as exc:
+            raise _error(400, str(exc)) from exc
+        rounds_raw = _as_optional_str(form.get("rounds"), "rounds")
+        rounds: int | None = None
+        if rounds_raw is not None:
+            try:
+                rounds = int(rounds_raw)
+            except ValueError as exc:
+                raise _error(400, "rounds must be an integer >= 1") from exc
+            if rounds < 1:
+                raise _error(400, "rounds must be >= 1")
+        input_diff = _as_optional_str(form.get("input_diff"), "input_diff")
+        if input_diff is not None:
+            try:
+                validate_hex_string(input_diff)
+            except ValueError as exc:
+                raise _error(400, str(exc)) from exc
+        auto_approve = _as_bool(form.get("auto_approve"), "auto_approve")
+        use_pi_ds_flash = _as_bool(
+            form.get("use_pi_ds_flash"), "use_pi_ds_flash"
+        )
+        try:
+            active = manager.submit_analyze(
+                run_id=run_id_raw,
+                input_filename=safe_input_name,
+                input_bytes=input_bytes,
+                budget_payload=budget.model_dump(mode="json"),
+                kat_filename=kat_name,
+                kat_bytes=kat_bytes,
+                rounds=rounds,
+                input_diff=input_diff,
+                auto_approve=auto_approve,
+                use_pi_ds_flash=use_pi_ds_flash,
+            )
+        except JobConflictError as exc:
+            raise _error(409, str(exc)) from exc
+        except JobConfigError as exc:
+            raise _error(400, str(exc)) from exc
+        except JobLaunchError as exc:
+            raise _error(500, f"failed to launch job: {exc}") from exc
+        except ValueError as exc:
+            raise _error(400, str(exc)) from exc
+        return CreateRunResponse(
+            ok=True,
+            run_id=run_id_raw,
+            kind=active.kind,
+            pid=active.pid,
+            started_at=active.started_at,
+        )
+
+    @app.post(
+        "/api/v1/runs/{run_id}/resume",
+        status_code=202,
+        response_model=ResumeResponse,
+    )
+    def post_resume(run_id: str, body: ResumeRequest) -> ResumeResponse:
+        _run_dir_or_http(run_id)
+        try:
+            active = manager.submit_resume(run_id=run_id, action=body.action)
+        except JobConflictError as exc:
+            raise _error(409, str(exc)) from exc
+        except JobConfigError as exc:
+            raise _error(400, str(exc)) from exc
+        except JobLaunchError as exc:
+            raise _error(500, f"failed to launch job: {exc}") from exc
+        return ResumeResponse(
+            ok=True,
+            run_id=run_id,
+            action=body.action,
+            kind=active.kind,
+            pid=active.pid,
+            started_at=active.started_at,
+        )
+
+    @app.post("/api/v1/runs/{run_id}/report", response_model=ReportResponse)
+    def post_report(run_id: str) -> ReportResponse:
+        run_dir = _run_dir_or_http(run_id)
+        try:
+            from cipher_agent.reporting.report import render_report
+
+            artifacts = render_report(run_dir, run_dir / "report")
+        except Exception as exc:  # noqa: BLE001
+            raise _error(500, f"report rendering failed: {exc}") from exc
+        return ReportResponse(
+            ok=True,
+            run_id=run_id,
+            report=artifacts.model_dump(mode="json"),
+            report_files=reader.list_report_files(run_dir),
+        )
+
+    @app.get("/api/v1/runs/{run_id}/artifacts/{rel_path:path}")
+    def get_artifact(run_id: str, rel_path: str) -> FileResponse:
+        run_dir = _run_dir_or_http(run_id)
+        try:
+            target = reader.resolve_safe_artifact_path(run_dir, rel_path)
+        except reader.InvalidArtifactPathError as exc:
+            raise _error(400, str(exc)) from exc
+        except reader.ArtifactNotFoundError as exc:
+            raise _error(404, str(exc)) from exc
+        media_type = _MEDIA_TYPES.get(target.suffix.lower(), "application/octet-stream")
+        return FileResponse(path=target, media_type=media_type)
+
+    # ------------------------------------------------------------------
+    # Optional SPA static bundle with history fallback
+    # ------------------------------------------------------------------
+    if (resolved_static_dir / "index.html").is_file():
+        static_root = resolved_static_dir.resolve()
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        def spa_fallback(full_path: str) -> FileResponse:
+            if full_path == "api" or full_path.startswith("api/"):
+                raise _error(404, "Not Found")
+            if full_path:
+                candidate = (static_root / full_path).resolve()
+                try:
+                    candidate.relative_to(static_root)
+                except ValueError as exc:
+                    raise _error(404, "Not Found") from exc
+                if candidate.is_file() and candidate != static_root:
+                    return FileResponse(candidate)
+            return FileResponse(static_root / "index.html")
+
+    return app
+
+
+__all__ = ["create_app"]

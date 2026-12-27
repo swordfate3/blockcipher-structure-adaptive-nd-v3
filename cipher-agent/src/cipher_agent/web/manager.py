@@ -1,0 +1,850 @@
+"""Subprocess job manager with single-active-job lock and secret redaction."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import uuid
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+INPUT_SUFFIXES: frozenset[str] = frozenset(
+    {
+        ".pdf",
+        ".py",
+        ".c",
+        ".h",
+        ".cpp",
+        ".hpp",
+        ".cc",
+        ".cxx",
+        ".hh",
+        ".hxx",
+        ".txt",
+        ".md",
+    }
+)
+KAT_SUFFIXES: frozenset[str] = frozenset({".json"})
+REDACTED_TOKEN = "[REDACTED]"
+
+
+class JobManagerError(RuntimeError):
+    """Base error for job manager failures."""
+
+
+class JobConflictError(JobManagerError):
+    """Raised when another analysis job is already active (HTTP 409)."""
+
+
+class JobConfigError(JobManagerError, ValueError):
+    """Raised when required LLM configuration is missing/invalid (HTTP 400)."""
+
+
+class JobLaunchError(JobManagerError):
+    """Raised when the child process cannot be staged or launched."""
+
+
+def _utc_now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def redact_secrets(text: str, secrets: Sequence[str]) -> str:
+    """Replace every known non-empty secret string with ``[REDACTED]``."""
+    if not text or not secrets:
+        return text
+    unique = {secret for secret in secrets if isinstance(secret, str) and secret}
+    result = text
+    for secret in sorted(unique, key=len, reverse=True):
+        if secret in result:
+            result = result.replace(secret, REDACTED_TOKEN)
+    return result
+
+
+def sanitize_upload_filename(
+    raw_filename: str,
+    allowed_suffixes: frozenset[str],
+    *,
+    reject_traversal: bool = False,
+) -> str:
+    """Return a basename-only filename validated against an allowlist suffix."""
+    if not isinstance(raw_filename, str) or not raw_filename.strip():
+        raise ValueError("uploaded filename must be non-empty")
+    if "\x00" in raw_filename:
+        raise ValueError("uploaded filename contains NUL byte")
+    normalized = raw_filename.replace("\\", "/")
+    if reject_traversal and (
+        normalized.startswith("/") or "/" in normalized or ".." in normalized
+    ):
+        raise ValueError("uploaded filename must not contain path traversal components")
+    name = Path(normalized).name
+    if name in {"", ".", ".."} or name.startswith("."):
+        raise ValueError("invalid uploaded filename")
+    if Path(name).suffix.lower() not in allowed_suffixes:
+        suffix = Path(name).suffix or "<none>"
+        raise ValueError(f"unsupported upload suffix: {suffix}")
+    return name
+
+
+def _pid_alive(pid: int) -> bool:
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    try:
+        stat_text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        after_comm = stat_text.rsplit(")", 1)[1].strip()
+        state = after_comm.split()[0]
+        if state == "Z":
+            return False
+    except (OSError, IndexError):
+        pass
+    return True
+
+
+@dataclass
+class ActiveJob:
+    """A managed child analyze/resume subprocess."""
+
+    run_id: str
+    kind: str
+    pid: int
+    started_at: str
+    staging_dir: Path | None = None
+    returncode: int | None = None
+    output_tail: tuple[str, ...] = field(default_factory=tuple)
+
+    def public_dict(self) -> dict[str, Any]:
+        return {
+            "run_id": self.run_id,
+            "kind": self.kind,
+            "pid": self.pid,
+            "started_at": self.started_at,
+        }
+
+
+def build_analyze_argv(
+    *,
+    root: Path,
+    run_id: str,
+    input_path: Path,
+    budget_path: Path,
+    kat_path: Path | None = None,
+    rounds: int | None = None,
+    input_diff: str | None = None,
+    auto_approve: bool = False,
+    python_executable: str | None = None,
+) -> list[str]:
+    python = python_executable or sys.executable
+    argv = [
+        python,
+        "-B",
+        "-m",
+        "cipher_agent",
+        "analyze",
+        "--input",
+        str(input_path),
+        "--budget",
+        str(budget_path),
+        "--root",
+        str(root),
+        "--run-id",
+        run_id,
+    ]
+    if kat_path is not None:
+        argv.extend(["--kat-file", str(kat_path)])
+    if rounds is not None:
+        argv.extend(["--rounds", str(rounds)])
+    if input_diff is not None:
+        argv.extend(["--input-diff", input_diff])
+    if auto_approve:
+        argv.append("--auto-approve")
+    return argv
+
+
+def build_resume_argv(
+    *,
+    root: Path,
+    run_id: str,
+    action: str,
+    python_executable: str | None = None,
+) -> list[str]:
+    python = python_executable or sys.executable
+    argv = [
+        python,
+        "-B",
+        "-m",
+        "cipher_agent",
+        "resume",
+        "--root",
+        str(root),
+        "--run-id",
+        run_id,
+    ]
+    if action == "approve":
+        argv.append("--approve")
+    elif action == "approve_all":
+        argv.append("--approve-all")
+    elif action == "reject":
+        pass
+    else:
+        raise JobConfigError(f"unsupported resume action: {action}")
+    return argv
+
+
+class JobManager:
+    """Manage one active child process at a time for a local runs root."""
+
+    def __init__(
+        self,
+        runs_root: Path,
+        *,
+        staging_dir: Path | None = None,
+        pi_models_path: Path | None = None,
+        runner_cmd_factory: Callable[..., list[str]] | None = None,
+    ) -> None:
+        self.runs_root = Path(runs_root).expanduser().resolve()
+        self.lock_file = self.runs_root / ".active_job.json"
+        if staging_dir is not None:
+            self.staging_root = Path(staging_dir).expanduser().resolve()
+        else:
+            self.staging_root = self.runs_root.parent / ".web_staging"
+        self._pi_models_path = (
+            Path(pi_models_path).expanduser() if pi_models_path is not None else None
+        )
+        self._runner_cmd_factory = runner_cmd_factory
+        self._lock = threading.RLock()
+        self._process: subprocess.Popen[str] | None = None
+        self._active: ActiveJob | None = None
+        self._monitor_thread: threading.Thread | None = None
+        self._secrets: set[str] = set()
+        self._outputs: dict[str, str] = {}
+        self._src_root = Path(__file__).resolve().parents[2]
+        self._project_root = Path(__file__).resolve().parents[3]
+
+    # ------------------------------------------------------------------
+    # Secret handling
+    # ------------------------------------------------------------------
+    def _pi_models_file(self) -> Path:
+        if self._pi_models_path is not None:
+            return self._pi_models_path
+        env_path = os.environ.get("CIPHER_AGENT_PI_MODELS_PATH")
+        if env_path:
+            return Path(env_path).expanduser()
+        return Path.home() / ".pi" / "agent" / "models.json"
+
+    def _load_pi_provider(self) -> tuple[str, str | None]:
+        path = self._pi_models_file()
+        try:
+            raw = path.read_text(encoding="utf-8")
+            data = json.loads(raw)
+        except OSError as exc:
+            raise JobConfigError(f"Pi models config not found: {path}") from exc
+        except json.JSONDecodeError as exc:
+            raise JobConfigError(f"Pi models config is not valid JSON: {path}") from exc
+        if not isinstance(data, dict):
+            raise JobConfigError("Pi models config root must be a JSON object")
+        providers = data.get("providers")
+        if not isinstance(providers, dict):
+            raise JobConfigError("Pi models config missing providers object")
+        provider = providers.get("subopenai")
+        if not isinstance(provider, dict):
+            raise JobConfigError("Pi models config missing providers.subopenai")
+        api_key = provider.get("apiKey")
+        if not isinstance(api_key, str) or not api_key.strip():
+            raise JobConfigError("Pi models config missing providers.subopenai.apiKey")
+        base_url_raw = provider.get("baseUrl")
+        base_url = (
+            base_url_raw
+            if isinstance(base_url_raw, str) and base_url_raw.strip()
+            else None
+        )
+        return api_key.strip(), base_url
+
+    def pi_ds_flash_status(self) -> tuple[bool, str | None]:
+        """Return ``(available, base_url)`` without raising or exposing the key."""
+        try:
+            api_key, base_url = self._load_pi_provider()
+        except JobConfigError:
+            return False, None
+        if api_key:
+            self._remember_secret(api_key)
+        return True, base_url
+
+    def _remember_secret(self, value: str | None) -> None:
+        if isinstance(value, str) and value:
+            with self._lock:
+                self._secrets.add(value)
+
+    def _refresh_secrets(self) -> tuple[str, ...]:
+        env_key = os.environ.get("CIPHER_AGENT_API_KEY")
+        if env_key:
+            self._remember_secret(env_key)
+        try:
+            api_key, _ = self._load_pi_provider()
+        except JobConfigError:
+            api_key = ""
+        if api_key:
+            self._remember_secret(api_key)
+        with self._lock:
+            return tuple(sorted(self._secrets, key=len, reverse=True))
+
+    def known_secrets(self) -> tuple[str, ...]:
+        return self._refresh_secrets()
+
+    def redact(self, text: str) -> str:
+        return redact_secrets(text, self._refresh_secrets())
+
+    def redact_obj(self, value: Any) -> Any:
+        secrets = self._refresh_secrets()
+        return _redact_value(value, secrets)
+
+    def _build_child_env(self, *, use_pi_ds_flash: bool) -> tuple[dict[str, str], tuple[str, ...]]:
+        secrets_list = list(self._refresh_secrets())
+        env = os.environ.copy()
+        if use_pi_ds_flash:
+            api_key, base_url = self._load_pi_provider()
+            env["CIPHER_AGENT_API_KEY"] = api_key
+            if base_url:
+                env["CIPHER_AGENT_BASE_URL"] = base_url
+            env["CIPHER_AGENT_MODEL"] = "deepseek-flash"
+            env["CIPHER_AGENT_TIMEOUT_SEC"] = "300"
+            if api_key not in secrets_list:
+                secrets_list.append(api_key)
+            self._remember_secret(api_key)
+        else:
+            if self._runner_cmd_factory is None and not env.get("CIPHER_AGENT_API_KEY"):
+                raise JobConfigError(
+                    "CIPHER_AGENT_API_KEY is not configured; enable use_pi_ds_flash "
+                    "or configure CIPHER_AGENT_API_KEY"
+                )
+            if env.get("CIPHER_AGENT_API_KEY"):
+                self._remember_secret(env["CIPHER_AGENT_API_KEY"])
+        src_root = str(self._src_root)
+        existing_pythonpath = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = (
+            src_root + (os.pathsep + existing_pythonpath if existing_pythonpath else "")
+        )
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        ordered = tuple(sorted(set(secrets_list), key=len, reverse=True))
+        return env, ordered
+
+    # ------------------------------------------------------------------
+    # Lock file and liveness
+    # ------------------------------------------------------------------
+    def _lockfile_job_locked(self) -> ActiveJob | None:
+        path = self.lock_file
+        if not path.exists():
+            return None
+        try:
+            raw = path.read_text(encoding="utf-8")
+            data = json.loads(raw)
+        except (OSError, json.JSONDecodeError):
+            self._remove_path(path)
+            return None
+        if not isinstance(data, dict):
+            self._remove_path(path)
+            return None
+        pid_raw = data.get("pid")
+        if not isinstance(pid_raw, int) or isinstance(pid_raw, bool) or pid_raw <= 0:
+            self._remove_path(path)
+            return None
+        if not _pid_alive(pid_raw):
+            self._remove_path(path)
+            return None
+        run_id = data.get("run_id")
+        kind = data.get("kind")
+        started_at = data.get("started_at")
+        return ActiveJob(
+            run_id=run_id if isinstance(run_id, str) else "",
+            kind=kind if isinstance(kind, str) else "",
+            pid=pid_raw,
+            started_at=started_at if isinstance(started_at, str) else "",
+        )
+
+    @staticmethod
+    def _remove_path(path: Path) -> None:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def _remove_lock_file_locked(self, pid: int, run_id: str) -> None:
+        path = self.lock_file
+        if not path.exists():
+            return
+        try:
+            raw = path.read_text(encoding="utf-8")
+            data = json.loads(raw)
+        except (OSError, json.JSONDecodeError):
+            self._remove_path(path)
+            return
+        if isinstance(data, dict):
+            matches_pid = data.get("pid") == pid
+            matches_run = data.get("run_id") == run_id
+            if not (matches_pid or matches_run):
+                return
+        self._remove_path(path)
+
+    def _write_lock_file_locked(self, job: ActiveJob) -> None:
+        self.runs_root.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(
+            {
+                "pid": job.pid,
+                "run_id": job.run_id,
+                "started_at": job.started_at,
+                "kind": job.kind,
+            },
+            indent=2,
+            sort_keys=True,
+        ).encode("utf-8")
+        fd, tmp_name = tempfile.mkstemp(
+            dir=self.runs_root, prefix=".active_job-", suffix=".tmp"
+        )
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.chmod(tmp_path, 0o600)
+            os.replace(tmp_path, self.lock_file)
+        except BaseException:
+            self._remove_path(tmp_path)
+            raise
+
+    def _finalize_locked(self, proc: subprocess.Popen[str], returncode: int) -> None:
+        job = self._active if self._process is proc else None
+        if job is not None:
+            job.returncode = returncode
+            self._outputs[job.run_id] = "\n".join(job.output_tail)
+        if self._process is proc:
+            self._process = None
+            self._active = None
+            self._monitor_thread = None
+            if job is not None:
+                self._remove_lock_file_locked(job.pid, job.run_id)
+
+    def _busy_job(self) -> ActiveJob | None:
+        with self._lock:
+            proc = self._process
+            job = self._active
+            monitor = self._monitor_thread
+        if proc is not None:
+            if proc.poll() is None:
+                return job
+            if (
+                monitor is not None
+                and monitor.is_alive()
+                and monitor is not threading.current_thread()
+            ):
+                monitor.join(timeout=1.0)
+        with self._lock:
+            if proc is not None and self._process is proc:
+                returncode = proc.poll()
+                if returncode is None:
+                    return self._active
+                self._finalize_locked(proc, returncode)
+            return self._lockfile_job_locked()
+
+    def active_job(self) -> ActiveJob | None:
+        """Return the active job after cleaning stale lock state."""
+        return self._busy_job()
+
+    def is_run_active(self, run_id: str) -> bool:
+        try:
+            active = self._busy_job()
+        except Exception:  # noqa: BLE001 - status probing must never 500
+            return False
+        return active is not None and active.run_id == run_id
+
+    def last_redacted_output(self, run_id: str) -> str | None:
+        with self._lock:
+            return self._outputs.get(run_id)
+
+    # ------------------------------------------------------------------
+    # Monitoring and shutdown
+    # ------------------------------------------------------------------
+    def _monitor_process(
+        self,
+        proc: subprocess.Popen[str],
+        job: ActiveJob,
+        secrets: tuple[str, ...],
+    ) -> None:
+        lines: list[str] = []
+        try:
+            if proc.stdout is not None:
+                for line in proc.stdout:
+                    redacted = redact_secrets(line.rstrip("\n"), secrets)
+                    lines.append(redacted)
+                    if len(lines) > 400:
+                        lines = lines[-400:]
+        except Exception:  # noqa: BLE001 - drain errors must not leak raw output
+            pass
+        try:
+            returncode = proc.wait()
+        except Exception:  # noqa: BLE001
+            returncode = -1
+        with self._lock:
+            job.returncode = returncode
+            job.output_tail = tuple(lines)
+            self._outputs[job.run_id] = "\n".join(lines)
+            if self._process is proc:
+                self._process = None
+                self._active = None
+                self._monitor_thread = None
+                self._remove_lock_file_locked(job.pid, job.run_id)
+
+    def _terminate_process(self, proc: subprocess.Popen[str], timeout: float = 3.0) -> None:
+        if proc.poll() is not None:
+            return
+        try:
+            proc.terminate()
+        except OSError:
+            return
+        try:
+            proc.wait(timeout=timeout)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            proc.kill()
+            proc.wait(timeout=timeout)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    def shutdown(self) -> None:
+        """Terminate any managed child process and release the lock file."""
+        with self._lock:
+            proc = self._process
+            job = self._active
+            monitor = self._monitor_thread
+        if proc is not None:
+            self._terminate_process(proc)
+            if (
+                monitor is not None
+                and monitor.is_alive()
+                and monitor is not threading.current_thread()
+            ):
+                monitor.join(timeout=1.0)
+        with self._lock:
+            if proc is not None and self._process is proc:
+                current_rc = proc.poll()
+                self._finalize_locked(proc, current_rc if current_rc is not None else -15)
+            if job is not None:
+                self._remove_lock_file_locked(job.pid, job.run_id)
+
+    # ------------------------------------------------------------------
+    # Staging and command building
+    # ------------------------------------------------------------------
+    def _create_staging_dir_locked(self, run_id: str) -> Path:
+        self.staging_root.mkdir(parents=True, exist_ok=True)
+        staging = self.staging_root / f"{run_id}-{uuid.uuid4().hex[:8]}"
+        staging.mkdir(exist_ok=False)
+        return staging
+
+    def _cleanup_staging(self, staging: Path | None) -> None:
+        if staging is None:
+            return
+        try:
+            shutil.rmtree(staging, ignore_errors=True)
+        except OSError:
+            pass
+
+    def _run_factory(
+        self,
+        *,
+        kind: str,
+        default_argv: list[str],
+        root: Path,
+        run_id: str,
+        input_path: Path | None,
+        budget_path: Path | None,
+        kat_path: Path | None,
+        rounds: int | None,
+        input_diff: str | None,
+        auto_approve: bool,
+        action: str | None,
+        use_pi_ds_flash: bool,
+    ) -> list[str]:
+        factory = self._runner_cmd_factory
+        if factory is None:
+            return default_argv
+        result = factory(
+            kind=kind,
+            argv=list(default_argv),
+            root=str(root),
+            run_id=run_id,
+            input_path=str(input_path) if input_path is not None else None,
+            budget_path=str(budget_path) if budget_path is not None else None,
+            kat_path=str(kat_path) if kat_path is not None else None,
+            rounds=rounds,
+            input_diff=input_diff,
+            auto_approve=auto_approve,
+            action=action,
+            use_pi_ds_flash=use_pi_ds_flash,
+        )
+        if (
+            not isinstance(result, (list, tuple))
+            or not result
+            or not all(isinstance(item, str) and item for item in result)
+        ):
+            raise JobLaunchError("runner_cmd_factory must return a non-empty list of strings")
+        return [str(item) for item in result]
+
+    def _spawn_locked(
+        self,
+        *,
+        job: ActiveJob,
+        cmd: list[str],
+        env: dict[str, str],
+        secrets: tuple[str, ...],
+    ) -> ActiveJob:
+        proc: subprocess.Popen[str] | None = None
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                env=env,
+                cwd=str(self._project_root),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                close_fds=True,
+            )
+            active_job = ActiveJob(
+                run_id=job.run_id,
+                kind=job.kind,
+                pid=proc.pid,
+                started_at=job.started_at,
+                staging_dir=job.staging_dir,
+            )
+            self._process = proc
+            self._active = active_job
+            self._write_lock_file_locked(active_job)
+            monitor = threading.Thread(
+                target=self._monitor_process,
+                args=(proc, active_job, secrets),
+                name=f"cipher-job-monitor-{active_job.run_id}",
+                daemon=True,
+            )
+            self._monitor_thread = monitor
+            monitor.start()
+            return active_job
+        except Exception as exc:  # noqa: BLE001 - wrap launch failures safely
+            if proc is not None:
+                self._terminate_process(proc)
+            if proc is not None and self._process is proc:
+                self._process = None
+                self._active = None
+                self._monitor_thread = None
+            self._remove_lock_file_locked(job.pid, job.run_id)
+            message = redact_secrets(str(exc), secrets)
+            raise JobLaunchError(message) from exc
+
+    # ------------------------------------------------------------------
+    # Public submission API
+    # ------------------------------------------------------------------
+    def submit_analyze(
+        self,
+        *,
+        run_id: str,
+        input_filename: str,
+        input_bytes: bytes,
+        budget_payload: dict[str, Any],
+        kat_filename: str | None = None,
+        kat_bytes: bytes | None = None,
+        rounds: int | None = None,
+        input_diff: str | None = None,
+        auto_approve: bool = False,
+        use_pi_ds_flash: bool = False,
+    ) -> ActiveJob:
+        busy = self._busy_job()
+        if busy is not None:
+            raise JobConflictError(
+                f"another job is already active (run_id={busy.run_id or 'unknown'})"
+            )
+        safe_input = sanitize_upload_filename(input_filename, INPUT_SUFFIXES)
+        safe_kat: str | None = None
+        if kat_filename is not None:
+            safe_kat = sanitize_upload_filename(kat_filename, KAT_SUFFIXES)
+        env, secrets = self._build_child_env(use_pi_ds_flash=use_pi_ds_flash)
+        with self._lock:
+            if self._process is not None and self._process.poll() is None:
+                raise JobConflictError("another job is already active")
+            existing = self._lockfile_job_locked()
+            if existing is not None:
+                raise JobConflictError(
+                    f"another job is already active (run_id={existing.run_id or 'unknown'})"
+                )
+            if self._process is not None:
+                returncode = self._process.poll()
+                if returncode is None:
+                    raise JobConflictError("another job is already active")
+                self._finalize_locked(self._process, returncode)
+            staging: Path | None = None
+            try:
+                staging = self._create_staging_dir_locked(run_id)
+                input_path = staging / safe_input
+                input_path.write_bytes(input_bytes)
+                budget_path = staging / "budget.json"
+                budget_path.write_text(
+                    json.dumps(
+                        budget_payload,
+                        indent=2,
+                        sort_keys=True,
+                        ensure_ascii=False,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                kat_path: Path | None = None
+                if safe_kat is not None and kat_bytes is not None:
+                    kat_path = staging / safe_kat
+                    kat_path.write_bytes(kat_bytes)
+                default_argv = build_analyze_argv(
+                    root=self.runs_root,
+                    run_id=run_id,
+                    input_path=input_path,
+                    budget_path=budget_path,
+                    kat_path=kat_path,
+                    rounds=rounds,
+                    input_diff=input_diff,
+                    auto_approve=auto_approve,
+                )
+                cmd = self._run_factory(
+                    kind="analyze",
+                    default_argv=default_argv,
+                    root=self.runs_root,
+                    run_id=run_id,
+                    input_path=input_path,
+                    budget_path=budget_path,
+                    kat_path=kat_path,
+                    rounds=rounds,
+                    input_diff=input_diff,
+                    auto_approve=auto_approve,
+                    action=None,
+                    use_pi_ds_flash=use_pi_ds_flash,
+                )
+                job = ActiveJob(
+                    run_id=run_id,
+                    kind="analyze",
+                    pid=0,
+                    started_at=_utc_now(),
+                    staging_dir=staging,
+                )
+                try:
+                    return self._spawn_locked(job=job, cmd=cmd, env=env, secrets=secrets)
+                except Exception:
+                    self._cleanup_staging(staging)
+                    raise
+            except JobLaunchError:
+                self._cleanup_staging(staging)
+                raise
+            except Exception as exc:
+                self._cleanup_staging(staging)
+                message = redact_secrets(str(exc), secrets)
+                raise JobLaunchError(message) from exc
+
+    def submit_resume(self, *, run_id: str, action: str) -> ActiveJob:
+        if action not in {"approve", "approve_all", "reject"}:
+            raise JobConfigError(f"unsupported resume action: {action}")
+        busy = self._busy_job()
+        if busy is not None:
+            raise JobConflictError(
+                f"another job is already active (run_id={busy.run_id or 'unknown'})"
+            )
+        env, secrets = self._build_child_env(use_pi_ds_flash=False)
+        default_argv = build_resume_argv(
+            root=self.runs_root, run_id=run_id, action=action
+        )
+        with self._lock:
+            if self._process is not None and self._process.poll() is None:
+                raise JobConflictError("another job is already active")
+            existing = self._lockfile_job_locked()
+            if existing is not None:
+                raise JobConflictError(
+                    f"another job is already active (run_id={existing.run_id or 'unknown'})"
+                )
+            if self._process is not None:
+                returncode = self._process.poll()
+                if returncode is None:
+                    raise JobConflictError("another job is already active")
+                self._finalize_locked(self._process, returncode)
+            try:
+                cmd = self._run_factory(
+                    kind="resume",
+                    default_argv=default_argv,
+                    root=self.runs_root,
+                    run_id=run_id,
+                    input_path=None,
+                    budget_path=None,
+                    kat_path=None,
+                    rounds=None,
+                    input_diff=None,
+                    auto_approve=False,
+                    action=action,
+                    use_pi_ds_flash=False,
+                )
+                job = ActiveJob(
+                    run_id=run_id,
+                    kind="resume",
+                    pid=0,
+                    started_at=_utc_now(),
+                )
+                return self._spawn_locked(job=job, cmd=cmd, env=env, secrets=secrets)
+            except JobLaunchError:
+                raise
+            except Exception as exc:
+                message = redact_secrets(str(exc), secrets)
+                raise JobLaunchError(message) from exc
+
+
+def _redact_value(value: Any, secrets: tuple[str, ...]) -> Any:
+    if isinstance(value, str):
+        return redact_secrets(value, secrets)
+    if isinstance(value, Mapping):
+        result: dict[str, Any] = {}
+        for key, item in value.items():
+            key_out = redact_secrets(key, secrets) if isinstance(key, str) else str(key)
+            result[key_out] = _redact_value(item, secrets)
+        return result
+    if isinstance(value, (list, tuple)):
+        return [_redact_value(item, secrets) for item in value]
+    if value is None or isinstance(value, (int, float, bool)):
+        return value
+    return redact_secrets(str(value), secrets)
+
+
+__all__ = [
+    "ActiveJob",
+    "INPUT_SUFFIXES",
+    "JobConfigError",
+    "JobConflictError",
+    "JobLaunchError",
+    "JobManager",
+    "JobManagerError",
+    "KAT_SUFFIXES",
+    "REDACTED_TOKEN",
+    "build_analyze_argv",
+    "build_resume_argv",
+    "redact_secrets",
+    "sanitize_upload_filename",
+]
+
