@@ -260,6 +260,8 @@ export interface PiModelInfo {
 
 export interface WebLLMOptions {
   provider?: string | null;
+  base_url?: string | null;
+  api_key?: string | null;
   model?: string | null;
   api_type?: ApiType | null;
   thinking_level?: ThinkingLevel | null;
@@ -269,6 +271,23 @@ export interface WebLLMOptions {
   temperature?: number | null;
   timeout_sec?: number | null;
   max_retries?: number | null;
+}
+
+export interface LLMTestRequest {
+  use_pi_ds_flash: boolean;
+  llm_config: WebLLMOptions;
+}
+
+export interface LLMTestResponse {
+  ok: boolean;
+  model: string;
+  api_type: string;
+  base_url_host: string | null;
+  thinking_level: string | null;
+  reasoning_effort: string | null;
+  latency_ms: number;
+  reply_preview: string;
+  error: string | null;
 }
 
 export interface HealthResponse {
@@ -298,6 +317,7 @@ export interface CheckResponse {
   llm_configured: boolean;
   llm_model: string;
   llm_provider?: string | null;
+  llm_base_url_host?: string | null;
   llm_api_type?: string | null;
   llm_thinking_level?: string | null;
   llm_reasoning_effort?: string | null;

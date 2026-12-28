@@ -84,7 +84,7 @@ export default function Sidebar({
                 : health
                   ? llmOk
                     ? health.llm_model || "已配置"
-                    : "未配置"
+                    : "前端自定义"
                   : "连接中…"}
             </span>
           </div>

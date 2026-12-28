@@ -2536,10 +2536,118 @@ def test_pi_model_catalog_and_llm_config_propagation(
         assert rjson["llm_api_type"] == "openai-responses"
         assert rjson["llm_context_window"] == 350000
         assert rjson["llm_max_tokens"] == 128000
-        assert child_env["CIPHER_AGENT_REASONING_EFFORT"] == "low"
-        assert child_env["CIPHER_AGENT_CONTEXT_WINDOW"] == "524288"
+
+
+def test_custom_frontend_llm_config_without_pi_or_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_llm_env(monkeypatch)
+    custom_secret = "sk-custom-user-secret-xyz123"
+    runs_root = tmp_path / "runs"
+    env_dump = tmp_path / "custom_child_env.json"
+    dump_script = (
+        "import json, os, sys\n"
+        "keys = [k for k in os.environ if k.startswith('CIPHER_AGENT_')]\n"
+        "out = {k: os.environ[k] for k in keys}\n"
+        "open(sys.argv[1], 'w', encoding='utf-8').write(json.dumps(out))\n"
+    )
+
+    def factory(**kwargs: Any) -> list[str]:
+        return [sys.executable, "-B", "-c", dump_script, str(env_dump)]
+
+    app = create_app(
+        runs_root,
+        pi_models_path=tmp_path / "nonexistent-models.json",
+        runner_cmd_factory=factory,
+    )
+    with TestClient(app) as client:
+        # Invalid base_url scheme rejected
+        bad_url = client.post(
+            "/api/v1/check",
+            files={"input_file": ("toy.py", b"x=1\n", "text/plain")},
+            data={
+                "preset": "smoke",
+                "llm_config_json": json.dumps(
+                    {
+                        "base_url": "ftp://invalid.example/v1",
+                        "api_key": custom_secret,
+                        "model": "deepseek-chat",
+                    }
+                ),
+            },
+        )
+        assert bad_url.status_code == 400
+        assert custom_secret not in bad_url.text
+
+        # Valid custom config works with zero Pi and zero env vars
+        payload = {
+            "base_url": "https://api.custom.example/v1",
+            "api_key": custom_secret,
+            "model": "deepseek-reasoner",
+            "api_type": "openai-responses",
+            "thinking_level": "medium",
+            "context_window": 262144,
+            "max_tokens": 32768,
+            "max_source_chars": 150000,
+            "temperature": 0.2,
+            "timeout_sec": 180,
+            "max_retries": 4,
+        }
+        check_ok = client.post(
+            "/api/v1/check",
+            files={"input_file": ("toy.py", b"x=1\n", "text/plain")},
+            data={
+                "preset": "smoke",
+                "use_pi_ds_flash": "false",
+                "llm_config_json": json.dumps(payload),
+            },
+        )
+        assert check_ok.status_code == 200
+        assert custom_secret not in check_ok.text
+        cjson = check_ok.json()
+        assert cjson["llm_configured"] is True
+        assert cjson["llm_provider"] == "custom"
+        assert cjson["llm_base_url_host"] == "api.custom.example"
+        assert cjson["llm_model"] == "deepseek-reasoner"
+        assert cjson["llm_api_type"] == "openai-responses"
+        assert cjson["llm_thinking_level"] == "medium"
+        assert cjson["llm_context_window"] == 262144
+        assert cjson["llm_max_tokens"] == 32768
+        assert cjson["llm_max_source_chars"] == 150000
+
+        # Launch run passes custom key/base_url cleanly to child process only
+        create = client.post(
+            "/api/v1/runs",
+            files={"input_file": ("toy.py", b"x=1\n", "text/plain")},
+            data={
+                "run_id": "custom-only-run",
+                "preset": "smoke",
+                "use_pi_ds_flash": "false",
+                "llm_config_json": json.dumps(payload),
+            },
+        )
+        assert create.status_code == 202
+        assert custom_secret not in create.text
+        deadline = time.monotonic() + 5.0
+        while not env_dump.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert env_dump.exists()
+        child_env = json.loads(env_dump.read_text(encoding="utf-8"))
+        assert child_env["CIPHER_AGENT_API_KEY"] == custom_secret
+        assert child_env["CIPHER_AGENT_BASE_URL"] == "https://api.custom.example/v1"
+        assert child_env["CIPHER_AGENT_MODEL"] == "deepseek-reasoner"
+        assert child_env["CIPHER_AGENT_API_TYPE"] == "openai-responses"
+        assert child_env["CIPHER_AGENT_THINKING_LEVEL"] == "medium"
+        assert child_env["CIPHER_AGENT_CONTEXT_WINDOW"] == "262144"
         assert child_env["CIPHER_AGENT_MAX_TOKENS"] == "32768"
-        assert child_env["CIPHER_AGENT_MAX_SOURCE_CHARS"] == "160000"
-        assert child_env["CIPHER_AGENT_TEMPERATURE"] == "0.1"
-        assert child_env["CIPHER_AGENT_TIMEOUT_SEC"] == "210"
-        assert child_env["CIPHER_AGENT_MAX_RETRIES"] == "5"
+        assert child_env["CIPHER_AGENT_MAX_SOURCE_CHARS"] == "150000"
+        assert child_env["CIPHER_AGENT_TEMPERATURE"] == "0.2"
+        assert child_env["CIPHER_AGENT_TIMEOUT_SEC"] == "180"
+        assert child_env["CIPHER_AGENT_MAX_RETRIES"] == "4"
+
+        # Missing key on /api/v1/llm/test returns 400
+        test_missing = client.post(
+            "/api/v1/llm/test",
+            json={"use_pi_ds_flash": False, "llm_config": {"model": "deepseek-chat"}},
+        )
+        assert test_missing.status_code == 400

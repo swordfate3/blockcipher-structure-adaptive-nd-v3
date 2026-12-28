@@ -52,26 +52,33 @@ cd /home/fate/gitproject/blockcipher-structure-adaptive-nd-v3/.worktrees/innovat
 
 ## 二、LLM 模型、思考等级与上下文窗口配置
 
-支持两种认证来源（密钥严格留在后端内存与子进程环境变量中，绝不下发浏览器或写入运行产物）：
+支持三种方式，完全不依赖 Pi（密钥仅留在本机浏览器或后端内存与子进程环境变量中，不写入运行产物）：
 
-1. **方式 A：本机 Pi 模型目录接入（`~/.pi/agent/models.json`）**
-   - 后端自动扫描 `~/.pi/agent/models.json` 中全部 `openai-completions` 兼容模型（例如 `subopenai/deepseek-flash`、`subopenai/glm`、`subopenai/minimax`、`subopencode/deepseek-flash` 等），自动带出各模型的 `contextWindow`、`maxTokens` 与 `thinkingLevelMap`。
-   - 当未设置 `CIPHER_AGENT_API_KEY` 时，「新建分析」页面会自动默认勾选 **“使用本机 Pi 模型配置（models.json）”**，并可在「模型与推理配置」卡片中选择模型、思考等级（`off / minimal / low / medium / high / xhigh / max`，不支持的等级自动禁用并显示实际映射值）、上下文窗口（`128K / 256K / 512K / 1M` 或自定义 token 数）、最大输出 token、文档提取字符上限、温度、超时与瞬时 5xx 重试次数。
+1. **方式 A：前端工作台直接自定义配置（默认，不依赖 Pi）**
+   - 打开 Web「新建分析」页的 **「模型与推理配置」** 卡片，默认即为「自定义配置」模式，可直接填写：
+     - **接口地址（Base URL）**（如 `https://api.deepseek.com/v1`、`https://api.openai.com/v1` 或任意 OpenAI 兼容中转地址）
+     - **API Key**（支持显示/隐藏，可选保存在本机浏览器 `localStorage`）
+     - **模型 ID** 与 **接口协议**（`openai-completions` / `openai-responses`）
+     - **思考等级**（`默认 / off / minimal / low / medium / high / xhigh / max`）
+     - **上下文窗口**（`64K / 128K / 256K / 512K / 1M` 或自定义 token 数）、**最大输出 Token**、**文档提取字符上限**、**采样温度**、**超时秒数**与**瞬时 5xx 重试次数**
+   - 支持**保存/切换/删除多套自定义方案**，并提供「**测试接口连接**」按钮（`POST /api/v1/llm/test`）在启动任务前几秒内验证连通性。
 2. **方式 B：标准 OpenAI 兼容环境变量**
    ```bash
    export CIPHER_AGENT_API_KEY="sk-..."
    export CIPHER_AGENT_BASE_URL="https://api.deepseek.com/v1"
    export CIPHER_AGENT_MODEL="deepseek-chat"
-   export CIPHER_AGENT_THINKING_LEVEL="low"        # 可选: off/minimal/low/medium/high/xhigh/max
-   export CIPHER_AGENT_CONTEXT_WINDOW="1048576"    # 可选: 上下文窗口(tokens)，自动联动长文档提取上限
-   export CIPHER_AGENT_MAX_TOKENS="32000"          # 可选: 最大输出 tokens
-   export CIPHER_AGENT_MAX_SOURCE_CHARS="200000"   # 可选: 覆盖文档提取最大字符数（默认 80K，按窗口自动扩展最高 400K）
-   export CIPHER_AGENT_TEMPERATURE="0.0"           # 可选: 采样温度
-   export CIPHER_AGENT_TIMEOUT_SEC="240"           # 可选: 单次请求超时(秒)
-   export CIPHER_AGENT_MAX_RETRIES="3"             # 可选: 瞬时 429/5xx 指数退避重试次数
+   export CIPHER_AGENT_API_TYPE="openai-completions" # 或 openai-responses
+   export CIPHER_AGENT_THINKING_LEVEL="low"          # 可选: off/minimal/low/medium/high/xhigh/max
+   export CIPHER_AGENT_CONTEXT_WINDOW="131072"       # 可选: 上下文窗口(tokens)
+   export CIPHER_AGENT_MAX_TOKENS="16384"            # 可选: 最大输出 tokens
+   export CIPHER_AGENT_MAX_SOURCE_CHARS="200000"     # 可选: 覆盖文档提取字符上限
+   export CIPHER_AGENT_TEMPERATURE="0.0"             # 可选: 采样温度
+   export CIPHER_AGENT_TIMEOUT_SEC="240"             # 可选: 单次请求超时(秒)
+   export CIPHER_AGENT_MAX_RETRIES="3"               # 可选: 瞬时 429/5xx 指数退避重试次数
    ./start-web.sh
    ```
-   > 若宿主机启用了本地代理且接入 `swordfate.cn`，建议先执行 `export NO_PROXY="${NO_PROXY:+$NO_PROXY,}swordfate.cn,.swordfate.cn"` 以减少代理层 502。
+3. **方式 C：本机 Pi 配置（可选）**
+   - 若本机存在 `~/.pi/agent/models.json`，也可在卡片顶部切换至「本机 Pi 配置（可选）」直接复用已有模型目录。
 
 ---
 

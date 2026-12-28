@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import ValidationError
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
-from cipher_agent.llm.client import LLMConfig
+from cipher_agent.llm.client import GuardedLLMClient, LLMConfig, LLMInvocationError
 from cipher_agent.schemas.cipher_spec import KatVector, validate_hex_string
 from cipher_agent.schemas.experiment import BudgetPolicy
 from cipher_agent.web import reader
@@ -37,6 +37,8 @@ from cipher_agent.web.schemas import (
     CheckResponse,
     CreateRunResponse,
     HealthResponse,
+    LLMTestRequest,
+    LLMTestResponse,
     PendingInterrupt,
     ReportResponse,
     ResumeRequest,
@@ -548,6 +550,65 @@ def create_app(
         )
 
     # ------------------------------------------------------------------
+    # LLM connectivity probe (no files written, secret-safe)
+    # ------------------------------------------------------------------
+    @app.post("/api/v1/llm/test", response_model=LLMTestResponse)
+    def post_test_llm(body: LLMTestRequest) -> LLMTestResponse:
+        from urllib.parse import urlparse
+
+        if body.llm_config.api_key:
+            manager._remember_secret(body.llm_config.api_key)
+        try:
+            cfg = manager.build_llm_config(
+                use_pi_ds_flash=body.use_pi_ds_flash,
+                llm_options=body.llm_config,
+            )
+        except (ValueError, JobConfigError) as exc:
+            raise _error(400, manager.redact(str(exc))) from exc
+
+        probe_timeout = min(cfg.timeout_sec, 45.0)
+        probe_max_tokens = min(cfg.max_tokens, 64) if cfg.max_tokens is not None else 64
+        probe_cfg = cfg.model_copy(
+            update={
+                "timeout_sec": probe_timeout,
+                "max_retries": 0,
+                "max_tokens": probe_max_tokens,
+            }
+        )
+        host = urlparse(probe_cfg.base_url).netloc if probe_cfg.base_url else None
+        effort = probe_cfg.resolved_reasoning_effort()
+        client = GuardedLLMClient(config=probe_cfg, max_calls=1)
+        started = time.monotonic()
+        try:
+            reply = client.invoke_text(
+                [{"role": "user", "content": "Reply with OK only."}]
+            )
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            preview = manager.redact(" ".join(reply.split())[:120])
+            return LLMTestResponse(
+                ok=True,
+                model=probe_cfg.model,
+                api_type=probe_cfg.api_type,
+                base_url_host=host or None,
+                thinking_level=probe_cfg.thinking_level,
+                reasoning_effort=effort,
+                latency_ms=elapsed_ms,
+                reply_preview=preview,
+            )
+        except LLMInvocationError as exc:
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            return LLMTestResponse(
+                ok=False,
+                model=probe_cfg.model,
+                api_type=probe_cfg.api_type,
+                base_url_host=host or None,
+                thinking_level=probe_cfg.thinking_level,
+                reasoning_effort=effort,
+                latency_ms=elapsed_ms,
+                error=manager.redact(str(exc)),
+            )
+
+    # ------------------------------------------------------------------
     # Preflight and job submission
     # ------------------------------------------------------------------
     @app.post("/api/v1/check", response_model=CheckResponse)
@@ -590,6 +651,7 @@ def create_app(
             llm_configured=llm_configured,
             llm_model=str(llm_preview["model"]),
             llm_provider=llm_preview.get("provider"),
+            llm_base_url_host=llm_preview.get("base_url_host"),
             llm_api_type=llm_preview.get("api_type"),
             llm_thinking_level=llm_preview.get("thinking_level"),
             llm_reasoning_effort=llm_preview.get("reasoning_effort"),

@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from cipher_agent.llm.client import THINKING_LEVELS, ApiType, LLMConfig
 from cipher_agent.web.schemas import PiModelInfo, WebLLMOptions
@@ -444,6 +445,8 @@ class JobManager:
     ) -> tuple[bool, dict[str, Any]]:
         """Validate and resolve effective non-secret LLM settings for preflight."""
         opts = llm_options or WebLLMOptions()
+        if opts.api_key:
+            self._remember_secret(opts.api_key)
         use_pi = bool(use_pi_ds_flash or opts.provider is not None)
         if use_pi:
             provider_name = opts.provider or "subopenai"
@@ -454,6 +457,8 @@ class JobManager:
                 return False, {
                     "provider": provider_name,
                     "model": opts.model or "deepseek-flash",
+                    "api_type": opts.api_type or "openai-completions",
+                    "base_url_host": urlparse(opts.base_url).netloc if opts.base_url else None,
                     "thinking_level": opts.thinking_level,
                     "reasoning_effort": None,
                     "context_window": opts.context_window,
@@ -472,6 +477,7 @@ class JobManager:
                 "model": cfg.model,
                 "api_type": cfg.api_type,
                 "base_url": base_url,
+                "base_url_host": urlparse(cfg.base_url).netloc if cfg.base_url else None,
                 "thinking_level": cfg.thinking_level,
                 "reasoning_effort": cfg.resolved_reasoning_effort(),
                 "context_window": cfg.context_window,
@@ -480,9 +486,13 @@ class JobManager:
                 "timeout_sec": cfg.timeout_sec,
                 "max_retries": cfg.max_retries,
             }
-        env_configured = bool(os.environ.get("CIPHER_AGENT_API_KEY"))
+        has_key = bool(opts.api_key or os.environ.get("CIPHER_AGENT_API_KEY"))
         base_cfg = LLMConfig.from_env()
         merged = base_cfg.model_dump()
+        if opts.api_key is not None:
+            merged["api_key"] = opts.api_key
+        if opts.base_url is not None:
+            merged["base_url"] = opts.base_url
         if opts.model is not None:
             merged["model"] = opts.model
         if opts.api_type is not None:
@@ -503,11 +513,12 @@ class JobManager:
         if opts.max_retries is not None:
             merged["max_retries"] = opts.max_retries
         cfg = LLMConfig.model_validate(merged)
-        return env_configured, {
-            "provider": None,
+        return has_key, {
+            "provider": "custom" if (opts.api_key or opts.base_url) else None,
             "model": cfg.model,
             "api_type": cfg.api_type,
             "base_url": cfg.base_url,
+            "base_url_host": urlparse(cfg.base_url).netloc if cfg.base_url else None,
             "thinking_level": cfg.thinking_level,
             "reasoning_effort": cfg.resolved_reasoning_effort(),
             "context_window": cfg.context_window,
@@ -516,6 +527,25 @@ class JobManager:
             "timeout_sec": cfg.timeout_sec,
             "max_retries": cfg.max_retries,
         }
+
+    def build_llm_config(
+        self,
+        *,
+        use_pi_ds_flash: bool,
+        llm_options: WebLLMOptions | None = None,
+    ) -> LLMConfig:
+        """Build a validated LLMConfig for direct connectivity testing."""
+        env_map, _, _ = self._build_child_env(
+            use_pi_ds_flash=use_pi_ds_flash,
+            llm_options=llm_options,
+        )
+        cfg = LLMConfig.from_env(env_map)
+        if not cfg.api_key:
+            raise JobConfigError(
+                "请先在「模型与推理配置」填写 API Key，"
+                "或配置宿主机 CIPHER_AGENT_API_KEY 环境变量"
+            )
+        return cfg
 
     def _build_child_env(
         self,
@@ -527,10 +557,15 @@ class JobManager:
         secrets_list = list(self._refresh_secrets())
         env = os.environ.copy()
         opts = llm_options or WebLLMOptions()
+        if opts.api_key:
+            self._remember_secret(opts.api_key)
+            if opts.api_key not in secrets_list:
+                secrets_list.append(opts.api_key)
         use_pi_env = bool(use_pi_ds_flash or opts.provider is not None)
         if (
             not use_pi_env
             and allow_pi_fallback
+            and not opts.api_key
             and not env.get("CIPHER_AGENT_API_KEY")
         ):
             try:
@@ -557,8 +592,9 @@ class JobManager:
 
             matched = self._find_pi_model(provider_name, model_id)
             env["CIPHER_AGENT_API_KEY"] = api_key
-            if base_url:
-                env["CIPHER_AGENT_BASE_URL"] = base_url
+            effective_base = opts.base_url or base_url
+            if effective_base:
+                env["CIPHER_AGENT_BASE_URL"] = effective_base
             else:
                 env.pop("CIPHER_AGENT_BASE_URL", None)
             env["CIPHER_AGENT_MODEL"] = model_id
@@ -622,10 +658,14 @@ class JobManager:
                 secrets_list.append(api_key)
             self._remember_secret(api_key)
         else:
+            if opts.api_key is not None:
+                env["CIPHER_AGENT_API_KEY"] = opts.api_key
+            if opts.base_url is not None:
+                env["CIPHER_AGENT_BASE_URL"] = opts.base_url
             if self._runner_cmd_factory is None and not env.get("CIPHER_AGENT_API_KEY"):
                 raise JobConfigError(
-                    "CIPHER_AGENT_API_KEY is not configured; enable use_pi_ds_flash "
-                    "or configure CIPHER_AGENT_API_KEY"
+                    "请先在「模型与推理配置」填写 API Key，"
+                    "或配置宿主机 CIPHER_AGENT_API_KEY 环境变量"
                 )
             if env.get("CIPHER_AGENT_API_KEY"):
                 self._remember_secret(env["CIPHER_AGENT_API_KEY"])

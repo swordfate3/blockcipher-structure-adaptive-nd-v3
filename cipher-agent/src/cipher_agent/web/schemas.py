@@ -32,6 +32,8 @@ class WebLLMOptions(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     provider: str | None = None
+    base_url: str | None = None
+    api_key: str | None = Field(default=None, repr=False)
     model: str | None = None
     api_type: ApiType | None = None
     thinking_level: ThinkingLevel | None = None
@@ -42,7 +44,7 @@ class WebLLMOptions(BaseModel):
     timeout_sec: float | None = Field(default=None, gt=0.0, le=3600.0)
     max_retries: int | None = Field(default=None, ge=0, le=10)
 
-    @field_validator("provider", "model", mode="before")
+    @field_validator("provider", "base_url", "api_key", "model", mode="before")
     @classmethod
     def _strip_optional_str(cls, value: object) -> object:
         if value is None:
@@ -50,6 +52,18 @@ class WebLLMOptions(BaseModel):
         if isinstance(value, str):
             cleaned = value.strip()
             return cleaned or None
+        return value
+
+    @field_validator("base_url")
+    @classmethod
+    def _validate_base_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        from urllib.parse import urlparse
+
+        parsed = urlparse(value)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("base_url must be a valid http:// or https:// URL")
         return value
 
     @field_validator("thinking_level", mode="before")
@@ -150,6 +164,7 @@ class CheckResponse(BaseModel):
     llm_configured: bool
     llm_model: str
     llm_provider: str | None = None
+    llm_base_url_host: str | None = None
     llm_api_type: str | None = None
     llm_thinking_level: str | None = None
     llm_reasoning_effort: str | None = None
@@ -158,6 +173,31 @@ class CheckResponse(BaseModel):
     llm_max_source_chars: int | None = None
     llm_timeout_sec: float | None = None
     llm_max_retries: int | None = None
+
+
+class LLMTestRequest(BaseModel):
+    """Request payload for testing custom/env/Pi LLM connectivity."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    use_pi_ds_flash: bool = False
+    llm_config: WebLLMOptions = Field(default_factory=WebLLMOptions)
+
+
+class LLMTestResponse(BaseModel):
+    """Sanitized result of a lightweight LLM connectivity test."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ok: bool
+    model: str
+    api_type: str
+    base_url_host: str | None = None
+    thinking_level: str | None = None
+    reasoning_effort: str | None = None
+    latency_ms: int
+    reply_preview: str = ""
+    error: str | None = None
 
 
 class CreateRunResponse(BaseModel):
