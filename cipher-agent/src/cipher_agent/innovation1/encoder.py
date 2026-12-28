@@ -168,16 +168,86 @@ def encode_bits(
     elif kind == "R3_derived":
         grid = _require_word_grid(rep)
         rows, cols = grid
-        base = _encode_fold(c0, c1, grid)
-        if derived_fn is None:
-            derived = torch.zeros(
-                (batch, 1, cols), dtype=torch.float32, device=bits.device
+        gpd_mode = rep.gpd_mode
+        params = rep.gpd_params or {}
+        if gpd_mode == "arx_keyless_word_unmix":
+            word_a = int(params.get("word_a", 0))
+            word_b = int(params.get("word_b", 1))
+            replace_word = int(params.get("replace_word", word_b))
+            roll_shift = int(params.get("roll_shift", 0))
+            c_words = _fold_words(c0, grid)
+            cp_words = _fold_words(c1, grid)
+            unmixed_c = torch.roll(
+                _soft_xor(c_words[:, word_a, :], c_words[:, word_b, :]),
+                shifts=roll_shift,
+                dims=-1,
             )
+            unmixed_cp = torch.roll(
+                _soft_xor(cp_words[:, word_a, :], cp_words[:, word_b, :]),
+                shifts=roll_shift,
+                dims=-1,
+            )
+            new_c = torch.stack(
+                tuple(
+                    unmixed_c if idx == replace_word else c_words[:, idx, :]
+                    for idx in range(rows)
+                ),
+                dim=1,
+            )
+            new_cp = torch.stack(
+                tuple(
+                    unmixed_cp if idx == replace_word else cp_words[:, idx, :]
+                    for idx in range(rows)
+                ),
+                dim=1,
+            )
+            d_words = _soft_xor(new_c, new_cp)
+            encoded = torch.cat((new_c, new_cp, d_words), dim=1)
+        elif gpd_mode == "zero_key_linear_unmix":
+            if derived_fn is not None:
+                unmixed_bits = derived_fn(bits).to(dtype=torch.float32, device=bits.device)
+                if unmixed_bits.shape != bits.shape:
+                    raise ValueError(
+                        "zero_key_linear_unmix derived_fn must return shape matching bits"
+                    )
+                encoded = _encode_fold(
+                    unmixed_bits[:, 0, 0], unmixed_bits[:, 0, 1], grid
+                )
+            else:
+                encoded = _encode_fold(c0, c1, grid)
         else:
-            derived = _normalize_derived(
-                derived_fn(bits), batch=batch, cols=cols, device=bits.device
-            )
-        encoded = torch.cat((base, derived), dim=1)
+            base = _encode_fold(c0, c1, grid)
+            if derived_fn is not None:
+                derived = _normalize_derived(
+                    derived_fn(bits), batch=batch, cols=cols, device=bits.device
+                )
+            elif gpd_mode == "feistel_branch_xor":
+                branch = int(params.get("branch", 0))
+                c_words = _fold_words(c0, grid)
+                cp_words = _fold_words(c1, grid)
+                derived = _soft_xor(
+                    c_words[:, branch, :], cp_words[:, branch, :]
+                ).unsqueeze(1)
+            elif gpd_mode == "feistel_round_diff":
+                upd_word = int(params.get("upd_word", 0))
+                c_words = _fold_words(c0, grid)
+                cp_words = _fold_words(c1, grid)
+                derived = _soft_xor(
+                    c_words[:, upd_word, :], cp_words[:, upd_word, :]
+                ).unsqueeze(1)
+            elif rep.derived_channel_expr == "C_left ^ C'_left":
+                c_words = _fold_words(c0, grid)
+                cp_words = _fold_words(c1, grid)
+                derived = _soft_xor(c_words[:, 0, :], cp_words[:, 0, :]).unsqueeze(1)
+            elif rep.derived_channel_expr == "C_right ^ C'_right" and rows >= 2:
+                c_words = _fold_words(c0, grid)
+                cp_words = _fold_words(c1, grid)
+                derived = _soft_xor(c_words[:, 1, :], cp_words[:, 1, :]).unsqueeze(1)
+            else:
+                derived = torch.zeros(
+                    (batch, 1, cols), dtype=torch.float32, device=bits.device
+                )
+            encoded = torch.cat((base, derived), dim=1)
     else:
         raise ValueError(f"unsupported representation kind: {kind!r}")
 

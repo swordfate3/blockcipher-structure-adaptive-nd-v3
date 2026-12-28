@@ -287,7 +287,34 @@ def _detect_permutation(
     return None
 
 
-def trace_final_round_topology(
+def _compute_word_update_density(
+    freq: np.ndarray,
+    word_grid: tuple[int, int] | None,
+) -> float | None:
+    """Fraction of output words driven by multi-bit mixing in the final round.
+
+    A pure wire-copy / passthrough word has every output bit driven by at most
+    one input bit (no nonlinear or multi-input mixing). An updated word has at
+    least one output bit driven by >= 2 distinct input bits above threshold.
+    """
+    if word_grid is None:
+        return None
+    rows, width = word_grid
+    if rows < 1 or width < 1 or rows * width != int(freq.shape[1]):
+        return None
+    updated = 0
+    for word_idx in range(rows):
+        start = word_idx * width
+        end = start + width
+        word_cols = freq[:, start:end]
+        # Count distinct input bits strongly driving each output bit in this word.
+        drivers_per_out = np.count_nonzero(word_cols >= _COUPLING_THRESHOLD, axis=0)
+        if int(drivers_per_out.max(initial=0)) >= 2:
+            updated += 1
+    return float(updated / rows)
+
+
+def trace_final_round_topology_detailed(
     cipher_module: Any,
     spec: CipherSpecIR,
     *,
@@ -299,8 +326,9 @@ def trace_final_round_topology(
     tuple[int, int] | None,
     list[int] | None,
     list[int] | None,
+    float | None,
 ]:
-    """Deterministically trace final-round bit couplings of ``cipher_module``."""
+    """Deterministically trace final-round bit couplings and word update density."""
 
     if probe_samples < 1:
         raise ValueError("probe_samples must be positive")
@@ -361,4 +389,29 @@ def trace_final_round_topology(
         word_grid,
         rotations,
     )
-    return coupling_pairs, word_grid, rotations, permutation
+    update_density = _compute_word_update_density(freq, word_grid)
+    return coupling_pairs, word_grid, rotations, permutation, update_density
+
+
+def trace_final_round_topology(
+    cipher_module: Any,
+    spec: CipherSpecIR,
+    *,
+    target_rounds: int | None = None,
+    probe_samples: int = 32,
+    seed: int = 17,
+) -> tuple[
+    list[tuple[int, int]],
+    tuple[int, int] | None,
+    list[int] | None,
+    list[int] | None,
+]:
+    """Deterministically trace final-round bit couplings of ``cipher_module``."""
+    pairs, grid, rotations, permutation, _ = trace_final_round_topology_detailed(
+        cipher_module,
+        spec,
+        target_rounds=target_rounds,
+        probe_samples=probe_samples,
+        seed=seed,
+    )
+    return pairs, grid, rotations, permutation

@@ -120,6 +120,8 @@ export interface RepresentationSpec {
   inverse_word_rotations: number[] | null;
   derived_channel_expr: string | null;
   derived_key_invariant: boolean;
+  gpd_mode?: string;
+  gpd_params?: Record<string, number> | null;
   cov_score: CovScore | null;
   rationale: string;
 }
@@ -131,6 +133,11 @@ export interface TopologyDiagnosis {
   detected_word_rotations: number[] | null;
   detected_permutation: number[] | null;
   feistel_derived_verified: boolean;
+  final_round_update_density?: number | null;
+  stop_boundary?: string;
+  stop_boundary_reason?: string;
+  stage1_representation?: string | null;
+  stage2_representation?: string | null;
   candidates: RepresentationSpec[];
   selected_representation: string;
 }

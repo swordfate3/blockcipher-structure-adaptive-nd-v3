@@ -945,11 +945,30 @@ export default function ResultsDashboardView({
                       {topology.selected_representation}
                     </div>
                     <div className="stat-sub">
-                      feistel_derived_verified=
-                      {boolLabel(topology.feistel_derived_verified)}
+                      {topology.final_round_update_density !== undefined &&
+                      topology.final_round_update_density !== null
+                        ? `更新密度 ${(topology.final_round_update_density * 100).toFixed(0)}% · `
+                        : ""}
+                      止步：{topology.stop_boundary ?? "none"}
                     </div>
                   </div>
                 </div>
+                {topology.stop_boundary_reason ? (
+                  <div className="notice-box" style={{ marginBottom: 12 }}>
+                    <Info size={14} className="icon" />
+                    <span>
+                      <strong>边界判定：</strong>
+                      {topology.stop_boundary_reason}
+                      {topology.stage1_representation
+                        ? `（一级：${topology.stage1_representation}${
+                            topology.stage2_representation
+                              ? ` · 二级：${topology.stage2_representation}`
+                              : ""
+                          }）`
+                        : ""}
+                    </span>
+                  </div>
+                ) : null}
 
                 <div className="table-wrap">
                   <table className="data-table">

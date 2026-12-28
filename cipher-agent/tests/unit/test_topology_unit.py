@@ -569,3 +569,229 @@ def test_topology_imports_without_torch() -> None:
     )
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.strip() == "False"
+
+
+_RECTANGLE_MODULE_SOURCE = '''\
+from __future__ import annotations
+import numpy as np
+
+_SBOX = np.array([6, 5, 12, 10, 1, 14, 7, 9, 11, 0, 3, 13, 8, 15, 4, 2], dtype=np.uint8)
+_ROW_SHIFTS = (0, 1, 12, 13)
+
+
+def expand_key(master_key: bytes, total_rounds: int) -> list[int]:
+    val = int.from_bytes(master_key, "big")
+    out: list[int] = []
+    for r in range(total_rounds):
+        val = ((val << 11) | (val >> 53)) & ((1 << 64) - 1)
+        val = (val + 0x9E3779B97F4A7C15 + r) & ((1 << 64) - 1)
+        out.append(val)
+    return out
+
+
+def encrypt_round(state: np.ndarray, round_key: object, round_idx: int) -> np.ndarray:
+    arr = np.asarray(state, dtype=np.uint8)
+    n = arr.shape[0]
+    rk = int(round_key) & ((1 << 64) - 1)
+    rk_bits = np.array([(rk >> (63 - i)) & 1 for i in range(64)], dtype=np.uint8)
+    x = (arr ^ rk_bits).reshape(n, 4, 16)
+    col = (x[:, 0, :] << 3) | (x[:, 1, :] << 2) | (x[:, 2, :] << 1) | x[:, 3, :]
+    sub = _SBOX[col]
+    y = np.stack([(sub >> 3) & 1, (sub >> 2) & 1, (sub >> 1) & 1, sub & 1], axis=1)
+    out = np.stack([np.roll(y[:, row, :], -_ROW_SHIFTS[row], axis=1) for row in range(4)], axis=1)
+    return out.reshape(n, 64).astype(np.uint8)
+'''
+
+_SIMON32_MODULE_SOURCE = '''\
+from __future__ import annotations
+import numpy as np
+
+
+def expand_key(master_key: bytes, total_rounds: int) -> list[int]:
+    val = int.from_bytes(master_key, "big")
+    out: list[int] = []
+    for r in range(total_rounds):
+        val = ((val << 5) | (val >> 59)) & ((1 << 64) - 1)
+        out.append((val ^ (r * 0x9E37)) & 0xFFFF)
+    return out
+
+
+def encrypt_round(state: np.ndarray, round_key: object, round_idx: int) -> np.ndarray:
+    arr = np.asarray(state, dtype=np.uint8)
+    left = arr[:, :16]
+    right = arr[:, 16:]
+    rk = int(round_key) & 0xFFFF
+    rk_bits = np.array([(rk >> (15 - i)) & 1 for i in range(16)], dtype=np.uint8)
+    f = (np.roll(left, -1, axis=1) & np.roll(left, -8, axis=1)) ^ np.roll(left, -2, axis=1)
+    new_left = right ^ f ^ rk_bits
+    return np.concatenate((new_left, left), axis=1).astype(np.uint8)
+'''
+
+_SPECK64_MODULE_SOURCE = '''\
+from __future__ import annotations
+import numpy as np
+
+
+def _bits_to_u32(bits: np.ndarray) -> np.ndarray:
+    packed = np.packbits(bits, axis=1, bitorder="big")
+    return packed.view(">u4").reshape(-1).astype(np.uint64)
+
+
+def _u32_to_bits(vals: np.ndarray) -> np.ndarray:
+    be = vals.astype(">u4").view(np.uint8).reshape(-1, 4)
+    return np.unpackbits(be, axis=1, bitorder="big").astype(np.uint8)
+
+
+def expand_key(master_key: bytes, total_rounds: int) -> list[int]:
+    val = int.from_bytes(master_key, "big")
+    out: list[int] = []
+    for r in range(total_rounds):
+        val = ((val << 9) | (val >> 119)) & ((1 << 128) - 1)
+        out.append((val + r * 0x9E3779B9) & 0xFFFFFFFF)
+    return out
+
+
+def encrypt_round(state: np.ndarray, round_key: object, round_idx: int) -> np.ndarray:
+    arr = np.asarray(state, dtype=np.uint8)
+    x = _bits_to_u32(arr[:, :32])
+    y = _bits_to_u32(arr[:, 32:])
+    rk = np.uint64(int(round_key) & 0xFFFFFFFF)
+    x_ror8 = ((x >> 8) | (x << 24)) & 0xFFFFFFFF
+    x_new = ((x_ror8 + y) & 0xFFFFFFFF) ^ rk
+    y_rol3 = ((y << 3) | (y >> 29)) & 0xFFFFFFFF
+    y_new = y_rol3 ^ x_new
+    return np.concatenate((_u32_to_bits(x_new), _u32_to_bits(y_new)), axis=1)
+'''
+
+_CHAM64_MODULE_SOURCE = '''\
+from __future__ import annotations
+import numpy as np
+
+
+def _bits_to_words(bits: np.ndarray) -> np.ndarray:
+    packed = np.packbits(np.asarray(bits, dtype=np.uint8), axis=1, bitorder="big")
+    return packed.view(">u2").astype(np.uint32)
+
+
+def _words_to_bits(words: np.ndarray) -> np.ndarray:
+    be = np.asarray(words, dtype=">u2").view(np.uint8)
+    return np.unpackbits(be, axis=1, bitorder="big").astype(np.uint8)
+
+
+def expand_key(master_key: bytes, total_rounds: int) -> list[int]:
+    val = int.from_bytes(master_key, "big")
+    return [((val >> ((r % 8) * 16)) ^ (r * 0x1337)) & 0xFFFF for r in range(total_rounds)]
+
+
+def encrypt_round(state: np.ndarray, round_key: object, round_idx: int) -> np.ndarray:
+    w = _bits_to_words(state)
+    rk = np.uint32(int(round_key) & 0xFFFF)
+    alpha, beta = (1, 8) if (round_idx % 2 == 0) else (8, 1)
+    x0 = w[:, 0] ^ np.uint32(round_idx & 0xFFFF)
+    x1_rot = ((w[:, 1] << alpha) | (w[:, 1] >> (16 - alpha))) & 0xFFFF
+    s = (x0 + (x1_rot ^ rk)) & 0xFFFF
+    tail = ((s << beta) | (s >> (16 - beta))) & 0xFFFF
+    out = np.empty_like(w)
+    out[:, :3] = w[:, 1:]
+    out[:, 3] = tail
+    return _words_to_bits(out.astype(np.uint16))
+'''
+
+
+def test_seven_topology_categories_stage2_gpd_and_stop_boundaries(
+    tmp_path: Path,
+) -> None:
+    # Category 3: RECTANGLE-64 (4x16 row-shifted bit-slice SPN -> R2_rot_fold, Cov_k1=1.0)
+    rect_path = tmp_path / "rectangle64.py"
+    rect_path.write_text(_RECTANGLE_MODULE_SOURCE, encoding="utf-8")
+    rect_spec = _make_spec(
+        name="RECTANGLE-64",
+        family="SPN",
+        block_bits=64,
+        key_bits=64,
+        total_rounds=25,
+        num_words=4,
+        word_bits=16,
+        has_word_rotations=True,
+        word_rotations=[0, 1, 12, 13],
+    )
+    rect_diag = diagnose_and_plan_representations(_artifact(rect_spec, rect_path))
+    assert rect_diag.detected_word_grid == (4, 16)
+    assert rect_diag.detected_word_rotations == [0, 1, -4, -3]
+    assert rect_diag.final_round_update_density == 1.0
+    assert rect_diag.selected_representation == "R2_rot_fold"
+    assert rect_diag.stop_boundary == "keyed_stage1_only"
+    rect_sel = next(c for c in rect_diag.candidates if c.name == "R2_rot_fold")
+    assert rect_sel.cov_score is not None and rect_sel.cov_score.cov_k1 == 1.0
+
+    # Category 4: SIMON-32/64 (external-XOR Feistel -> Stage-2 feistel_round_diff)
+    simon_path = tmp_path / "simon32.py"
+    simon_path.write_text(_SIMON32_MODULE_SOURCE, encoding="utf-8")
+    simon_spec = _make_spec(
+        name="SIMON-32/64",
+        family="Feistel",
+        block_bits=32,
+        key_bits=64,
+        total_rounds=32,
+        num_words=2,
+        word_bits=16,
+        feistel_like=True,
+    )
+    simon_diag = diagnose_and_plan_representations(_artifact(simon_spec, simon_path))
+    assert simon_diag.feistel_derived_verified is True
+    assert simon_diag.stage1_representation in {"R2_fold", "R2_rot_fold"}
+    assert simon_diag.stage2_representation == "R3_derived"
+    assert simon_diag.selected_representation == "R3_derived"
+    assert simon_diag.stop_boundary == "none"
+    simon_r3 = next(c for c in simon_diag.candidates if c.name == "R3_derived")
+    assert simon_r3.gpd_mode == "feistel_round_diff"
+    assert simon_r3.channels == 7 and simon_r3.length == 16
+
+    # Category 5: SPECK-64/128 (keyless ARX word unmix -> iso-shape R3_derived)
+    speck_path = tmp_path / "speck64.py"
+    speck_path.write_text(_SPECK64_MODULE_SOURCE, encoding="utf-8")
+    speck_spec = _make_spec(
+        name="SPECK-64/128",
+        family="ARX",
+        block_bits=64,
+        key_bits=128,
+        total_rounds=27,
+        num_words=2,
+        word_bits=32,
+        has_word_rotations=True,
+        word_rotations=[8, 3],
+    )
+    speck_diag = diagnose_and_plan_representations(_artifact(speck_spec, speck_path))
+    assert speck_diag.final_round_update_density == 1.0
+    assert speck_diag.stage1_representation == "R2_fold"
+    assert speck_diag.stage2_representation == "R3_derived"
+    assert speck_diag.selected_representation == "R3_derived"
+    assert speck_diag.stop_boundary == "none"
+    speck_r3 = next(c for c in speck_diag.candidates if c.name == "R3_derived")
+    assert speck_r3.gpd_mode == "arx_keyless_word_unmix"
+    assert speck_r3.channels == 6 and speck_r3.length == 32
+    assert speck_r3.gpd_params is not None and speck_r3.gpd_params["roll_shift"] == 3
+
+    # Category 7: CHAM-64/128 (1/4 low update density -> stop at flat R0+)
+    cham_path = tmp_path / "cham64.py"
+    cham_path.write_text(_CHAM64_MODULE_SOURCE, encoding="utf-8")
+    cham_spec = _make_spec(
+        name="CHAM-64/128",
+        family="ARX",
+        block_bits=64,
+        key_bits=128,
+        total_rounds=80,
+        num_words=4,
+        word_bits=16,
+        has_word_rotations=True,
+        word_rotations=[1, 8],
+    )
+    cham_diag = diagnose_and_plan_representations(
+        _artifact(cham_spec, cham_path), target_rounds=25
+    )
+    assert cham_diag.detected_word_grid == (4, 16)
+    assert cham_diag.detected_word_rotations == [0, 0, 0, -7]
+    assert cham_diag.final_round_update_density == 0.25
+    assert cham_diag.stop_boundary == "low_update_density"
+    assert cham_diag.selected_representation == "R0+"
+    assert any(c.name == "R2_rot_fold" for c in cham_diag.candidates)

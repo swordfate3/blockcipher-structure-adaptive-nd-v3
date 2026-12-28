@@ -7,6 +7,19 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from cipher_agent.schemas.cipher_spec import validate_block_bits
 
 RepresentationKind = Literal["R0+", "R1_perm", "R2_fold", "R2_rot_fold", "R3_derived"]
+GpdMode = Literal[
+    "none",
+    "feistel_branch_xor",
+    "feistel_round_diff",
+    "arx_keyless_word_unmix",
+    "zero_key_linear_unmix",
+]
+StopBoundaryKind = Literal[
+    "none",
+    "no_gain_over_r0",
+    "low_update_density",
+    "keyed_stage1_only",
+]
 
 
 class CovScore(BaseModel):
@@ -32,6 +45,8 @@ class RepresentationSpec(BaseModel):
     inverse_word_rotations: list[int] | None = None
     derived_channel_expr: str | None = None
     derived_key_invariant: bool = False
+    gpd_mode: GpdMode = "none"
+    gpd_params: dict[str, int] | None = None
     cov_score: CovScore | None = None
     rationale: str = ""
 
@@ -81,6 +96,11 @@ class TopologyDiagnosis(BaseModel):
     detected_word_rotations: list[int] | None
     detected_permutation: list[int] | None
     feistel_derived_verified: bool
+    final_round_update_density: float | None = Field(default=None, ge=0.0, le=1.0)
+    stop_boundary: StopBoundaryKind = "none"
+    stop_boundary_reason: str = ""
+    stage1_representation: str | None = None
+    stage2_representation: str | None = None
     candidates: list[RepresentationSpec]
     selected_representation: str
 

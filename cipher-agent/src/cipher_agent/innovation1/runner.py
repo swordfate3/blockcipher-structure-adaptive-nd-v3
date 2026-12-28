@@ -8,9 +8,10 @@ import math
 import os
 import re
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import numpy as np
 import torch
@@ -26,7 +27,11 @@ from cipher_agent.innovation1.models import (
     FlexibleUnifiedRepMLP,
     FlexibleUnifiedRepResNet,
 )
-from cipher_agent.schemas.cipher_spec import VerifiedCipherArtifact, validate_hex_string
+from cipher_agent.schemas.cipher_spec import (
+    CipherSpecIR,
+    VerifiedCipherArtifact,
+    validate_hex_string,
+)
 from cipher_agent.schemas.experiment import (
     ArmResult,
     BudgetPolicy,
@@ -204,6 +209,90 @@ def _write_bytes_atomic(path: Path, data: bytes) -> None:
 class _ArmFit:
     arm_result: ArmResult
     test_correct: np.ndarray
+
+
+def _build_gpd_callable(
+    rep: RepresentationSpec,
+    cipher_module: Any,
+    spec: CipherSpecIR,
+    selected_rounds: int,
+) -> Callable[[Tensor], Tensor] | None:
+    """Build a deterministic Stage-2 GPD transform callable when cipher calls are needed."""
+    if rep.kind != "R3_derived":
+        return None
+    params = rep.gpd_params or {}
+    if rep.gpd_mode == "feistel_round_diff" and rep.word_grid is not None:
+        _rows, width = rep.word_grid
+        pass_word = int(params.get("pass_word", 1))
+        upd_word = int(params.get("upd_word", 0))
+        in_word = int(params.get("in_word", 0))
+        round_idx = int(params.get("round_idx", selected_rounds - 1))
+        key_bytes = max(1, spec.key_bits // 8)
+        zero_rks = cipher_module.expand_key(
+            b"\x00" * key_bytes, max(selected_rounds, round_idx + 1)
+        )
+        raw_rk = zero_rks[round_idx]
+        if isinstance(raw_rk, int):
+            zero_rk: Any = 0
+        elif isinstance(raw_rk, (bytes, bytearray)):
+            zero_rk = bytes(len(raw_rk))
+        elif isinstance(raw_rk, np.ndarray):
+            zero_rk = np.zeros_like(raw_rk)
+        else:
+            zero_rk = raw_rk
+
+        def _feistel_derived(bits: Tensor) -> Tensor:
+            device = bits.device
+            arr = bits.detach().cpu().numpy()
+            n = int(arr.shape[0])
+            c0 = (arr[:, 0, 0] >= 0.5).astype(np.uint8)
+            c1 = (arr[:, 0, 1] >= 0.5).astype(np.uint8)
+            w0_pass = c0[:, pass_word * width : (pass_word + 1) * width]
+            w1_pass = c1[:, pass_word * width : (pass_word + 1) * width]
+            w0_upd = c0[:, upd_word * width : (upd_word + 1) * width]
+            w1_upd = c1[:, upd_word * width : (upd_word + 1) * width]
+            probe0 = np.zeros((n, 2, width), dtype=np.uint8)
+            probe1 = np.zeros((n, 2, width), dtype=np.uint8)
+            probe0[:, in_word, :] = w0_pass
+            probe1[:, in_word, :] = w1_pass
+            f0 = np.asarray(
+                cipher_module.encrypt_round(
+                    probe0.reshape(n, spec.block_bits), zero_rk, round_idx
+                ),
+                dtype=np.uint8,
+            )[:, upd_word * width : (upd_word + 1) * width]
+            f1 = np.asarray(
+                cipher_module.encrypt_round(
+                    probe1.reshape(n, spec.block_bits), zero_rk, round_idx
+                ),
+                dtype=np.uint8,
+            )[:, upd_word * width : (upd_word + 1) * width]
+            derived_np = ((w0_upd ^ w1_upd) ^ (f0 ^ f1)).astype(np.float32)
+            return torch.from_numpy(derived_np).to(device=device)
+
+        return _feistel_derived
+
+    if rep.gpd_mode == "zero_key_linear_unmix":
+        key_bytes = max(1, spec.key_bits // 8)
+        zero_key = b"\x00" * key_bytes
+
+        def _linear_unmix(bits: Tensor) -> Tensor:
+            device = bits.device
+            arr = bits.detach().cpu().numpy()
+            c0 = (arr[:, 0, 0] >= 0.5).astype(np.uint8)
+            c1 = (arr[:, 0, 1] >= 0.5).astype(np.uint8)
+            u0 = np.asarray(
+                cipher_module.decrypt_blocks(c0, zero_key, 1), dtype=np.float32
+            )
+            u1 = np.asarray(
+                cipher_module.decrypt_blocks(c1, zero_key, 1), dtype=np.float32
+            )
+            stacked = np.stack((u0, u1), axis=1)[:, None, :, :]
+            return torch.from_numpy(stacked).to(device=device)
+
+        return _linear_unmix
+
+    return None
 
 
 def _fit_arm(
@@ -435,6 +524,22 @@ def run_innovation1_experiment(
         raise ValueError("selected representation block_bits mismatch")
 
     representations: list[RepresentationSpec] = [baseline]
+    # When Stage-2 GPD is selected and a distinct Stage-1 geometric alignment
+    # exists, run the full 3-stage ablation: R0+ -> Stage-1 -> Stage-2 GPD.
+    if (
+        diagnosis.stage1_representation is not None
+        and diagnosis.stage1_representation not in {baseline.name, selected.name}
+    ):
+        stage1_cand = next(
+            (
+                candidate
+                for candidate in diagnosis.candidates
+                if candidate.name == diagnosis.stage1_representation
+            ),
+            None,
+        )
+        if stage1_cand is not None and stage1_cand.block_bits == spec.block_bits:
+            representations.append(stage1_cand)
     if selected.name != baseline.name:
         representations.append(selected)
 
@@ -466,10 +571,13 @@ def run_innovation1_experiment(
     arm_fits: list[_ArmFit] = []
     for arm_index, (arm_name, backbone, rep, is_mlp) in enumerate(arm_plan):
         if rep.name not in feature_cache:
+            derived_fn = _build_gpd_callable(
+                rep, cipher_module, spec, selected_rounds
+            )
             feature_cache[rep.name] = (
-                encode_bits(train_bits, rep),
-                encode_bits(dev_bits, rep),
-                encode_bits(test_bits, rep),
+                encode_bits(train_bits, rep, derived_fn=derived_fn),
+                encode_bits(dev_bits, rep, derived_fn=derived_fn),
+                encode_bits(test_bits, rep, derived_fn=derived_fn),
             )
         features_train, features_dev, features_test = feature_cache[rep.name]
         fit = _fit_arm(

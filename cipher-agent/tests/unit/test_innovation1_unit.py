@@ -426,3 +426,127 @@ def test_run_innovation1_experiment_cpu_smoke(tmp_path: Path) -> None:
     assert_no_runtime_secrets(payload)
     assert_no_runtime_secrets(result.model_dump(mode="json"))
     assert store.verify_manifest() is True
+
+
+def test_stage2_arx_keyless_unmix_bijection_and_three_stage_ablation(
+    tmp_path: Path,
+) -> None:
+    from cipher_agent.topology.planner import diagnose_and_plan_representations
+
+    speck_source = '''\
+from __future__ import annotations
+import numpy as np
+
+def _bits_to_u16(bits: np.ndarray) -> np.ndarray:
+    packed = np.packbits(bits, axis=1, bitorder="big")
+    return packed.view(">u2").reshape(-1).astype(np.uint32)
+
+def _u16_to_bits(vals: np.ndarray) -> np.ndarray:
+    be = vals.astype(">u2").view(np.uint8).reshape(-1, 2)
+    return np.unpackbits(be, axis=1, bitorder="big").astype(np.uint8)
+
+def expand_key(master_key: bytes, total_rounds: int) -> list[int]:
+    val = int.from_bytes(master_key, "big")
+    return [((val + r * 0x9E37) & 0xFFFF) for r in range(total_rounds)]
+
+def encrypt_round(state: np.ndarray, round_key: object, round_idx: int) -> np.ndarray:
+    arr = np.asarray(state, dtype=np.uint8)
+    x = _bits_to_u16(arr[:, :16])
+    y = _bits_to_u16(arr[:, 16:])
+    rk = np.uint32(int(round_key) & 0xFFFF)
+    x_ror7 = ((x >> 7) | (x << 9)) & 0xFFFF
+    x_new = ((x_ror7 + y) & 0xFFFF) ^ rk
+    y_rol2 = ((y << 2) | (y >> 14)) & 0xFFFF
+    y_new = y_rol2 ^ x_new
+    return np.concatenate((_u16_to_bits(x_new), _u16_to_bits(y_new)), axis=1)
+
+def encrypt_blocks(plaintexts: np.ndarray, key: bytes, rounds: int) -> np.ndarray:
+    s = np.asarray(plaintexts, dtype=np.uint8).copy()
+    for r, rk in enumerate(expand_key(key, rounds)):
+        s = encrypt_round(s, rk, r)
+    return s
+
+def decrypt_blocks(ciphertexts: np.ndarray, key: bytes, rounds: int) -> np.ndarray:
+    s = np.asarray(ciphertexts, dtype=np.uint8).copy()
+    rks = expand_key(key, rounds)
+    for r in range(rounds - 1, -1, -1):
+        x = _bits_to_u16(s[:, :16])
+        y = _bits_to_u16(s[:, 16:])
+        rk = np.uint32(rks[r] & 0xFFFF)
+        y_rot = x ^ y
+        y_prev = ((y_rot >> 2) | (y_rot << 14)) & 0xFFFF
+        x_sum = (x ^ rk)
+        x_rot = (x_sum - y_prev) & 0xFFFF
+        x_prev = ((x_rot << 7) | (x_rot >> 9)) & 0xFFFF
+        s = np.concatenate((_u16_to_bits(x_prev), _u16_to_bits(y_prev)), axis=1)
+    return s
+'''
+    mod_path = tmp_path / "speck32.py"
+    mod_path.write_text(speck_source, encoding="utf-8")
+    spec = CipherSpecIR(
+        name="SPECK-32/64",
+        family="ARX",
+        block_bits=32,
+        key_bits=64,
+        total_rounds=22,
+        bit_order="MSB0",
+        word_layout=WordLayout(num_words=2, word_bits=16),
+        final_round=FinalRoundSpec(
+            operations=["ror", "add", "xor", "rol"],
+            has_bit_permutation=False,
+            has_word_rotations=True,
+            word_rotations=[7, 2],
+            has_modular_addition=True,
+            has_linear_mix=False,
+            feistel_like=False,
+        ),
+    )
+    artifact = VerifiedCipherArtifact(
+        spec=spec,
+        module_path=str(mod_path),
+        code_sha256="b" * 64,
+        verification=SandboxVerificationReport(
+            passed=True,
+            ast_safe=True,
+            roundtrip_ok=True,
+            kat_status="UNVERIFIED_NO_KAT",
+            avalanche_ok=True,
+            code_sha256="b" * 64,
+            errors=[],
+        ),
+    )
+    diag = diagnose_and_plan_representations(artifact, target_rounds=4)
+    assert diag.stage1_representation == "R2_fold"
+    assert diag.stage2_representation == "R3_derived"
+    assert diag.selected_representation == "R3_derived"
+    r3_spec = next(c for c in diag.candidates if c.name == "R3_derived")
+    assert r3_spec.gpd_mode == "arx_keyless_word_unmix"
+
+    # Differentiability check on continuous [0, 1] inputs
+    soft_bits = torch.full((4, 1, 2, 32), 0.3, dtype=torch.float32, requires_grad=True)
+    enc = encode_bits(soft_bits, r3_spec)
+    assert enc.shape == (4, 6, 16)
+    (grad,) = torch.autograd.grad(enc.sum(), (soft_bits,))
+    assert bool(torch.isfinite(grad).all())
+
+    # 3-stage ablation: R0+ -> R2_fold -> R3_derived with identical trunk SHA-256
+    budget = BudgetPolicy(
+        execution_mode="demo_fast",
+        device="cpu",
+        train_samples=64,
+        dev_samples=32,
+        test_samples=32,
+        batch_size=32,
+        epochs=1,
+        include_mlp_control=False,
+    )
+    store = RunStore.claim(tmp_path / "runs", "speck32-3stage")
+    res = run_innovation1_experiment(
+        artifact, diag, budget, store, rounds=4, input_diff_hex="00400000"
+    )
+    rep_names = [arm.representation_name for arm in res.arms]
+    assert rep_names == ["R0+", "R2_fold", "R3_derived"]
+    assert len({arm.trunk_readout_sha256 for arm in res.arms}) == 1
+    r2_arm = next(arm for arm in res.arms if arm.representation_name == "R2_fold")
+    r3_arm = next(arm for arm in res.arms if arm.representation_name == "R3_derived")
+    assert r2_arm.param_count == r3_arm.param_count
