@@ -1,5 +1,6 @@
 import type {
   BudgetPolicy,
+  CancelResponse,
   CheckInput,
   CheckResponse,
   CreateRunInput,
@@ -9,6 +10,7 @@ import type {
   LLMModelsResponse,
   LLMTestRequest,
   LLMTestResponse,
+  LogsResponse,
   ReportResponse,
   ResumeAction,
   ResumeResponse,
@@ -16,6 +18,7 @@ import type {
   RunSummary,
   StreamStatusPayload,
   TraceEvent,
+  WebLLMOptions,
 } from "../types/api";
 
 export class ApiError extends Error {
@@ -192,14 +195,35 @@ export function createRun(input: CreateRunInput): Promise<CreateRunResponse> {
 export function postResume(
   runId: string,
   action: ResumeAction,
+  llmExtra?: { usePiDsFlash?: boolean; llmConfig?: WebLLMOptions | null },
 ): Promise<ResumeResponse> {
+  const payload: Record<string, unknown> = { action };
+  if (llmExtra?.usePiDsFlash !== undefined) {
+    payload.use_pi_ds_flash = llmExtra.usePiDsFlash;
+  }
+  if (llmExtra?.llmConfig && Object.keys(llmExtra.llmConfig).length > 0) {
+    payload.llm_config = llmExtra.llmConfig;
+  }
   return requestJson<ResumeResponse>(
     `/api/v1/runs/${encodeURIComponent(runId)}/resume`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action }),
+      body: JSON.stringify(payload),
     },
+  );
+}
+
+export function cancelRun(runId: string): Promise<CancelResponse> {
+  return requestJson<CancelResponse>(
+    `/api/v1/runs/${encodeURIComponent(runId)}/cancel`,
+    { method: "POST" },
+  );
+}
+
+export function fetchRunLogs(runId: string, tail = 200): Promise<LogsResponse> {
+  return requestJson<LogsResponse>(
+    `/api/v1/runs/${encodeURIComponent(runId)}/logs?tail=${encodeURIComponent(String(tail))}`,
   );
 }
 

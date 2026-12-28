@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 import uuid
+from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -244,7 +245,10 @@ class JobManager:
         self._monitor_thread: threading.Thread | None = None
         self._secrets: set[str] = set()
         self._outputs: dict[str, str] = {}
+        self._output_lines: dict[str, deque[str]] = {}
+        self._output_truncated: dict[str, bool] = {}
         self._run_llm_prefs: dict[str, tuple[bool, WebLLMOptions | None]] = {}
+        self._pi_models_cache: tuple[tuple[str, int, int], list[PiModelInfo]] | None = None
         self._src_root = Path(__file__).resolve().parents[2]
         self._project_root = Path(__file__).resolve().parents[3]
         self._cleanup_orphan_staging_dirs()
@@ -304,6 +308,16 @@ class JobManager:
 
     def list_pi_models(self) -> list[PiModelInfo]:
         """Return all OpenAI-compatible (completions & responses) models in Pi models.json."""
+        path = self._pi_models_file()
+        try:
+            st = path.stat()
+        except OSError:
+            self._pi_models_cache = None
+            return []
+        cache_key = (str(path), st.st_mtime_ns, st.st_size)
+        with self._lock:
+            if self._pi_models_cache is not None and self._pi_models_cache[0] == cache_key:
+                return list(self._pi_models_cache[1])
         try:
             providers = self._load_pi_models_root()
         except JobConfigError:
@@ -386,6 +400,8 @@ class JobManager:
                         thinking_level_map=thinking_map,
                     )
                 )
+        with self._lock:
+            self._pi_models_cache = (cache_key, list(catalog))
         return catalog
 
     def pi_ds_flash_status(self) -> tuple[bool, str | None]:
@@ -831,6 +847,56 @@ class JobManager:
         with self._lock:
             return self._outputs.get(run_id)
 
+    def get_run_logs(self, run_id: str, *, tail: int = 200) -> tuple[bool, list[str], bool]:
+        """Return ``(active, redacted_lines, truncated)`` for a live or finished run."""
+        clamped = max(1, min(int(tail), 1000))
+        active = self.is_run_active(run_id)
+        with self._lock:
+            buf = self._output_lines.get(run_id)
+            if buf is not None:
+                all_lines = list(buf)
+                truncated = bool(self._output_truncated.get(run_id, False)) or (
+                    len(all_lines) > clamped
+                )
+                return active, all_lines[-clamped:], truncated
+            raw = self._outputs.get(run_id)
+            if raw is None:
+                return active, [], False
+            split_lines = raw.splitlines()
+            return active, split_lines[-clamped:], len(split_lines) > clamped
+
+    def cancel_run(self, run_id: str) -> tuple[bool, int | None, str]:
+        """Terminate the currently active subprocess if it belongs to ``run_id``."""
+        with self._lock:
+            proc = self._process
+            job = self._active
+            monitor = self._monitor_thread
+        if proc is None or job is None or job.run_id != run_id:
+            return False, None, f"run {run_id} is not currently active"
+        if proc.poll() is not None:
+            self._busy_job()
+            return False, None, f"run {run_id} has already finished"
+        pid = proc.pid
+        self._terminate_process(proc)
+        if (
+            monitor is not None
+            and monitor.is_alive()
+            and monitor is not threading.current_thread()
+        ):
+            monitor.join(timeout=2.0)
+        with self._lock:
+            buf = self._output_lines.setdefault(run_id, deque(maxlen=400))
+            buf.append(f"[{_utc_now()}] [cancelled by user via web workbench]")
+            self._outputs[run_id] = "\n".join(buf)
+            if self._process is proc:
+                current_rc = proc.poll()
+                self._finalize_locked(
+                    proc, current_rc if current_rc is not None else -15
+                )
+            self._remove_lock_file_locked(pid, run_id)
+            self._cleanup_staging(job.staging_dir)
+        return True, pid, f"cancelled active process (pid={pid})"
+
     # ------------------------------------------------------------------
     # Monitoring and shutdown
     # ------------------------------------------------------------------
@@ -840,14 +906,20 @@ class JobManager:
         job: ActiveJob,
         secrets: tuple[str, ...],
     ) -> None:
-        lines: list[str] = []
+        with self._lock:
+            buf = self._output_lines.setdefault(job.run_id, deque(maxlen=400))
+            if job.kind == "analyze":
+                buf.clear()
+                self._output_truncated[job.run_id] = False
         try:
             if proc.stdout is not None:
                 for line in proc.stdout:
                     redacted = redact_secrets(line.rstrip("\n"), secrets)
-                    lines.append(redacted)
-                    if len(lines) > 400:
-                        lines = lines[-400:]
+                    with self._lock:
+                        buf = self._output_lines.setdefault(job.run_id, deque(maxlen=400))
+                        if len(buf) >= 400:
+                            self._output_truncated[job.run_id] = True
+                        buf.append(redacted)
         except Exception:  # noqa: BLE001 - drain errors must not leak raw output
             pass
         try:
@@ -855,6 +927,8 @@ class JobManager:
         except Exception:  # noqa: BLE001
             returncode = -1
         with self._lock:
+            buf = self._output_lines.setdefault(job.run_id, deque(maxlen=400))
+            lines = list(buf)
             job.returncode = returncode
             job.output_tail = tuple(lines)
             self._outputs[job.run_id] = "\n".join(lines)
@@ -1149,7 +1223,14 @@ class JobManager:
                 message = redact_secrets(str(exc), secrets)
                 raise JobLaunchError(message) from exc
 
-    def submit_resume(self, *, run_id: str, action: str) -> ActiveJob:
+    def submit_resume(
+        self,
+        *,
+        run_id: str,
+        action: str,
+        use_pi_ds_flash: bool | None = None,
+        llm_options: WebLLMOptions | None = None,
+    ) -> ActiveJob:
         if action not in {"approve", "approve_all", "reject"}:
             raise JobConfigError(f"unsupported resume action: {action}")
         busy = self._busy_job()
@@ -1159,12 +1240,24 @@ class JobManager:
             )
         with self._lock:
             saved_pref = self._run_llm_prefs.get(run_id)
-        pref_use_pi, pref_opts = saved_pref if saved_pref is not None else (False, None)
+        if llm_options is not None or use_pi_ds_flash is not None:
+            pref_use_pi = bool(use_pi_ds_flash) if use_pi_ds_flash is not None else False
+            pref_opts = llm_options
+            allow_fallback = not bool(pref_opts and pref_opts.api_key)
+        elif saved_pref is not None:
+            pref_use_pi, pref_opts = saved_pref
+            allow_fallback = not bool(pref_opts and pref_opts.api_key)
+        else:
+            pref_use_pi, pref_opts = False, None
+            allow_fallback = True
         env, secrets, used_pi = self._build_child_env(
             use_pi_ds_flash=pref_use_pi,
-            allow_pi_fallback=True,
+            allow_pi_fallback=allow_fallback,
             llm_options=pref_opts,
         )
+        if llm_options is not None or use_pi_ds_flash is not None:
+            with self._lock:
+                self._run_llm_prefs[run_id] = (used_pi, pref_opts)
         default_argv = build_resume_argv(
             root=self.runs_root, run_id=run_id, action=action
         )

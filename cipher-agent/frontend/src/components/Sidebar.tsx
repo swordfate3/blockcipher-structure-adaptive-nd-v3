@@ -1,3 +1,4 @@
+import { useMemo, useState } from "react";
 import {
   Activity,
   BarChart3,
@@ -22,6 +23,7 @@ import { runStatusMeta, statusToneClass } from "../utils/status";
 interface SidebarProps {
   health: HealthResponse | null;
   healthError: string | null;
+  activeLlmLabel?: string;
   runs: RunSummary[];
   runsLoading: boolean;
   selectedRunId: string | null;
@@ -30,6 +32,15 @@ interface SidebarProps {
   onSelectRun: (runId: string) => void;
   onRefreshRuns: () => void;
 }
+
+type RunFilter = "all" | "active" | "succeeded" | "failed";
+
+const FILTER_OPTIONS: Array<{ key: RunFilter; label: string }> = [
+  { key: "all", label: "全部" },
+  { key: "active", label: "运行/审批" },
+  { key: "succeeded", label: "已完成" },
+  { key: "failed", label: "失败/中止" },
+];
 
 const NAV_ITEMS: Array<{
   key: TabKey;
@@ -45,6 +56,7 @@ const NAV_ITEMS: Array<{
 export default function Sidebar({
   health,
   healthError,
+  activeLlmLabel,
   runs,
   runsLoading,
   selectedRunId,
@@ -53,9 +65,40 @@ export default function Sidebar({
   onSelectRun,
   onRefreshRuns,
 }: SidebarProps) {
-  const llmOk = health?.llm_configured ?? false;
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<RunFilter>("all");
+
+  const llmOk =
+    (health?.llm_configured ?? false) ||
+    Boolean(activeLlmLabel && !activeLlmLabel.includes("待填"));
   const gpuOk = health?.cuda_available ?? false;
   const activeRun = health?.active_run_id ?? null;
+
+  const filteredRuns = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return runs.filter((run) => {
+      if (statusFilter === "active") {
+        if (run.status !== "RUNNING" && run.status !== "INTERRUPTED") return false;
+      } else if (statusFilter === "succeeded") {
+        if (run.status !== "SUCCEEDED" && run.status !== "STOPPED_BUDGET") return false;
+      } else if (statusFilter === "failed") {
+        if (
+          run.status === "RUNNING" ||
+          run.status === "INTERRUPTED" ||
+          run.status === "SUCCEEDED" ||
+          run.status === "STOPPED_BUDGET"
+        ) {
+          return false;
+        }
+      }
+      if (!q) return true;
+      return (
+        run.run_id.toLowerCase().includes(q) ||
+        (run.cipher_name?.toLowerCase().includes(q) ?? false) ||
+        run.status.toLowerCase().includes(q)
+      );
+    });
+  }, [runs, searchQuery, statusFilter]);
 
   return (
     <aside className="sidebar">
@@ -81,11 +124,13 @@ export default function Sidebar({
             >
               {healthError
                 ? "后端离线"
-                : health
-                  ? llmOk
-                    ? health.llm_model || "已配置"
-                    : "前端自定义"
-                  : "连接中…"}
+                : activeLlmLabel
+                  ? activeLlmLabel
+                  : health
+                    ? llmOk
+                      ? health.llm_model || "已配置"
+                      : "前端自定义"
+                    : "连接中…"}
             </span>
           </div>
           <div className="health-row" title={health?.runs_root ?? ""}>
@@ -127,7 +172,9 @@ export default function Sidebar({
       </nav>
 
       <div className="sidebar-section-head">
-        <span className="sidebar-section-title">历史运行</span>
+        <span className="sidebar-section-title">
+          历史运行（{filteredRuns.length}/{runs.length}）
+        </span>
         <button
           type="button"
           className="icon-btn"
@@ -139,6 +186,30 @@ export default function Sidebar({
         </button>
       </div>
 
+      {runs.length > 0 ? (
+        <div className="sidebar-filter-box">
+          <input
+            type="text"
+            className="sidebar-search mono"
+            value={searchQuery}
+            placeholder="搜索 run_id 或算法名…"
+            onChange={(e) => setSearchQuery(e.target.value)}
+          />
+          <div className="sidebar-filter-pills">
+            {FILTER_OPTIONS.map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                className={`filter-pill ${statusFilter === opt.key ? "active" : ""}`}
+                onClick={() => setStatusFilter(opt.key)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
       <div className="run-list">
         {runs.length === 0 ? (
           <div className="run-list-empty">
@@ -148,8 +219,10 @@ export default function Sidebar({
                 ? "正在加载历史运行…"
                 : "暂无历史运行记录。"}
           </div>
+        ) : filteredRuns.length === 0 ? (
+          <div className="run-list-empty">无匹配筛选条件的运行记录。</div>
         ) : (
-          runs.map((run) => {
+          filteredRuns.map((run) => {
             const meta = runStatusMeta(run.status);
             const active = selectedRunId === run.run_id;
             return (

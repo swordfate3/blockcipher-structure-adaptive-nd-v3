@@ -13,13 +13,17 @@ import {
   Loader2,
   Play,
   RefreshCw,
+  Settings,
   ShieldAlert,
   ShieldCheck,
+  Square,
+  Terminal,
   X,
   XCircle,
 } from "lucide-react";
 import type {
   BudgetPolicy,
+  HealthResponse,
   PendingInterrupt,
   ResumeAction,
   RunDetail,
@@ -28,11 +32,17 @@ import type {
 } from "../types/api";
 import {
   ApiError,
+  cancelRun,
   fetchRun,
   fetchRunEvents,
+  fetchRunLogs,
   openRunStream,
   postResume,
 } from "../api/client";
+import {
+  buildLlmPayloadFromState,
+  type LlmFormState,
+} from "./LlmConfigCard";
 import {
   boolLabel,
   fmtNum,
@@ -51,8 +61,11 @@ import { gateLabel, runStatusMeta, statusToneClass } from "../utils/status";
 
 interface LiveMonitorViewProps {
   runId: string;
+  health?: HealthResponse | null;
+  llmForm?: LlmFormState;
   onRunChanged: () => void;
   onOpenResults: () => void;
+  onOpenLlmSettings?: () => void;
 }
 
 const TERMINAL_STATUSES = new Set([
@@ -493,8 +506,11 @@ function ApprovalCard({
 
 export default function LiveMonitorView({
   runId,
+  health,
+  llmForm,
   onRunChanged,
   onOpenResults,
+  onOpenLlmSettings,
 }: LiveMonitorViewProps) {
   const [detail, setDetail] = useState<RunDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(true);
@@ -507,6 +523,15 @@ export default function LiveMonitorView({
   const [streamEpoch, setStreamEpoch] = useState(0);
   const [resumePending, setResumePending] = useState<ResumeAction | null>(null);
   const [resumeError, setResumeError] = useState<string | null>(null);
+
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const [cancelPending, setCancelPending] = useState(false);
+  const [cancelNotice, setCancelNotice] = useState<string | null>(null);
+  const [logsOpen, setLogsOpen] = useState(false);
+  const [logsLoading, setLogsLoading] = useState(false);
+  const [logLines, setLogLines] = useState<string[]>([]);
+  const [logsTruncated, setLogsTruncated] = useState(false);
+  const [logsError, setLogsError] = useState<string | null>(null);
 
   const seenEventsRef = useRef<Set<string>>(new Set());
   const statusSigRef = useRef<string>("");
@@ -687,11 +712,78 @@ export default function LiveMonitorView({
     }
   }, [detail, streamState]);
 
+  const loadLogs = useCallback(
+    async (silent = false) => {
+      if (!silent) setLogsLoading(true);
+      try {
+        const res = await fetchRunLogs(runId, 200);
+        if (!mountedRef.current) return;
+        setLogLines(res.lines);
+        setLogsTruncated(res.truncated);
+        setLogsError(null);
+      } catch (error) {
+        if (!mountedRef.current) return;
+        if (!silent) setLogsError(errorMessage(error));
+      } finally {
+        if (!silent && mountedRef.current) setLogsLoading(false);
+      }
+    },
+    [runId],
+  );
+
+  useEffect(() => {
+    if (!logsOpen) return;
+    void loadLogs(false);
+    const active =
+      (liveStatus?.active_process ?? detail?.active_process ?? false) === true;
+    if (!active) return;
+    const timer = window.setInterval(() => {
+      void loadLogs(true);
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [logsOpen, loadLogs, liveStatus?.active_process, detail?.active_process]);
+
+  const handleCancel = async () => {
+    setCancelPending(true);
+    setCancelNotice(null);
+    try {
+      const res = await cancelRun(runId);
+      setCancelNotice(res.message || "已停止当前任务");
+      setConfirmCancel(false);
+      await loadDetail(true);
+      onRunChanged();
+      if (logsOpen) {
+        void loadLogs(true);
+      }
+    } catch (error) {
+      setCancelNotice(`停止失败：${errorMessage(error)}`);
+    } finally {
+      setCancelPending(false);
+    }
+  };
+
   const handleResume = async (action: ResumeAction) => {
     setResumeError(null);
     setResumePending(action);
     try {
-      await postResume(runId, action);
+      let llmExtra:
+        | { usePiDsFlash?: boolean; llmConfig?: ReturnType<typeof buildLlmPayloadFromState>["llmOptions"] }
+        | undefined;
+      if (llmForm) {
+        const errs: string[] = [];
+        const built = buildLlmPayloadFromState(
+          llmForm,
+          health?.pi_models ?? [],
+          errs,
+        );
+        if (errs.length === 0) {
+          llmExtra = {
+            usePiDsFlash: built.usePiDsFlash,
+            llmConfig: built.llmOptions,
+          };
+        }
+      }
+      await postResume(runId, action, llmExtra);
       statusSigRef.current = "";
       await loadDetail(true);
       onRunChanged();
@@ -769,11 +861,63 @@ export default function LiveMonitorView({
           <button
             type="button"
             className="btn btn-sm"
+            onClick={() => setLogsOpen((prev) => !prev)}
+          >
+            <Terminal size={13} /> {logsOpen ? "隐藏日志" : "子进程日志"}
+          </button>
+          {activeProcess ? (
+            confirmCancel ? (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-danger"
+                  disabled={cancelPending}
+                  onClick={() => void handleCancel()}
+                >
+                  {cancelPending ? (
+                    <Loader2 size={13} className="spin" />
+                  ) : (
+                    <Square size={12} />
+                  )}
+                  确认停止
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={cancelPending}
+                  onClick={() => setConfirmCancel(false)}
+                >
+                  取消
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-sm btn-danger"
+                onClick={() => setConfirmCancel(true)}
+              >
+                <Square size={12} /> 停止任务
+              </button>
+            )
+          ) : null}
+          {currentStatus === "FAILED_EXTRACTION" && onOpenLlmSettings ? (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={onOpenLlmSettings}
+            >
+              <Settings size={13} /> 检查模型配置
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="btn btn-sm"
             onClick={() => {
               void loadDetail(false);
               fetchRunEvents(runId)
                 .then((list) => mergeEvents(list))
                 .catch(() => undefined);
+              if (logsOpen) void loadLogs(false);
               onRunChanged();
             }}
           >
@@ -784,6 +928,50 @@ export default function LiveMonitorView({
           </button>
         </div>
       </div>
+
+      {cancelNotice ? (
+        <div className="notice-box warn">
+          <Info size={15} className="icon" />
+          <span>{cancelNotice}</span>
+        </div>
+      ) : null}
+
+      {logsOpen ? (
+        <section className="card">
+          <div className="card-title-row">
+            <div>
+              <div className="card-title">
+                <Terminal size={15} className="icon" />
+                子进程脱敏输出日志（最近 200 行）
+              </div>
+              <div className="card-sub">
+                仅显示本次 Web 进程期内捕获的 stdout/stderr（已自动脱敏密钥）
+                {logsTruncated ? " · 已截断更早输出" : ""}。
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void loadLogs(false)}
+              disabled={logsLoading}
+            >
+              <RefreshCw size={12} className={logsLoading ? "spin" : ""} /> 刷新日志
+            </button>
+          </div>
+          {logsError ? (
+            <div className="error-box">
+              <AlertTriangle size={14} className="icon" />
+              <span>{logsError}</span>
+            </div>
+          ) : logLines.length === 0 ? (
+            <div className="field-hint">
+              暂无子进程控制台输出（历史已退出运行的控制台输出不会持久落盘，请查看下方持久化事件时间线）。
+            </div>
+          ) : (
+            <pre className="log-terminal">{logLines.join("\n")}</pre>
+          )}
+        </section>
+      ) : null}
 
       {detailError ? (
         <div className="error-box">

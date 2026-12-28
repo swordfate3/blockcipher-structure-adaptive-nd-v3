@@ -2,6 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Cpu,
   FileText,
   Info,
   Loader2,
@@ -25,12 +28,15 @@ import { fmtBytes, fmtInt, scalarText } from "../utils/format";
 import LlmConfigCard, {
   buildLlmPayloadFromState,
   fmtTokenCount,
-  loadInitialLlmFormState,
   type LlmFormState,
 } from "./LlmConfigCard";
 
 interface NewRunViewProps {
   health: HealthResponse | null;
+  llmForm: LlmFormState;
+  onLlmFormChange: (next: LlmFormState) => void;
+  llmExpanded: boolean;
+  onToggleLlmExpanded: () => void;
   onLaunched: (runId: string) => void;
 }
 
@@ -86,7 +92,14 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export default function NewRunView({ health, onLaunched }: NewRunViewProps) {
+export default function NewRunView({
+  health,
+  llmForm,
+  onLlmFormChange,
+  llmExpanded,
+  onToggleLlmExpanded,
+  onLaunched,
+}: NewRunViewProps) {
   const [presets, setPresets] = useState<Record<string, BudgetPolicy> | null>(
     null,
   );
@@ -112,9 +125,6 @@ export default function NewRunView({ health, onLaunched }: NewRunViewProps) {
   const [epochs, setEpochs] = useState("2");
   const [rounds, setRounds] = useState("");
   const [inputDiff, setInputDiff] = useState("");
-  const [llmForm, setLlmForm] = useState<LlmFormState>(() =>
-    loadInitialLlmFormState(),
-  );
 
   const [checkLoading, setCheckLoading] = useState(false);
   const [checkResult, setCheckResult] = useState<CheckResponse | null>(null);
@@ -787,15 +797,56 @@ export default function NewRunView({ health, onLaunched }: NewRunViewProps) {
         </section>
       </div>
 
-      {/* Standalone Model, API Key, Base URL, thinking level & context window config */}
-      <LlmConfigCard
-        health={health}
-        value={llmForm}
-        onChange={(next) => {
-          setLlmForm(next);
-          setCheckResult(null);
-        }}
-      />
+      {/* Compact LLM summary strip + expandable standalone configuration card */}
+      <div className="llm-summary-bar">
+        <div className="llm-summary-meta">
+          <Cpu size={15} color="#1d4ed8" />
+          <strong>模型配置</strong>
+          <span className="tag">
+            {llmForm.mode === "custom"
+              ? "自定义接口"
+              : llmForm.mode === "pi"
+                ? "本机 Pi"
+                : "环境变量"}
+          </span>
+          <span className="mono">{llmForm.model || "未指定模型"}</span>
+          {llmForm.mode === "custom" && llmForm.baseUrl.trim() ? (
+            <span className="field-hint mono">
+              @ {llmForm.baseUrl.replace(/^https?:\/\//, "").split("/")[0]}
+            </span>
+          ) : null}
+          <span className="tag">
+            思考：{llmForm.thinkingLevel || "默认"}
+          </span>
+          <span className="tag">
+            窗口：{fmtTokenCount(llmForm.contextWindow ? Number(llmForm.contextWindow) : null)}
+          </span>
+          {llmForm.mode === "custom" && !llmForm.apiKey.trim() ? (
+            <span className="tag warn">待填 API Key</span>
+          ) : (
+            <span className="tag ok">已就绪</span>
+          )}
+        </div>
+        <button
+          type="button"
+          className="btn btn-sm"
+          onClick={onToggleLlmExpanded}
+        >
+          {llmExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+          {llmExpanded ? "收起模型配置" : "展开编辑 / 拉取模型 / 测试连接"}
+        </button>
+      </div>
+
+      {llmExpanded ? (
+        <LlmConfigCard
+          health={health}
+          value={llmForm}
+          onChange={(next) => {
+            onLlmFormChange(next);
+            setCheckResult(null);
+          }}
+        />
+      ) : null}
 
       {/* Actions & preflight result */}
       <section className="card">

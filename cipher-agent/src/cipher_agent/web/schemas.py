@@ -279,6 +279,8 @@ class ResumeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     action: ResumeAction
+    use_pi_ds_flash: bool | None = None
+    llm_config: WebLLMOptions | None = None
 
 
 class ResumeResponse(BaseModel):
@@ -293,6 +295,29 @@ class ResumeResponse(BaseModel):
     pid: int
     started_at: str
     status: str = "RUNNING"
+
+
+class CancelResponse(BaseModel):
+    """Response returned when cancelling an active analysis/resume subprocess."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ok: bool
+    run_id: str
+    cancelled: bool
+    pid: int | None = None
+    message: str = ""
+
+
+class LogsResponse(BaseModel):
+    """Sanitized subprocess stdout/stderr tail for an active or recent run."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: str
+    active: bool
+    lines: list[str] = Field(default_factory=list)
+    truncated: bool = False
 
 
 class ReportResponse(BaseModel):

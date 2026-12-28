@@ -372,6 +372,21 @@ export interface ResumeResponse {
   status: string;
 }
 
+export interface CancelResponse {
+  ok: boolean;
+  run_id: string;
+  cancelled: boolean;
+  pid: number | null;
+  message: string;
+}
+
+export interface LogsResponse {
+  run_id: string;
+  active: boolean;
+  lines: string[];
+  truncated: boolean;
+}
+
 export interface ReportResponse {
   ok: boolean;
   run_id: string;

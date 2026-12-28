@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
 import shutil
 import subprocess
 import time
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -34,6 +35,7 @@ from cipher_agent.web.manager import (
     sanitize_upload_filename,
 )
 from cipher_agent.web.schemas import (
+    CancelResponse,
     CheckResponse,
     CreateRunResponse,
     FetchedModelItem,
@@ -42,6 +44,7 @@ from cipher_agent.web.schemas import (
     LLMModelsResponse,
     LLMTestRequest,
     LLMTestResponse,
+    LogsResponse,
     PendingInterrupt,
     ReportResponse,
     ResumeRequest,
@@ -50,6 +53,12 @@ from cipher_agent.web.schemas import (
     RunSummary,
     WebLLMOptions,
 )
+
+MAX_INPUT_UPLOAD_BYTES = 50 * 1024 * 1024
+MAX_KAT_UPLOAD_BYTES = 5 * 1024 * 1024
+_UPLOAD_CHUNK_BYTES = 1024 * 1024
+_GPU_CACHE_TTL_SEC = 45.0
+_gpu_cache: tuple[float, bool, str | None] | None = None
 
 PRESET_FILES: dict[str, str] = {
     "smoke": "budget-smoke.json",
@@ -175,7 +184,12 @@ def _resolve_budget(
 
 
 def _detect_gpu() -> tuple[bool, str | None]:
+    global _gpu_cache
+    now = time.monotonic()
+    if _gpu_cache is not None and (now - _gpu_cache[0]) < _GPU_CACHE_TTL_SEC:
+        return _gpu_cache[1], _gpu_cache[2]
     if shutil.which("nvidia-smi") is None:
+        _gpu_cache = (now, False, None)
         return False, None
     try:
         proc = subprocess.run(
@@ -186,12 +200,16 @@ def _detect_gpu() -> tuple[bool, str | None]:
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
+        _gpu_cache = (now, False, None)
         return False, None
     if proc.returncode != 0:
+        _gpu_cache = (now, False, None)
         return False, None
     names = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
     if not names:
+        _gpu_cache = (now, False, None)
         return False, None
+    _gpu_cache = (now, True, names[0])
     return True, names[0]
 
 
@@ -236,7 +254,12 @@ def _is_absent_optional(value: Any) -> bool:
     return False
 
 
-async def _read_upload(value: Any, field_name: str) -> tuple[str, bytes]:
+async def _read_upload(
+    value: Any,
+    field_name: str,
+    *,
+    max_bytes: int | None = None,
+) -> tuple[str, bytes]:
     if not isinstance(value, StarletteUploadFile):
         raise HTTPException(
             status_code=400,
@@ -245,8 +268,22 @@ async def _read_upload(value: Any, field_name: str) -> tuple[str, bytes]:
     filename = value.filename
     if not isinstance(filename, str) or not filename:
         raise HTTPException(status_code=400, detail=f"{field_name} filename is missing")
-    data = await value.read()
-    return filename, data
+    limit = MAX_INPUT_UPLOAD_BYTES if max_bytes is None else max_bytes
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await value.read(_UPLOAD_CHUNK_BYTES)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit:
+            limit_mb = max(0.01, limit / (1024 * 1024))
+            raise HTTPException(
+                status_code=413,
+                detail=f"{field_name} exceeds maximum allowed size ({limit_mb:.2f} MB)",
+            )
+        chunks.append(chunk)
+    return filename, b"".join(chunks)
 
 
 def _as_optional_str(value: Any, field_name: str) -> str | None:
@@ -478,8 +515,42 @@ def create_app(
             return cast(list[dict[str, Any]], redacted)
         return []
 
+    @app.get("/api/v1/runs/{run_id}/logs", response_model=LogsResponse)
+    def get_run_logs(run_id: str, tail: int = 200) -> LogsResponse:
+        try:
+            reader.validate_run_id(run_id)
+        except reader.InvalidRunIdError as exc:
+            raise _error(400, str(exc)) from exc
+        active, lines, truncated = manager.get_run_logs(run_id, tail=tail)
+        if not active and not lines and not (resolved_runs_root / run_id).is_dir():
+            raise _error(404, f"run not found: {run_id}")
+        safe_lines = [manager.redact(line) for line in lines]
+        return LogsResponse(
+            run_id=run_id,
+            active=active,
+            lines=safe_lines,
+            truncated=truncated,
+        )
+
+    @app.post("/api/v1/runs/{run_id}/cancel", response_model=CancelResponse)
+    def post_cancel_run(run_id: str) -> CancelResponse:
+        try:
+            reader.validate_run_id(run_id)
+        except reader.InvalidRunIdError as exc:
+            raise _error(400, str(exc)) from exc
+        cancelled, pid, message = manager.cancel_run(run_id)
+        if not cancelled:
+            raise _error(409, message)
+        return CancelResponse(
+            ok=True,
+            run_id=run_id,
+            cancelled=True,
+            pid=pid,
+            message=message,
+        )
+
     @app.get("/api/v1/runs/{run_id}/stream")
-    def stream_run(
+    async def stream_run(
         run_id: str,
         once: bool = False,
         timeout: float = 300.0,
@@ -494,7 +565,7 @@ def create_app(
             )
             return f"event: {event_name}\ndata: {data}\n\n"
 
-        def _event_stream() -> Iterator[str]:
+        async def _event_stream() -> AsyncIterator[str]:
             events_path = run_dir / "state_trace.jsonl"
             offset = 0
             started = time.monotonic()
@@ -551,7 +622,7 @@ def create_app(
                     remaining = clamped_timeout - (time.monotonic() - started)
                     if remaining <= 0:
                         continue
-                    time.sleep(min(0.15, remaining))
+                    await asyncio.sleep(min(0.15, remaining))
 
         return StreamingResponse(
             _event_stream(),
@@ -566,7 +637,7 @@ def create_app(
     # LLM connectivity probe & upstream /models discovery (zero disk writes)
     # ------------------------------------------------------------------
     @app.post("/api/v1/llm/models", response_model=LLMModelsResponse)
-    def post_fetch_llm_models(body: LLMModelsRequest) -> LLMModelsResponse:
+    async def post_fetch_llm_models(body: LLMModelsRequest) -> LLMModelsResponse:
         from urllib.parse import urlparse
 
         import httpx
@@ -594,7 +665,8 @@ def create_app(
 
         started = time.monotonic()
         try:
-            response = httpx.get(models_url, headers=headers, timeout=body.timeout_sec)
+            async with httpx.AsyncClient(timeout=body.timeout_sec) as client:
+                response = await client.get(models_url, headers=headers)
             elapsed_ms = int((time.monotonic() - started) * 1000)
         except Exception as exc:  # noqa: BLE001
             elapsed_ms = int((time.monotonic() - started) * 1000)
@@ -835,7 +907,7 @@ def create_app(
         kat_bytes: bytes | None = None
         if "kat_file" in form and not _is_absent_optional(form.get("kat_file")):
             raw_kat_name, kat_bytes = await _read_upload(
-                form.get("kat_file"), "kat_file"
+                form.get("kat_file"), "kat_file", max_bytes=MAX_KAT_UPLOAD_BYTES
             )
             try:
                 kat_name = sanitize_upload_filename(
@@ -945,8 +1017,15 @@ def create_app(
                     409,
                     f"run {run_id} has no pending approval interrupt to resume",
                 )
+        if body.llm_config and body.llm_config.api_key:
+            manager._remember_secret(body.llm_config.api_key)
         try:
-            active = manager.submit_resume(run_id=run_id, action=body.action)
+            active = manager.submit_resume(
+                run_id=run_id,
+                action=body.action,
+                use_pi_ds_flash=body.use_pi_ds_flash,
+                llm_options=body.llm_config,
+            )
         except JobConflictError as exc:
             raise _error(409, str(exc)) from exc
         except JobConfigError as exc:

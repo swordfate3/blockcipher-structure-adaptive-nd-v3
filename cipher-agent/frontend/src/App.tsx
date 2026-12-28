@@ -1,25 +1,70 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Info } from "lucide-react";
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { Info, Loader2 } from "lucide-react";
+import ErrorBoundary from "./components/ErrorBoundary";
 import Sidebar from "./components/Sidebar";
 import NewRunView from "./components/NewRunView";
 import LiveMonitorView from "./components/LiveMonitorView";
-import ResultsDashboardView from "./components/ResultsDashboardView";
-import CompareRunsView from "./components/CompareRunsView";
+import {
+  loadInitialLlmFormState,
+  type LlmFormState,
+} from "./components/LlmConfigCard";
 import type { HealthResponse, RunSummary, TabKey } from "./types/api";
 import { ApiError, fetchHealth, fetchRuns } from "./api/client";
+
+const ResultsDashboardView = lazy(
+  () => import("./components/ResultsDashboardView"),
+);
+const CompareRunsView = lazy(() => import("./components/CompareRunsView"));
 
 function errorMessage(error: unknown): string {
   if (error instanceof ApiError) return error.message;
   return error instanceof Error ? error.message : String(error);
 }
 
+function parseHashRoute(hash: string): { tab: TabKey; runId: string | null } {
+  const cleaned = hash.replace(/^#\/?/, "").trim();
+  if (!cleaned) return { tab: "new", runId: null };
+  const [head, ...rest] = cleaned.split("/");
+  const runId = rest.length > 0 ? decodeURIComponent(rest.join("/")) : null;
+  if (head === "live") return { tab: "live", runId: runId || null };
+  if (head === "results") return { tab: "results", runId: runId || null };
+  if (head === "compare") return { tab: "compare", runId: null };
+  return { tab: "new", runId: null };
+}
+
+function formatHashRoute(tab: TabKey, runId: string | null): string {
+  if ((tab === "live" || tab === "results") && runId) {
+    return `#/${tab}/${encodeURIComponent(runId)}`;
+  }
+  return `#/${tab}`;
+}
+
 export default function App() {
+  const initialRoute = useMemo(() => parseHashRoute(window.location.hash), []);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
   const [runs, setRuns] = useState<RunSummary[]>([]);
   const [runsLoading, setRunsLoading] = useState(true);
-  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<TabKey>("new");
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(
+    initialRoute.runId,
+  );
+  const [activeTab, setActiveTab] = useState<TabKey>(initialRoute.tab);
+  const [llmForm, setLlmForm] = useState<LlmFormState>(() =>
+    loadInitialLlmFormState(),
+  );
+  const [llmExpanded, setLlmExpanded] = useState<boolean>(() => {
+    const init = loadInitialLlmFormState();
+    return init.mode === "custom" && !init.apiKey.trim();
+  });
+
   const mountedRef = useRef(true);
 
   const refreshAll = useCallback(async (showSpinner = false) => {
@@ -52,17 +97,60 @@ export default function App() {
     }
   }, []);
 
+  // Sync URL hash with current tab and run_id.
+  useEffect(() => {
+    const target = formatHashRoute(activeTab, selectedRunId);
+    if (window.location.hash !== target) {
+      window.history.replaceState(null, "", target);
+    }
+  }, [activeTab, selectedRunId]);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const parsed = parseHashRoute(window.location.hash);
+      setActiveTab(parsed.tab);
+      if (parsed.runId) {
+        setSelectedRunId(parsed.runId);
+      }
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
+  // Adaptive visibility-aware polling: 4s when active/interrupted, 15s when idle, paused when hidden.
+  const hasBusyActivity = useMemo(
+    () =>
+      Boolean(health?.active_run_id) ||
+      runs.some((r) => r.status === "RUNNING" || r.status === "INTERRUPTED"),
+    [health, runs],
+  );
+
   useEffect(() => {
     mountedRef.current = true;
     void refreshAll(true);
-    const timer = window.setInterval(() => {
-      void refreshAll(false);
-    }, 4000);
     return () => {
       mountedRef.current = false;
-      window.clearInterval(timer);
     };
   }, [refreshAll]);
+
+  useEffect(() => {
+    const intervalMs = hasBusyActivity ? 4000 : 15000;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void refreshAll(false);
+      }
+    }, intervalMs);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void refreshAll(false);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [hasBusyActivity, refreshAll]);
 
   const handleSelectRun = useCallback(
     (runId: string) => {
@@ -96,6 +184,24 @@ export default function App() {
     [refreshAll],
   );
 
+  const handleOpenLlmSettings = useCallback(() => {
+    setLlmExpanded(true);
+    setActiveTab("new");
+  }, []);
+
+  const activeLlmLabel = useMemo(() => {
+    if (llmForm.mode === "custom") {
+      if (llmForm.apiKey.trim()) {
+        return llmForm.model.trim() || "自定义已配置";
+      }
+      return "自定义（待填 Key）";
+    }
+    if (llmForm.mode === "pi") {
+      return llmForm.model.trim() || "Pi 模型";
+    }
+    return health?.env_llm_configured ? health.llm_model : "环境变量";
+  }, [llmForm, health]);
+
   const renderPlaceholder = () => (
     <div className="view">
       <div className="view-header">
@@ -123,11 +229,22 @@ export default function App() {
     </div>
   );
 
+  const renderLazyFallback = (label: string) => (
+    <div className="view">
+      <section className="card">
+        <div className="loading-inline">
+          <Loader2 size={16} className="spin" /> 正在按需加载{label}…
+        </div>
+      </section>
+    </div>
+  );
+
   return (
     <div className="app-shell">
       <Sidebar
         health={health}
         healthError={healthError}
+        activeLlmLabel={activeLlmLabel}
         runs={runs}
         runsLoading={runsLoading}
         selectedRunId={selectedRunId}
@@ -140,33 +257,55 @@ export default function App() {
       />
 
       <main className="main">
-        {activeTab === "new" ? (
-          <NewRunView health={health} onLaunched={handleLaunched} />
-        ) : null}
-        {activeTab === "live" ? (
-          selectedRunId ? (
-            <LiveMonitorView
-              key={`live-${selectedRunId}`}
-              runId={selectedRunId}
-              onRunChanged={refreshRunsOnly}
-              onOpenResults={() => setActiveTab("results")}
+        <ErrorBoundary>
+          {/* Keep NewRunView mounted so uploaded files & form edits persist across tabs */}
+          <div style={{ display: activeTab === "new" ? undefined : "none" }}>
+            <NewRunView
+              health={health}
+              llmForm={llmForm}
+              onLlmFormChange={setLlmForm}
+              llmExpanded={llmExpanded}
+              onToggleLlmExpanded={() => setLlmExpanded((prev) => !prev)}
+              onLaunched={handleLaunched}
             />
-          ) : (
-            renderPlaceholder()
-          )
-        ) : null}
-        {activeTab === "results" ? (
-          selectedRunId ? (
-            <ResultsDashboardView
-              key={`results-${selectedRunId}`}
-              runId={selectedRunId}
-              onRunsRefresh={refreshRunsOnly}
-            />
-          ) : (
-            renderPlaceholder()
-          )
-        ) : null}
-        {activeTab === "compare" ? <CompareRunsView runs={runs} /> : null}
+          </div>
+
+          {activeTab === "live" ? (
+            selectedRunId ? (
+              <LiveMonitorView
+                key={`live-${selectedRunId}`}
+                runId={selectedRunId}
+                health={health}
+                llmForm={llmForm}
+                onRunChanged={refreshRunsOnly}
+                onOpenResults={() => setActiveTab("results")}
+                onOpenLlmSettings={handleOpenLlmSettings}
+              />
+            ) : (
+              renderPlaceholder()
+            )
+          ) : null}
+
+          {activeTab === "results" ? (
+            selectedRunId ? (
+              <Suspense fallback={renderLazyFallback("结果看板")}>
+                <ResultsDashboardView
+                  key={`results-${selectedRunId}`}
+                  runId={selectedRunId}
+                  onRunsRefresh={refreshRunsOnly}
+                />
+              </Suspense>
+            ) : (
+              renderPlaceholder()
+            )
+          ) : null}
+
+          {activeTab === "compare" ? (
+            <Suspense fallback={renderLazyFallback("横向对比")}>
+              <CompareRunsView runs={runs} />
+            </Suspense>
+          ) : null}
+        </ErrorBoundary>
       </main>
     </div>
   );

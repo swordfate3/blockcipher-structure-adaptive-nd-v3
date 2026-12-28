@@ -2671,39 +2671,49 @@ def test_fetch_llm_models_endpoint_and_redaction(
         def json(self) -> Any:
             return self._payload
 
-    def _fake_get(
-        url: str, *, headers: dict[str, str], timeout: float
-    ) -> _FakeResp:
-        seen_calls.append((url, dict(headers)))
-        if "fail-host" in url:
-            return _FakeResp(
-                401,
-                {},
-                text=f"Unauthorized for {secret_key}",
-            )
-        return _FakeResp(
-            200,
-            {
-                "object": "list",
-                "data": [
-                    {
-                        "id": "gpt-5.2",
-                        "owned_by": "openai",
-                        "context_length": 272000,
-                        "max_tokens": 128000,
-                    },
-                    {
-                        "id": "deepseek-chat",
-                        "display_name": "DeepSeek Chat",
-                        "owned_by": "deepseek",
-                        "context_window": 131072,
-                    },
-                    {"id": "deepseek-chat"},
-                ],
-            },
-        )
+    class _FakeAsyncClient:
+        def __init__(self, *, timeout: float = 15.0) -> None:
+            self.timeout = timeout
 
-    monkeypatch.setattr(httpx, "get", _fake_get)
+        async def __aenter__(self) -> _FakeAsyncClient:
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+        async def get(
+            self, url: str, *, headers: dict[str, str]
+        ) -> _FakeResp:
+            seen_calls.append((url, dict(headers)))
+            if "fail-host" in url:
+                return _FakeResp(
+                    401,
+                    {},
+                    text=f"Unauthorized for {secret_key}",
+                )
+            return _FakeResp(
+                200,
+                {
+                    "object": "list",
+                    "data": [
+                        {
+                            "id": "gpt-5.2",
+                            "owned_by": "openai",
+                            "context_length": 272000,
+                            "max_tokens": 128000,
+                        },
+                        {
+                            "id": "deepseek-chat",
+                            "display_name": "DeepSeek Chat",
+                            "owned_by": "deepseek",
+                            "context_window": 131072,
+                        },
+                        {"id": "deepseek-chat"},
+                    ],
+                },
+            )
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
     app = create_app(tmp_path / "runs", pi_models_path=tmp_path / "none.json")
     with TestClient(app) as client:
         # Missing base_url returns 400
@@ -2745,3 +2755,133 @@ def test_fetch_llm_models_endpoint_and_redaction(
         assert err_data["ok"] is False
         assert "HTTP 401" in (err_data["error"] or "")
         assert "[REDACTED]" in (err_data["error"] or "")
+
+
+def test_cancel_active_run_live_logs_and_resume_with_custom_llm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_llm_env(monkeypatch)
+    secret = "sk-live-cancel-secret-4242"
+    runs_root = tmp_path / "runs"
+    resume_env_dump = tmp_path / "resume_env.json"
+
+    long_script = (
+        "import os, sys, time\n"
+        "print('BOOT_OK key=' + os.environ.get('CIPHER_AGENT_API_KEY', ''), flush=True)\n"
+        "time.sleep(30)\n"
+    )
+    resume_script = (
+        "import json, os, sys\n"
+        "out = {k: os.environ[k] for k in os.environ if k.startswith('CIPHER_AGENT_')}\n"
+        "open(sys.argv[1], 'w', encoding='utf-8').write(json.dumps(out))\n"
+    )
+
+    def factory(**kwargs: Any) -> list[str]:
+        if kwargs.get("kind") == "resume":
+            return [sys.executable, "-B", "-c", resume_script, str(resume_env_dump)]
+        return [sys.executable, "-B", "-c", long_script]
+
+    app = create_app(
+        runs_root,
+        pi_models_path=tmp_path / "none.json",
+        runner_cmd_factory=factory,
+    )
+    with TestClient(app) as client:
+        # Start long-running job
+        create = client.post(
+            "/api/v1/runs",
+            files={"input_file": ("toy.py", b"x=1\n", "text/plain")},
+            data={
+                "run_id": "cancel-target",
+                "preset": "smoke",
+                "llm_config_json": json.dumps(
+                    {
+                        "base_url": "https://api.example.invalid/v1",
+                        "api_key": secret,
+                        "model": "deepseek-chat",
+                    }
+                ),
+            },
+        )
+        assert create.status_code == 202
+
+        # Wait until live log line appears and verify API key redaction
+        deadline = time.monotonic() + 5.0
+        logs_body: dict[str, Any] = {}
+        while time.monotonic() < deadline:
+            r_logs = client.get("/api/v1/runs/cancel-target/logs?tail=50")
+            assert r_logs.status_code == 200
+            assert secret not in r_logs.text
+            logs_body = r_logs.json()
+            if any("BOOT_OK" in line for line in logs_body.get("lines", [])):
+                break
+            time.sleep(0.05)
+        assert logs_body["active"] is True
+        assert any("BOOT_OK key=[REDACTED]" in line for line in logs_body["lines"])
+
+        # Cancelling wrong run returns 409
+        wrong = client.post("/api/v1/runs/other-run/cancel")
+        assert wrong.status_code == 409
+
+        # Cancel active run succeeds and releases lock
+        cancelled = client.post("/api/v1/runs/cancel-target/cancel")
+        assert cancelled.status_code == 200
+        cbody = cancelled.json()
+        assert cbody["cancelled"] is True
+        assert isinstance(cbody["pid"], int)
+
+        # Cancelling again returns 409
+        again = client.post("/api/v1/runs/cancel-target/cancel")
+        assert again.status_code == 409
+
+        # Logs remain readable after cancel and contain cancellation marker
+        after_logs = client.get("/api/v1/runs/cancel-target/logs").json()
+        assert after_logs["active"] is False
+        assert any("cancelled by user" in line for line in after_logs["lines"])
+
+        # Post-restart resume with custom llm_config passes key/base_url cleanly
+        gate_dir = _write_saved_run(runs_root, "restart-resume")
+        _build_interrupt_checkpoint_db(
+            gate_dir / "checkpoints.sqlite", "restart-resume"
+        )
+        resume_secret = "sk-post-restart-secret-777"
+        resumed = client.post(
+            "/api/v1/runs/restart-resume/resume",
+            json={
+                "action": "approve",
+                "use_pi_ds_flash": False,
+                "llm_config": {
+                    "base_url": "https://resume.example.invalid/v1",
+                    "api_key": resume_secret,
+                    "model": "deepseek-flash",
+                    "thinking_level": "low",
+                },
+            },
+        )
+        assert resumed.status_code == 202
+        assert resume_secret not in resumed.text
+        deadline2 = time.monotonic() + 5.0
+        while not resume_env_dump.exists() and time.monotonic() < deadline2:
+            time.sleep(0.05)
+        assert resume_env_dump.exists()
+        child_env = json.loads(resume_env_dump.read_text(encoding="utf-8"))
+        assert child_env["CIPHER_AGENT_API_KEY"] == resume_secret
+        assert child_env["CIPHER_AGENT_BASE_URL"] == "https://resume.example.invalid/v1"
+        assert child_env["CIPHER_AGENT_MODEL"] == "deepseek-flash"
+        assert child_env["CIPHER_AGENT_THINKING_LEVEL"] == "low"
+
+
+def test_upload_size_limit_returns_413(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cipher_agent.web import app as web_app_mod
+
+    monkeypatch.setattr(web_app_mod, "MAX_INPUT_UPLOAD_BYTES", 32)
+    app = create_app(tmp_path / "runs", pi_models_path=tmp_path / "none.json")
+    with TestClient(app) as client:
+        oversized = client.post(
+            "/api/v1/check",
+            files={"input_file": ("big.py", b"x" * 64, "text/plain")},
+            data={"preset": "smoke"},
+        )
+        assert oversized.status_code == 413
