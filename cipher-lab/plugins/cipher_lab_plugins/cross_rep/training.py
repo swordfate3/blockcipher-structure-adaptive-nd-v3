@@ -30,6 +30,7 @@ from .config import (
     MLP_METHOD,
     PROSPECTIVE_4X16_METHOD,
     PROSPECTIVE_4X16_MLP_METHOD,
+    PROSPECTIVE_CHAM_ROT_METHOD,
     PROSPECTIVE_GPD_SKINNY_METHOD,
     PROSPECTIVE_GPD_SKINNY_METHODS,
     PROSPECTIVE_GPD_SKINNY_MLP_METHOD,
@@ -120,6 +121,11 @@ _EXPECTED_PARAMETER_COUNTS_BY_METHOD: dict[str, dict[RepMode, int]] = {
         'R0+': 106_785,
         'R2_4x16': 106_785,
         'R3_skinny_gpd': 106_785,
+    },
+    PROSPECTIVE_CHAM_ROT_METHOD: {
+        'R0+': 108_697,
+        'R2_4x16': 110_881,
+        'R2_rot4x16': 110_881,
     },
 }
 

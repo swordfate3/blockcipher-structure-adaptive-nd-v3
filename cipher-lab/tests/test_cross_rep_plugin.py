@@ -1525,3 +1525,168 @@ def test_prospective_gpd_end_to_end_and_report(
     assert summary['models'][slot_gpd]['architecture'] == exp_arch
     assert summary['models'][slot_gpd]['parameter_count'] == exp_params
     assert summary['models'][slot_gpd]['input_shape'] == exp_shape
+
+
+PROSPECTIVE_CHAM_ROT_CONFIG_DIR = (
+    Path(__file__).resolve().parents[1] / 'configs' / 'cross-rep-cham-rot'
+)
+
+
+def test_cham_rot_representation_inverse_rotation_and_params() -> None:
+    import numpy as np
+    import torch
+    from cipher_lab_plugins.cross_rep import config, model, representations, training
+
+    from cipher_lab.representations.arx_input import encode_pairs
+
+    def rol16(v: Any, k: int) -> Any:
+        k %= 16
+        return ((v << np.uint16(k)) | (v >> np.uint16((16 - k) % 16))).astype(np.uint16)
+
+    rng = np.random.default_rng(25)
+    x0 = rng.integers(0, 1 << 16, size=(6, 4), dtype=np.uint16)
+    x1 = rng.integers(0, 1 << 16, size=(6, 4), dtype=np.uint16)
+    rk = rng.integers(0, 1 << 16, size=(6,), dtype=np.uint16)
+    # Odd-round CHAM (r25 -> index=24, alpha=1, beta=8):
+    # X'_0 = X_1, X'_1 = X_2, X'_2 = X_3, X'_3 = ROL8((X_0 ^ 24) + (ROL1(X_1) ^ rk))
+    add_sum0 = ((x0[:, 0] ^ np.uint16(24)) + (rol16(x0[:, 1], 1) ^ rk)).astype(np.uint16)
+    add_sum1 = ((x1[:, 0] ^ np.uint16(24)) + (rol16(x1[:, 1], 1) ^ rk)).astype(np.uint16)
+    y0 = np.stack([x0[:, 1], x0[:, 2], x0[:, 3], rol16(add_sum0, 8)], axis=1).astype(np.uint16)
+    y1 = np.stack([x1[:, 1], x1[:, 2], x1[:, 3], rol16(add_sum1, 8)], axis=1).astype(np.uint16)
+    # Expected aligned words after (ROL1, 0, 0, ROR8):
+    a0 = np.stack([rol16(x0[:, 1], 1), x0[:, 2], x0[:, 3], add_sum0], axis=1).astype(np.uint16)
+    a1 = np.stack([rol16(x1[:, 1], 1), x1[:, 2], x1[:, 3], add_sum1], axis=1).astype(np.uint16)
+
+    big_u2 = np.dtype('uint16').newbyteorder('>')
+    y_bytes = np.stack(
+        [
+            y0.astype(big_u2, order='C').view(np.uint8).reshape(6, 8),
+            y1.astype(big_u2, order='C').view(np.uint8).reshape(6, 8),
+        ],
+        axis=1,
+    )
+    a_bytes = np.stack(
+        [
+            a0.astype(big_u2, order='C').view(np.uint8).reshape(6, 8),
+            a1.astype(big_u2, order='C').view(np.uint8).reshape(6, 8),
+        ],
+        axis=1,
+    )
+    y_bits = torch.from_numpy(
+        encode_pairs(y_bytes, words=4, word_bits=16)[:, :, :4, :16]
+        .reshape(6, 1, 2, 64)
+        .astype(np.float32)
+    )
+    a_bits = torch.from_numpy(
+        encode_pairs(a_bytes, words=4, word_bits=16)[:, :, :4, :16]
+        .reshape(6, 1, 2, 64)
+        .astype(np.float32)
+    )
+
+    r4 = representations.encode_representation(y_bits, 'R2_4x16')
+    rrot = representations.encode_representation(y_bits, 'R2_rot4x16')
+    expected = representations.encode_representation(a_bits, 'R2_4x16')
+    assert r4.shape == (6, 12, 16)
+    assert rrot.shape == (6, 12, 16)
+    assert torch.equal(rrot, expected)
+
+    ident = representations.representation_identity('R2_rot4x16')
+    assert ident['shape'] == [12, 16]
+    assert ident['word_rotations'] == [-1, 0, 0, 8]
+
+    exp_params = {'R0+': 108_697, 'R2_4x16': 110_881, 'R2_rot4x16': 110_881}
+    trunks: set[str] = set()
+    for idx, mode in enumerate(config.PROSPECTIVE_CHAM_ROT_MODES):
+        ch, length = representations.REPRESENTATION_SHAPES[mode]
+        inst: model.UnifiedRepModel = training._construct_model(
+            ch, length, config.PROSPECTIVE_CHAM_ROT_METHOD
+        )
+        inst.initialize_paired(shared_seed=26122873, adapter_seed=26122873 + 1000 + idx)
+        assert inst.parameter_count() == exp_params[mode]
+        assert inst.parameter_count() == training.expected_parameter_count(
+            mode, config.PROSPECTIVE_CHAM_ROT_METHOD
+        )
+        trunks.add(inst.trunk_readout_sha256())
+    assert len(trunks) == 1
+
+
+def test_prospective_cham_rot_end_to_end_and_report(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import secrets
+
+    import torch
+    from cipher_lab_plugins.cross_rep import application, config, report
+    from cipher_lab_plugins.innovation1 import resources
+
+    from cipher_lab.artifacts import read_saved
+
+    monkeypatch.setattr(resources, 'production_rss_bytes', lambda: 1024)
+    raw = json.loads(
+        (PROSPECTIVE_CHAM_ROT_CONFIG_DIR / 'cham-r25.json').read_text(encoding='utf-8')
+    )
+    parsed = config.parse(raw)
+    assert parsed.method == config.PROSPECTIVE_CHAM_ROT_METHOD
+    assert parsed.modes == ('R0+', 'R2_4x16', 'R2_rot4x16')
+    with pytest.raises(ValueError, match='INVALID_CROSS_REP_OFFICIAL_BUDGET'):
+        config.parse(raw | {'cipher': 'SKINNY', 'rounds': 7})
+
+    cfg = replace(
+        parsed,
+        device='cuda:0',
+        train=4,
+        dev=4,
+        test=4,
+        batch=2,
+        eval_batch=2,
+        epochs=2,
+    )
+
+    monkeypatch.setattr(application, 'load_config', lambda _p: cfg)
+    monkeypatch.setattr(secrets, 'token_bytes', lambda n: bytes(range(n)))
+    monkeypatch.setattr(application, 'validate_output_root', lambda p, **_kw: p)
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: False)
+    monkeypatch.setattr(
+        torch.cuda, 'get_device_properties', lambda _d: Mock(total_memory=48 * 1024**3)
+    )
+    monkeypatch.setattr(torch.cuda, 'set_per_process_memory_fraction', lambda _f, _d: None)
+    monkeypatch.setattr(torch.nn.Module, 'to', lambda self, *_a, **_kw: self)
+    orig_tensor = torch.tensor
+
+    def cpu_tensor(data: Any, *args: Any, **kwargs: Any) -> Any:
+        kwargs['device'] = 'cpu'
+        return orig_tensor(data, *args, **kwargs)
+
+    monkeypatch.setattr(torch, 'tensor', cpu_tensor)
+    _install_fake_runtime(monkeypatch)
+
+    rc = application.main([
+        'run',
+        '--config',
+        str(PROSPECTIVE_CHAM_ROT_CONFIG_DIR / 'cham-r25.json'),
+        '--root',
+        str(tmp_path),
+        '--id',
+        'cham-rot-e2e',
+    ])
+    assert rc == 0
+    assert 'CROSS_REP_FINAL_BUDGET_OK' in capsys.readouterr().out
+
+    saved = read_saved(tmp_path, 'cham-rot-e2e')
+    assert saved['status'] == 'SUCCEEDED'
+    report.verify_saved(saved, cfg)
+
+    summary = saved['summary']
+    assert isinstance(summary, dict)
+    slot_rot = config.model_slot('CHAM', 'R2_rot4x16')
+    assert summary['models'][slot_rot]['architecture'] == 'unified-rep-resnet-v1'
+    assert summary['models'][slot_rot]['parameter_count'] == 110_881
+    assert summary['models'][slot_rot]['input_shape'] == [12, 16]
+    assert set(summary['test']['CHAM']['pairwise'].keys()) == {
+        'R2_4x16_minus_R0+',
+        'R2_rot4x16_minus_R0+',
+        'R2_rot4x16_minus_R2_4x16',
+    }
+

@@ -24,6 +24,7 @@ RepresentationKind = Literal[
     'R2',
     'R3',
     'R2_4x16',
+    'R2_rot4x16',
     'R0+_128',
     'R2_4x32',
     'R2_rot4x32',
@@ -38,6 +39,7 @@ ALL_REPRESENTATION_KINDS: tuple[RepresentationKind, ...] = (
     'R2',
     'R3',
     'R2_4x16',
+    'R2_rot4x16',
     'R0+_128',
     'R2_4x32',
     'R2_rot4x32',
@@ -50,6 +52,9 @@ _BLOCK_128_KINDS: frozenset[RepresentationKind] = frozenset({
 # Public inverse cyclic shifts on MSB0 32-bit LEA ciphertext words:
 # Y0=ROL(s0,9)->ROR(9)=roll(+9), Y1=ROR(s1,5)->ROL(5)=roll(-5), Y2=ROR(s2,3)->ROL(3)=roll(-3), Y3=X0
 LEA_INVERSE_WORD_SHIFTS: tuple[int, int, int, int] = (9, -5, -3, 0)
+# Public inverse cyclic shifts on MSB0 16-bit CHAM ciphertext words (odd-round index%2==0,
+# alpha=1, beta=8): X'_0=X_1->ROL(1)=roll(-1), X'_3=ROL(s,8)->ROR(8)=roll(+8).
+CHAM_INVERSE_WORD_SHIFTS: tuple[int, int, int, int] = (-1, 0, 0, 8)
 SPECK_INVERSE_Y_SHIFT = 3
 REPRESENTATION_SHAPES: dict[RepresentationKind, tuple[int, int]] = {
     'R0': (2, 64),
@@ -58,6 +63,7 @@ REPRESENTATION_SHAPES: dict[RepresentationKind, tuple[int, int]] = {
     'R2': (6, 32),
     'R3': (7, 32),
     'R2_4x16': (12, 16),
+    'R2_rot4x16': (12, 16),
     'R0+_128': (3, 128),
     'R2_4x32': (12, 32),
     'R2_rot4x32': (12, 32),
@@ -110,7 +116,17 @@ def encode_representation(
     if bits.dtype != torch.float32:
         raise ValueError('expected FP32 bits')
 
-    if kind in ('R0', 'R0+', 'R2', 'R2_4x16', 'R0+_128', 'R2_4x32', 'R2_rot4x32', 'R3_speck_gpd'):
+    if kind in (
+        'R0',
+        'R0+',
+        'R2',
+        'R2_4x16',
+        'R2_rot4x16',
+        'R0+_128',
+        'R2_4x32',
+        'R2_rot4x32',
+        'R3_speck_gpd',
+    ):
         if permutation is not None or rotations is not None or backstep_rounds is not None:
             raise ValueError('UNEXPECTED_REPRESENTATION_PARAMETERS')
     elif kind == 'R1':
@@ -151,6 +167,25 @@ def encode_representation(
     if kind == 'R2_4x16':
         c_words = bits[:, 0, 0].bool().reshape(-1, 4, 16)
         cp_words = bits[:, 0, 1].bool().reshape(-1, 4, 16)
+        d_words = c_words ^ cp_words
+        return torch.cat((c_words, cp_words, d_words), dim=1).float()
+    if kind == 'R2_rot4x16':
+        c_raw = bits[:, 0, 0].bool().reshape(-1, 4, 16)
+        cp_raw = bits[:, 0, 1].bool().reshape(-1, 4, 16)
+        c_words = torch.stack(
+            tuple(
+                torch.roll(c_raw[:, idx], shifts=shift, dims=-1)
+                for idx, shift in enumerate(CHAM_INVERSE_WORD_SHIFTS)
+            ),
+            dim=1,
+        )
+        cp_words = torch.stack(
+            tuple(
+                torch.roll(cp_raw[:, idx], shifts=shift, dims=-1)
+                for idx, shift in enumerate(CHAM_INVERSE_WORD_SHIFTS)
+            ),
+            dim=1,
+        )
         d_words = c_words ^ cp_words
         return torch.cat((c_words, cp_words, d_words), dim=1).float()
     if kind == 'R3_skinny_gpd':
@@ -239,6 +274,8 @@ def representation_identity(
             raise ValueError('UNEXPECTED_REPRESENTATION_PARAMETERS')
         if kind == 'R2_rot4x32':
             record['word_rotations'] = list(LEA_INVERSE_WORD_SHIFTS)
+        elif kind == 'R2_rot4x16':
+            record['word_rotations'] = list(CHAM_INVERSE_WORD_SHIFTS)
         elif kind == 'R3_speck_gpd':
             record['gpd'] = 'speck-keyless-y-prev-ror3'
             record['y_inverse_shift'] = SPECK_INVERSE_Y_SHIFT
