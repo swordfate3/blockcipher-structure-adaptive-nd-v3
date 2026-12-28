@@ -173,3 +173,134 @@ def test_guarded_client_with_fake_from_keyword_and_max_calls_property() -> None:
     assert client.invoke_text([HumanMessage(content="hello")]) == "ok"
     with pytest.raises(BudgetExceededError):
         client.invoke_text([HumanMessage(content="again")])
+
+
+class _DummyResponse:
+    def __init__(self, status_code: int, text: str) -> None:
+        self.status_code = status_code
+        self.text = text
+
+
+class _DummyAPIError(RuntimeError):
+    def __init__(self, message: str, *, status_code: int, body_text: str = "") -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.response = _DummyResponse(status_code, body_text)
+
+
+def test_llm_config_max_retries_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CIPHER_AGENT_MAX_RETRIES", raising=False)
+    assert LLMConfig.from_env().max_retries == 3
+
+    monkeypatch.setenv("CIPHER_AGENT_MAX_RETRIES", "5")
+    assert LLMConfig.from_env().max_retries == 5
+
+
+def test_guarded_client_retries_transient_502_and_succeeds() -> None:
+    attempts = 0
+    sleeps: list[float] = []
+
+    class _FlakyStructured:
+        def invoke(self, messages: Sequence[Any]) -> dict[str, Any]:
+            nonlocal attempts
+            attempts += 1
+            if attempts < 3:
+                raise _DummyAPIError(
+                    "Error code: 502",
+                    status_code=502,
+                    body_text="<html>502 Bad Gateway</html>",
+                )
+            return {"value": 99}
+
+    class _FlakyBackend:
+        def with_structured_output(self, schema: type[BaseModel]) -> _FlakyStructured:
+            return _FlakyStructured()
+
+    cfg = LLMConfig(
+        api_key="sk-top-secret-key",
+        base_url="https://gateway.example.invalid/v1",
+        model="deepseek-flash",
+        max_retries=3,
+    )
+    client = GuardedLLMClient(
+        _FlakyBackend(),
+        max_calls=2,
+        config=cfg,
+        sleep=sleeps.append,
+    )
+    result = client.invoke_structured([HumanMessage(content="extract")], Answer)
+    assert result == Answer(value=99)
+    assert attempts == 3
+    assert client.call_count == 1
+    assert sleeps == [2.0, 4.0]
+
+
+def test_guarded_client_502_exhausted_reports_host_status_and_redacts_secret() -> None:
+    sleeps: list[float] = []
+
+    class _Always502Backend:
+        def invoke(self, messages: Sequence[Any]) -> AIMessage:
+            raise _DummyAPIError(
+                "Error code: 502 with sk-top-secret-key",
+                status_code=502,
+                body_text="Bad Gateway upstream timeout sk-top-secret-key",
+            )
+
+    cfg = LLMConfig(
+        api_key="sk-top-secret-key",
+        base_url="https://gateway.example.invalid/v1",
+        model="deepseek-flash",
+        max_retries=2,
+    )
+    client = GuardedLLMClient(
+        _Always502Backend(),
+        max_calls=5,
+        config=cfg,
+        sleep=sleeps.append,
+    )
+    with pytest.raises(LLMInvocationError) as exc_info:
+        client.invoke_text([HumanMessage(content="ping")])
+
+    msg = str(exc_info.value)
+    assert "status=502" in msg
+    assert "model=deepseek-flash" in msg
+    assert "host=gateway.example.invalid" in msg
+    assert "retries=2" in msg
+    assert "Bad Gateway" in msg
+    assert "sk-top-secret-key" not in msg
+    assert sleeps == [2.0, 4.0]
+    assert client.call_count == 1
+
+
+def test_guarded_client_does_not_retry_non_transient_401() -> None:
+    attempts = 0
+    sleeps: list[float] = []
+
+    class _AuthFailStructured:
+        def invoke(self, messages: Sequence[Any]) -> dict[str, Any]:
+            nonlocal attempts
+            attempts += 1
+            raise _DummyAPIError("Error code: 401", status_code=401, body_text="Unauthorized")
+
+    class _AuthFailBackend:
+        def with_structured_output(self, schema: type[BaseModel]) -> _AuthFailStructured:
+            return _AuthFailStructured()
+
+    cfg = LLMConfig(
+        api_key="sk-bad",
+        base_url="https://gateway.example.invalid/v1",
+        model="deepseek-flash",
+        max_retries=3,
+    )
+    client = GuardedLLMClient(
+        _AuthFailBackend(),
+        max_calls=5,
+        config=cfg,
+        sleep=sleeps.append,
+    )
+    with pytest.raises(LLMInvocationError) as exc_info:
+        client.invoke_structured([HumanMessage(content="extract")], Answer)
+
+    assert attempts == 1
+    assert sleeps == []
+    assert "status=401" in str(exc_info.value)
