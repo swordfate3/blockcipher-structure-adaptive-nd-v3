@@ -684,3 +684,32 @@ def test_extract_and_verify_uses_external_kats_authoritatively(tmp_path: Path) -
 
     with pytest.raises(ValueError):
         extract_and_verify_cipher(_make_doc(), client, store, max_repairs=-1)
+
+
+def test_sandbox_passes_numpy_site_dir_for_isolated_python(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess as sp
+
+    from cipher_agent.extraction import sandbox as sandbox_mod
+
+    numpy_site = sandbox_mod._resolve_numpy_site_dir()
+    assert numpy_site != ""
+    assert (Path(numpy_site) / "numpy").is_dir()
+
+    captured_cmd: list[str] = []
+    real_run = sp.run
+
+    def _spy_run(cmd: Any, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(cmd, list):
+            captured_cmd.extend(str(part) for part in cmd)
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(sp, "run", _spy_run)
+    kat = _toy_kat(plaintext_hex="1234", key_hex="abcd", rounds=3)
+    report = verify_cipher_code(_TOY_CIPHER_SOURCE, _make_spec([kat]))
+    assert report.passed is True
+    assert report.kat_status == "PASS"
+    assert len(captured_cmd) >= 10
+    assert captured_cmd[1] == "-I"
+    assert captured_cmd[-1] == numpy_site

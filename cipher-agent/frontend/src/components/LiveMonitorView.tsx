@@ -1035,7 +1035,8 @@ export default function LiveMonitorView({
                           ) : null}
                           {errors.length > 0 ? (
                             <span className="chip warn">
-                              {errors.length} 条 KAT 差异
+                              {errors.length} 条
+                              {event.kat_status === "FAIL" ? " KAT 差异" : "核验错误"}
                             </span>
                           ) : null}
                           {passed ? (
@@ -1043,7 +1044,9 @@ export default function LiveMonitorView({
                               <ShieldCheck size={12} />
                               {priorFailures > 0
                                 ? `修复成功（此前失败 ${priorFailures} 次）`
-                                : "KAT 校验通过"}
+                                : event.kat_status === "PASS"
+                                  ? "KAT 校验通过"
+                                  : "沙箱校验通过（无 KAT）"}
                             </span>
                           ) : (
                             <span className="chip warn">

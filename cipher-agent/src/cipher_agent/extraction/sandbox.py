@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import importlib.util
 import json
 import os
 import subprocess
@@ -219,6 +220,10 @@ import math
 import resource
 import sys
 from pathlib import Path
+
+_numpy_site = sys.argv[6] if len(sys.argv) > 6 else ""
+if _numpy_site and _numpy_site not in sys.path:
+    sys.path.append(_numpy_site)
 
 import numpy as np
 
@@ -473,6 +478,21 @@ if __name__ == "__main__":
 '''
 
 
+def _resolve_numpy_site_dir() -> str:
+    """Return the site-packages directory containing numpy for -I subprocesses."""
+    spec = importlib.util.find_spec("numpy")
+    if spec is None:
+        return ""
+    locations = spec.submodule_search_locations
+    if locations:
+        first = next(iter(locations), "")
+        if first:
+            return str(Path(first).resolve().parent)
+    if spec.origin:
+        return str(Path(spec.origin).resolve().parent.parent)
+    return ""
+
+
 def _failed_report(
     *,
     code_sha256: str,
@@ -551,6 +571,7 @@ def verify_cipher_code(
             "NUMEXPR_NUM_THREADS": "1",
         }
 
+        numpy_site_dir = _resolve_numpy_site_dir()
         try:
             proc = subprocess.run(
                 [
@@ -563,6 +584,7 @@ def verify_cipher_code(
                     str(result_path),
                     str(timeout_sec),
                     str(memory_limit_mb),
+                    numpy_site_dir,
                 ],
                 cwd=str(tmp_dir),
                 env=env,
