@@ -176,6 +176,7 @@ _OFFICIAL_GPD_SKINNY_STAGE_TASKS: dict[
 ] = {
     (9_000_000, 1_000_000, 262_144, 10, 5_000, 4_096, 14_400, 28_800): frozenset({
         ('SKINNY', 7),
+        ('SKINNY', 8),
     }),
 }
 _OFFICIAL_LR = 0.001

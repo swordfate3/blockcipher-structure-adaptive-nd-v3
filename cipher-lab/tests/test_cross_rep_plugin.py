@@ -1359,6 +1359,88 @@ def test_prospective_lea128_end_to_end_and_report(
 PROSPECTIVE_GPD_CONFIG_DIR = Path(__file__).resolve().parents[1] / 'configs' / 'cross-rep-gpd'
 
 
+def test_prospective_gpd_skinny_configs_and_r8_whitelist() -> None:
+    from cipher_lab_plugins.cross_rep import config
+
+    for filename, rounds, seeds in (
+        ('skinny-r7.json', 7, (26122571, 26122552, 26122591)),
+        ('skinny-r8.json', 8, (26122871, 26122852, 26122891)),
+    ):
+        raw = json.loads((PROSPECTIVE_GPD_CONFIG_DIR / filename).read_text(encoding='utf-8'))
+        cfg = config.parse(raw)
+        assert cfg.method == cfg.namespace == config.PROSPECTIVE_GPD_SKINNY_METHOD
+        assert cfg.cipher == 'SKINNY'
+        assert cfg.rounds == rounds
+        assert cfg.modes == ('R0+', 'R2_4x16', 'R3_skinny_gpd')
+        assert (cfg.train, cfg.dev, cfg.test, cfg.epochs) == (9_000_000, 1_000_000, 262_144, 10)
+        assert (cfg.batch, cfg.eval_batch) == (5_000, 4_096)
+        assert (cfg.init_seed, cfg.sample_seed, cfg.shuffle_seed) == seeds
+        assert cfg.lr == 0.001 and cfg.weight_decay == 1e-05
+        assert cfg.device == 'cuda:0'
+        assert (cfg.wall_seconds, cfg.cpu_seconds) == (14_400, 28_800)
+        assert (cfg.rss_bytes, cfg.output_bytes, cfg.cuda_bytes) == (
+            8_589_934_592,
+            2_147_483_648,
+            21_474_836_480,
+        )
+
+    raw_r8 = json.loads((PROSPECTIVE_GPD_CONFIG_DIR / 'skinny-r8.json').read_text(encoding='utf-8'))
+    for bad in (
+        {'rounds': 9},
+        {'cipher': 'SPECK', 'rounds': 7},
+        {'modes': ['R0', 'R0+', 'R1', 'R2', 'R3']},
+        {'lr': 0.01},
+        {'epochs': 9},
+        {'wall_seconds': 3_600},
+        {'device': 'cpu'},
+        {'extra': 1},
+    ):
+        with pytest.raises(ValueError):
+            config.parse(raw_r8 | bad)
+
+
+def test_prospective_gpd_skinny_r8_representation_and_provenance() -> None:
+    from hashlib import sha256
+
+    import numpy as np
+    import torch
+    from cipher_lab_plugins.cross_rep import config, representations, training
+    from cipher_lab_plugins.innovation1.checkpoint import canonical
+
+    from cipher_lab.representations.input import public_backstep
+
+    cfg = config.load_config(PROSPECTIVE_GPD_CONFIG_DIR / 'skinny-r8.json')
+    task = cfg.task
+    assert task.cipher == 'SKINNY' and task.rounds == 8
+    assert training._representation_args('R3_skinny_gpd', task) == (None, None, 8)
+
+    rng = np.random.default_rng(261228)
+    bits = torch.from_numpy(
+        rng.integers(0, 2, size=(5, 1, 2, 64), dtype=np.int64).astype(np.float32)
+    )
+    r8 = representations.encode_representation(bits, 'R3_skinny_gpd', backstep_rounds=8)
+    r7 = representations.encode_representation(bits, 'R3_skinny_gpd', backstep_rounds=7)
+    assert r8.shape == (5, 12, 16) and r8.dtype == torch.float32
+    back8 = public_backstep(bits, 8, pair_count=1)
+    assert torch.equal(r8, representations.encode_representation(back8, 'R2_4x16'))
+    assert not torch.equal(r8, r7)
+
+    perm, rotations, backstep = training._representation_args('R3_skinny_gpd', task)
+    ident = representations.representation_identity(
+        'R3_skinny_gpd', permutation=perm, rotations=rotations, backstep_rounds=backstep
+    )
+    assert ident['kind'] == 'R3_skinny_gpd'
+    assert ident['shape'] == [12, 16]
+    assert ident['explicit_xor'] is True
+    assert ident['gpd'] == 'skinny-public-backstep-4x16'
+    assert ident['backstep_rounds'] == 8
+    body = {k: v for k, v in ident.items() if k != 'sha256'}
+    assert ident['sha256'] == sha256(canonical(body).encode('ascii')).hexdigest()
+    ident7 = representations.representation_identity('R3_skinny_gpd', backstep_rounds=7)
+    assert ident7['backstep_rounds'] == 7
+    assert ident['sha256'] != ident7['sha256']
+
+
 def test_gpd_representations_bijection_and_params() -> None:
     import numpy as np
     import torch
@@ -1449,6 +1531,10 @@ def test_gpd_representations_bijection_and_params() -> None:
             'skinny-r7-mlp.json', 'gpd-skinny-mlp', 'R3_skinny_gpd',
             'unified-rep-mlp-v1', [12, 16], 106_785, True,
         ),
+        (
+            'skinny-r8.json', 'gpd-skinny-r8-res', 'R3_skinny_gpd',
+            'unified-rep-resnet-v1', [12, 16], 110_881, True,
+        ),
     ],
 )
 def test_prospective_gpd_end_to_end_and_report(
@@ -1525,3 +1611,5 @@ def test_prospective_gpd_end_to_end_and_report(
     assert summary['models'][slot_gpd]['architecture'] == exp_arch
     assert summary['models'][slot_gpd]['parameter_count'] == exp_params
     assert summary['models'][slot_gpd]['input_shape'] == exp_shape
+    if gpd_mode == 'R3_skinny_gpd':
+        assert summary['models'][slot_gpd]['representation']['backstep_rounds'] == cfg.rounds
