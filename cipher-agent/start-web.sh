@@ -207,18 +207,27 @@ setup_host_venv() {
     "httpx>=0.27"
   )
 
+  local uv_bin=""
   if command -v uv >/dev/null 2>&1; then
+    uv_bin="$(command -v uv)"
+  elif [[ -x "$HOME/.local/bin/uv" ]]; then
+    uv_bin="$HOME/.local/bin/uv"
+  elif [[ -x "$HOME/.cargo/bin/uv" ]]; then
+    uv_bin="$HOME/.cargo/bin/uv"
+  fi
+
+  if [[ -n "$uv_bin" ]]; then
     if [[ ! -x "$HOST_VENV/bin/python" ]]; then
-      uv venv --python 3.12 "$HOST_VENV"
+      "$uv_bin" venv --python 3.12 "$HOST_VENV"
     fi
-    echo "正在使用 uv 安装基础依赖..."
-    uv pip install --python "$HOST_VENV/bin/python" "${base_pkgs[@]}"
+    echo "正在使用 uv ($uv_bin) 安装基础依赖..."
+    "$uv_bin" pip install --python "$HOST_VENV/bin/python" "${base_pkgs[@]}"
     if [[ "$WITH_TORCH" -eq 1 ]]; then
       echo "正在使用 uv 安装 PyTorch（用于宿主机本地 CPU/GPU 训练）..."
       if [[ -n "$TORCH_INDEX_URL" ]]; then
-        uv pip install --python "$HOST_VENV/bin/python" --index-url "$TORCH_INDEX_URL" "torch>=2.6"
+        "$uv_bin" pip install --python "$HOST_VENV/bin/python" --index-url "$TORCH_INDEX_URL" "torch>=2.6"
       else
-        uv pip install --python "$HOST_VENV/bin/python" "torch>=2.6"
+        "$uv_bin" pip install --python "$HOST_VENV/bin/python" "torch>=2.6"
       fi
     fi
   else
