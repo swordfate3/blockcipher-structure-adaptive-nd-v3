@@ -36,7 +36,10 @@ from cipher_agent.web.manager import (
 from cipher_agent.web.schemas import (
     CheckResponse,
     CreateRunResponse,
+    FetchedModelItem,
     HealthResponse,
+    LLMModelsRequest,
+    LLMModelsResponse,
     LLMTestRequest,
     LLMTestResponse,
     PendingInterrupt,
@@ -80,6 +83,16 @@ _MEDIA_TYPES: dict[str, str] = {
     ".jsonl": "application/x-ndjson; charset=utf-8",
     ".py": "text/x-python; charset=utf-8",
 }
+
+
+def _extract_model_int(
+    item: dict[str, Any], keys: tuple[str, ...], minimum: int
+) -> int | None:
+    for key in keys:
+        val = item.get(key)
+        if isinstance(val, int) and not isinstance(val, bool) and val >= minimum:
+            return val
+    return None
 
 
 def _utc_now() -> str:
@@ -550,8 +563,141 @@ def create_app(
         )
 
     # ------------------------------------------------------------------
-    # LLM connectivity probe (no files written, secret-safe)
+    # LLM connectivity probe & upstream /models discovery (zero disk writes)
     # ------------------------------------------------------------------
+    @app.post("/api/v1/llm/models", response_model=LLMModelsResponse)
+    def post_fetch_llm_models(body: LLMModelsRequest) -> LLMModelsResponse:
+        from urllib.parse import urlparse
+
+        import httpx
+
+        base_url = body.base_url
+        api_key = body.api_key
+        if body.use_env_fallback:
+            if not base_url:
+                base_url = (os.environ.get("CIPHER_AGENT_BASE_URL") or "").strip() or None
+            if not api_key:
+                api_key = (os.environ.get("CIPHER_AGENT_API_KEY") or "").strip() or None
+        if api_key:
+            manager._remember_secret(api_key)
+        if not base_url:
+            raise _error(400, "请先填写接口地址 Base URL（或配置 CIPHER_AGENT_BASE_URL）")
+        parsed = urlparse(base_url)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise _error(400, "base_url must be a valid http:// or https:// URL")
+        host = parsed.netloc
+        trimmed = base_url.rstrip("/")
+        models_url = trimmed if trimmed.endswith("/models") else f"{trimmed}/models"
+        headers: dict[str, str] = {"Accept": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
+        started = time.monotonic()
+        try:
+            response = httpx.get(models_url, headers=headers, timeout=body.timeout_sec)
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+        except Exception as exc:  # noqa: BLE001
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            return LLMModelsResponse(
+                ok=False,
+                base_url_host=host,
+                latency_ms=elapsed_ms,
+                error=manager.redact(f"{type(exc).__name__}: {exc}"),
+            )
+
+        if response.status_code >= 400:
+            snippet = " ".join(response.text.split())[:200]
+            detail = f"HTTP {response.status_code}"
+            if snippet:
+                detail = f"{detail}: {snippet}"
+            return LLMModelsResponse(
+                ok=False,
+                base_url_host=host,
+                latency_ms=elapsed_ms,
+                error=manager.redact(detail),
+            )
+
+        try:
+            payload: Any = response.json()
+        except ValueError as exc:
+            return LLMModelsResponse(
+                ok=False,
+                base_url_host=host,
+                latency_ms=elapsed_ms,
+                error=manager.redact(f"接口返回的不是有效 JSON：{exc}"),
+            )
+
+        raw_items: list[Any]
+        if isinstance(payload, list):
+            raw_items = payload
+        elif isinstance(payload, dict):
+            candidate = payload.get("data")
+            if not isinstance(candidate, list):
+                candidate = payload.get("models")
+            raw_items = candidate if isinstance(candidate, list) else []
+        else:
+            raw_items = []
+
+        seen: set[str] = set()
+        models: list[FetchedModelItem] = []
+        for entry in raw_items:
+            if isinstance(entry, str):
+                model_id = entry.strip()
+                if model_id and model_id not in seen:
+                    seen.add(model_id)
+                    models.append(FetchedModelItem(id=model_id))
+                continue
+            if not isinstance(entry, dict):
+                continue
+            raw_id = entry.get("id") or entry.get("model") or entry.get("name")
+            if not isinstance(raw_id, str) or not raw_id.strip():
+                continue
+            model_id = raw_id.strip()
+            if model_id in seen:
+                continue
+            seen.add(model_id)
+            display_raw = entry.get("display_name") or entry.get("name")
+            display_name = (
+                display_raw.strip()
+                if isinstance(display_raw, str)
+                and display_raw.strip()
+                and display_raw.strip() != model_id
+                else None
+            )
+            owned_raw = entry.get("owned_by")
+            owned_by = (
+                owned_raw.strip()
+                if isinstance(owned_raw, str) and owned_raw.strip()
+                else None
+            )
+            ctx = _extract_model_int(
+                entry,
+                ("context_window", "contextWindow", "context_length", "max_context_length"),
+                4096,
+            )
+            max_tok = _extract_model_int(
+                entry,
+                ("max_tokens", "maxTokens", "max_output_tokens", "max_completion_tokens"),
+                256,
+            )
+            models.append(
+                FetchedModelItem(
+                    id=model_id,
+                    display_name=display_name,
+                    owned_by=owned_by,
+                    context_window=ctx,
+                    max_tokens=max_tok,
+                )
+            )
+
+        models.sort(key=lambda item: item.id.lower())
+        return LLMModelsResponse(
+            ok=True,
+            base_url_host=host,
+            models=models,
+            latency_ms=elapsed_ms,
+        )
+
     @app.post("/api/v1/llm/test", response_model=LLMTestResponse)
     def post_test_llm(body: LLMTestRequest) -> LLMTestResponse:
         from urllib.parse import urlparse

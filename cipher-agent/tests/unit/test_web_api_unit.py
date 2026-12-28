@@ -2651,3 +2651,97 @@ def test_custom_frontend_llm_config_without_pi_or_env(
             json={"use_pi_ds_flash": False, "llm_config": {"model": "deepseek-chat"}},
         )
         assert test_missing.status_code == 400
+
+
+def test_fetch_llm_models_endpoint_and_redaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_llm_env(monkeypatch)
+    import httpx
+
+    secret_key = "sk-models-fetch-secret-888"
+    seen_calls: list[tuple[str, dict[str, str]]] = []
+
+    class _FakeResp:
+        def __init__(self, status_code: int, payload: Any, text: str = "") -> None:
+            self.status_code = status_code
+            self._payload = payload
+            self.text = text
+
+        def json(self) -> Any:
+            return self._payload
+
+    def _fake_get(
+        url: str, *, headers: dict[str, str], timeout: float
+    ) -> _FakeResp:
+        seen_calls.append((url, dict(headers)))
+        if "fail-host" in url:
+            return _FakeResp(
+                401,
+                {},
+                text=f"Unauthorized for {secret_key}",
+            )
+        return _FakeResp(
+            200,
+            {
+                "object": "list",
+                "data": [
+                    {
+                        "id": "gpt-5.2",
+                        "owned_by": "openai",
+                        "context_length": 272000,
+                        "max_tokens": 128000,
+                    },
+                    {
+                        "id": "deepseek-chat",
+                        "display_name": "DeepSeek Chat",
+                        "owned_by": "deepseek",
+                        "context_window": 131072,
+                    },
+                    {"id": "deepseek-chat"},
+                ],
+            },
+        )
+
+    monkeypatch.setattr(httpx, "get", _fake_get)
+    app = create_app(tmp_path / "runs", pi_models_path=tmp_path / "none.json")
+    with TestClient(app) as client:
+        # Missing base_url returns 400
+        missing = client.post("/api/v1/llm/models", json={})
+        assert missing.status_code == 400
+
+        # Valid fetch returns deduplicated sorted models with metadata
+        ok_resp = client.post(
+            "/api/v1/llm/models",
+            json={
+                "base_url": "https://api.example.invalid/v1/",
+                "api_key": secret_key,
+            },
+        )
+        assert ok_resp.status_code == 200
+        assert secret_key not in ok_resp.text
+        data = ok_resp.json()
+        assert data["ok"] is True
+        assert data["base_url_host"] == "api.example.invalid"
+        assert [m["id"] for m in data["models"]] == ["deepseek-chat", "gpt-5.2"]
+        assert data["models"][0]["display_name"] == "DeepSeek Chat"
+        assert data["models"][0]["context_window"] == 131072
+        assert data["models"][1]["context_window"] == 272000
+        assert data["models"][1]["max_tokens"] == 128000
+        assert seen_calls[0][0] == "https://api.example.invalid/v1/models"
+        assert seen_calls[0][1]["Authorization"] == f"Bearer {secret_key}"
+
+        # Upstream error redacts API key completely
+        err_resp = client.post(
+            "/api/v1/llm/models",
+            json={
+                "base_url": "https://fail-host.invalid/v1",
+                "api_key": secret_key,
+            },
+        )
+        assert err_resp.status_code == 200
+        assert secret_key not in err_resp.text
+        err_data = err_resp.json()
+        assert err_data["ok"] is False
+        assert "HTTP 401" in (err_data["error"] or "")
+        assert "[REDACTED]" in (err_data["error"] or "")

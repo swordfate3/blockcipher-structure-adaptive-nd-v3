@@ -7,18 +7,20 @@ import {
   EyeOff,
   Loader2,
   PlugZap,
+  RefreshCw,
   Save,
   Trash2,
 } from "lucide-react";
 import type {
   ApiType,
+  FetchedModelItem,
   HealthResponse,
   LLMTestResponse,
   PiModelInfo,
   ThinkingLevel,
   WebLLMOptions,
 } from "../types/api";
-import { ApiError, testLlmConnection } from "../api/client";
+import { ApiError, fetchRemoteLlmModels, testLlmConnection } from "../api/client";
 
 export type LlmSourceMode = "custom" | "env" | "pi";
 
@@ -329,6 +331,14 @@ export default function LlmConfigCard({
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<LLMTestResponse | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
+
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [fetchedModels, setFetchedModels] = useState<FetchedModelItem[]>([]);
+  const [fetchedHost, setFetchedHost] = useState<string | null>(null);
+  const [modelFilter, setModelFilter] = useState<string>("");
+  const [fetchModelsMsg, setFetchModelsMsg] = useState<string | null>(null);
+  const [fetchModelsError, setFetchModelsError] = useState<string | null>(null);
+  const lastAutoFetchSigRef = useRef<string>("");
   const piInitRef = useRef(false);
 
   const piModels = useMemo(() => health?.pi_models ?? [], [health]);
@@ -481,6 +491,115 @@ export default function LlmConfigCard({
     setProfileMsg("已删除该方案");
   };
 
+  const filteredFetchedModels = useMemo(() => {
+    const q = modelFilter.trim().toLowerCase();
+    if (!q) return fetchedModels;
+    return fetchedModels.filter(
+      (item) =>
+        item.id.toLowerCase().includes(q) ||
+        (item.display_name?.toLowerCase().includes(q) ?? false) ||
+        (item.owned_by?.toLowerCase().includes(q) ?? false),
+    );
+  }, [fetchedModels, modelFilter]);
+
+  const applyFetchedModel = useCallback(
+    (item: FetchedModelItem) => {
+      const nextPatch: Partial<LlmFormState> = { model: item.id };
+      if (item.context_window !== null) {
+        nextPatch.contextWindow = String(item.context_window);
+      }
+      if (item.max_tokens !== null) {
+        nextPatch.maxTokens = String(item.max_tokens);
+      }
+      patch(nextPatch);
+    },
+    [patch],
+  );
+
+  const handleFetchModels = useCallback(
+    async (opts?: { silentIfEmpty?: boolean }) => {
+      const isCustom = value.mode === "custom";
+      const baseUrl = isCustom ? value.baseUrl.trim() : "";
+      const apiKey = isCustom ? value.apiKey.trim() : "";
+
+      if (isCustom && !/^https?:\/\/\S+/.test(baseUrl)) {
+        if (!opts?.silentIfEmpty) {
+          setFetchModelsError("请先填写有效的 http:// 或 https:// 接口地址 Base URL");
+        }
+        return;
+      }
+
+      setFetchModelsError(null);
+      setFetchModelsMsg(null);
+      setFetchingModels(true);
+      try {
+        const resp = await fetchRemoteLlmModels({
+          base_url: isCustom ? baseUrl : null,
+          api_key: isCustom ? apiKey || null : null,
+          use_env_fallback: value.mode === "env",
+        });
+        if (!resp.ok) {
+          setFetchModelsError(resp.error || "获取模型列表失败");
+          return;
+        }
+        setFetchedModels(resp.models);
+        setFetchedHost(resp.base_url_host);
+        setModelFilter("");
+        if (resp.models.length === 0) {
+          setFetchModelsMsg(
+            `已连接 ${resp.base_url_host ?? "接口"}（${resp.latency_ms} ms），但 /models 返回空列表，可手动输入模型 ID`,
+          );
+          return;
+        }
+        const currentModel = value.model.trim();
+        const hasCurrent = resp.models.some((m) => m.id === currentModel);
+        if (!currentModel || !hasCurrent) {
+          const picked =
+            resp.models.find((m) => /deepseek/i.test(m.id)) ??
+            resp.models.find((m) => /gpt|claude|gemini/i.test(m.id)) ??
+            resp.models[0];
+          const nextPatch: Partial<LlmFormState> = { model: picked.id };
+          if (picked.context_window !== null) {
+            nextPatch.contextWindow = String(picked.context_window);
+          }
+          if (picked.max_tokens !== null) {
+            nextPatch.maxTokens = String(picked.max_tokens);
+          }
+          onChange({ ...value, ...nextPatch });
+          setFetchModelsMsg(
+            `已自动获取 ${resp.models.length} 个模型（${resp.latency_ms} ms），并自动填入 ${picked.id}`,
+          );
+        } else {
+          setFetchModelsMsg(
+            `已获取 ${resp.models.length} 个模型（${resp.latency_ms} ms），当前模型 ${currentModel} 在可用列表中`,
+          );
+        }
+      } catch (error) {
+        const msg =
+          error instanceof ApiError
+            ? error.message
+            : error instanceof Error
+              ? error.message
+              : String(error);
+        setFetchModelsError(msg);
+      } finally {
+        setFetchingModels(false);
+      }
+    },
+    [value, onChange],
+  );
+
+  const maybeAutoFetchOnBlur = useCallback(() => {
+    if (value.mode !== "custom") return;
+    const baseUrl = value.baseUrl.trim();
+    const apiKey = value.apiKey.trim();
+    if (!/^https?:\/\/[^/\s]+/.test(baseUrl) || !apiKey) return;
+    const sig = `${baseUrl}::${apiKey.length}:${apiKey.slice(0, 4)}:${apiKey.slice(-4)}`;
+    if (lastAutoFetchSigRef.current === sig) return;
+    lastAutoFetchSigRef.current = sig;
+    void handleFetchModels({ silentIfEmpty: true });
+  }, [value.mode, value.baseUrl, value.apiKey, handleFetchModels]);
+
   const handleTestConnection = async () => {
     setTestResult(null);
     setTestError(null);
@@ -529,19 +648,36 @@ export default function LlmConfigCard({
             直接填写你的 OpenAI 兼容接口地址、API Key、模型 ID、思考等级与上下文窗口；配置仅保存在本机浏览器与本次分析子进程内存中，不写入运行产物。
           </div>
         </div>
-        <button
-          type="button"
-          className="btn btn-sm"
-          onClick={handleTestConnection}
-          disabled={testing}
-        >
-          {testing ? (
-            <Loader2 size={14} className="spin" />
-          ) : (
-            <PlugZap size={14} />
-          )}
-          {testing ? "测试连接中…" : "测试接口连接"}
-        </button>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          {value.mode !== "pi" ? (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void handleFetchModels()}
+              disabled={fetchingModels}
+            >
+              {fetchingModels ? (
+                <Loader2 size={14} className="spin" />
+              ) : (
+                <RefreshCw size={14} />
+              )}
+              {fetchingModels ? "获取模型中…" : "自动获取模型"}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={handleTestConnection}
+            disabled={testing}
+          >
+            {testing ? (
+              <Loader2 size={14} className="spin" />
+            ) : (
+              <PlugZap size={14} />
+            )}
+            {testing ? "测试连接中…" : "测试接口连接"}
+          </button>
+        </div>
       </div>
 
       <div className="form-stack">
@@ -670,10 +806,10 @@ export default function LlmConfigCard({
                   value={value.baseUrl}
                   placeholder="https://api.deepseek.com/v1"
                   onChange={(e) => patch({ baseUrl: e.target.value })}
+                  onBlur={maybeAutoFetchOnBlur}
                 />
                 <span className="field-hint">
-                  OpenAI 兼容根路径，通常以 <code>/v1</code> 结尾（如{" "}
-                  <code>https://api.deepseek.com/v1</code> 或你的中转地址）。
+                  填完地址与 Key 离开输入框会自动拉取 <code>/models</code> 并填入模型，也可随时点击右上角「自动获取模型」。
                 </span>
               </div>
 
@@ -690,6 +826,7 @@ export default function LlmConfigCard({
                     value={value.apiKey}
                     placeholder="sk-..."
                     onChange={(e) => patch({ apiKey: e.target.value })}
+                    onBlur={maybeAutoFetchOnBlur}
                   />
                   <button
                     type="button"
@@ -761,6 +898,84 @@ export default function LlmConfigCard({
                 : "（当前未检测到 CIPHER_AGENT_API_KEY，建议切换到「自定义配置」直接填写）"}
               。
             </span>
+          </div>
+        ) : null}
+
+        {/* Fetched remote models selector (auto-populated from /models) */}
+        {value.mode !== "pi" &&
+        (fetchedModels.length > 0 || fetchModelsMsg || fetchModelsError) ? (
+          <div className="field">
+            {fetchModelsError ? (
+              <div className="error-box">
+                <AlertTriangle size={14} className="icon" />
+                <span>获取模型列表失败：{fetchModelsError}</span>
+              </div>
+            ) : null}
+            {fetchModelsMsg ? (
+              <div className="notice-box success" style={{ marginBottom: fetchedModels.length > 0 ? 8 : 0 }}>
+                <CheckCircle2 size={14} className="icon" />
+                <span>{fetchModelsMsg}</span>
+              </div>
+            ) : null}
+            {fetchedModels.length > 0 ? (
+              <div className="input-row">
+                {fetchedModels.length > 10 ? (
+                  <div className="field" style={{ maxWidth: 220 }}>
+                    <label className="field-label" htmlFor="fetched-model-filter">
+                      筛选模型（{filteredFetchedModels.length}/{fetchedModels.length}）
+                    </label>
+                    <input
+                      id="fetched-model-filter"
+                      type="text"
+                      className="input mono"
+                      value={modelFilter}
+                      placeholder="输入关键词筛选…"
+                      onChange={(e) => setModelFilter(e.target.value)}
+                    />
+                  </div>
+                ) : null}
+                <div className="field">
+                  <label className="field-label" htmlFor="fetched-model-select">
+                    已获取模型列表
+                    {fetchedHost ? `（${fetchedHost}）` : ""}
+                  </label>
+                  <select
+                    id="fetched-model-select"
+                    className="select mono"
+                    value={
+                      filteredFetchedModels.some((m) => m.id === value.model)
+                        ? value.model
+                        : ""
+                    }
+                    onChange={(e) => {
+                      const found = fetchedModels.find(
+                        (m) => m.id === e.target.value,
+                      );
+                      if (found) applyFetchedModel(found);
+                    }}
+                  >
+                    {!filteredFetchedModels.some((m) => m.id === value.model) ? (
+                      <option value="">
+                        — 选择模型自动填入下方（共 {filteredFetchedModels.length} 项）—
+                      </option>
+                    ) : null}
+                    {filteredFetchedModels.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.id}
+                        {item.display_name ? ` · ${item.display_name}` : ""}
+                        {item.context_window
+                          ? ` [窗口 ${fmtTokenCount(item.context_window)}${
+                              item.max_tokens
+                                ? ` / 输出 ${fmtTokenCount(item.max_tokens)}`
+                                : ""
+                            }]`
+                          : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            ) : null}
           </div>
         ) : null}
 

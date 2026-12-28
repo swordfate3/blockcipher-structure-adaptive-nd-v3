@@ -200,6 +200,63 @@ class LLMTestResponse(BaseModel):
     error: str | None = None
 
 
+class LLMModelsRequest(BaseModel):
+    """Request payload to fetch available model IDs from an OpenAI-compatible endpoint."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    base_url: str | None = None
+    api_key: str | None = Field(default=None, repr=False)
+    use_env_fallback: bool = False
+    timeout_sec: float = Field(default=15.0, gt=0.0, le=60.0)
+
+    @field_validator("base_url", "api_key", mode="before")
+    @classmethod
+    def _strip_optional(cls, value: object) -> object:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            cleaned = value.strip()
+            return cleaned or None
+        return value
+
+    @field_validator("base_url")
+    @classmethod
+    def _validate_base_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        from urllib.parse import urlparse
+
+        parsed = urlparse(value)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("base_url must be a valid http:// or https:// URL")
+        return value
+
+
+class FetchedModelItem(BaseModel):
+    """Single model entry fetched from an upstream /models endpoint."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    display_name: str | None = None
+    owned_by: str | None = None
+    context_window: int | None = None
+    max_tokens: int | None = None
+
+
+class LLMModelsResponse(BaseModel):
+    """Sanitized response from fetching an upstream /models endpoint."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ok: bool
+    base_url_host: str | None = None
+    models: list[FetchedModelItem] = Field(default_factory=list)
+    latency_ms: int = 0
+    error: str | None = None
+
+
 class CreateRunResponse(BaseModel):
     """202 response returned after launching a new analyze subprocess."""
 

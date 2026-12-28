@@ -5,6 +5,8 @@ import type {
   CreateRunInput,
   CreateRunResponse,
   HealthResponse,
+  LLMModelsRequest,
+  LLMModelsResponse,
   LLMTestRequest,
   LLMTestResponse,
   ReportResponse,
@@ -124,6 +126,16 @@ export function fetchRunEvents(runId: string): Promise<TraceEvent[]> {
   return requestJson<TraceEvent[]>(
     `/api/v1/runs/${encodeURIComponent(runId)}/events`,
   );
+}
+
+export function fetchRemoteLlmModels(
+  input: LLMModelsRequest,
+): Promise<LLMModelsResponse> {
+  return requestJson<LLMModelsResponse>("/api/v1/llm/models", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
 }
 
 export function testLlmConnection(

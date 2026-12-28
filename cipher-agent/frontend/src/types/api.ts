@@ -290,6 +290,29 @@ export interface LLMTestResponse {
   error: string | null;
 }
 
+export interface LLMModelsRequest {
+  base_url?: string | null;
+  api_key?: string | null;
+  use_env_fallback?: boolean;
+  timeout_sec?: number;
+}
+
+export interface FetchedModelItem {
+  id: string;
+  display_name: string | null;
+  owned_by: string | null;
+  context_window: number | null;
+  max_tokens: number | null;
+}
+
+export interface LLMModelsResponse {
+  ok: boolean;
+  base_url_host: string | null;
+  models: FetchedModelItem[];
+  latency_ms: number;
+  error: string | null;
+}
+
 export interface HealthResponse {
   ok: boolean;
   runs_root: string;
