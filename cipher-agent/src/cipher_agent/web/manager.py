@@ -16,8 +16,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from cipher_agent.llm.client import THINKING_LEVELS, LLMConfig
+from cipher_agent.llm.client import THINKING_LEVELS, ApiType, LLMConfig
 from cipher_agent.web.schemas import PiModelInfo, WebLLMOptions
+
+_SUPPORTED_PI_APIS: frozenset[str] = frozenset(
+    {"openai-completions", "openai-responses"}
+)
 
 INPUT_SUFFIXES: frozenset[str] = frozenset(
     {
@@ -298,7 +302,7 @@ class JobManager:
         return api_key.strip(), base_url, provider
 
     def list_pi_models(self) -> list[PiModelInfo]:
-        """Return all openai-completions models configured in Pi models.json (no secrets)."""
+        """Return all OpenAI-compatible (completions & responses) models in Pi models.json."""
         try:
             providers = self._load_pi_models_root()
         except JobConfigError:
@@ -311,7 +315,7 @@ class JobManager:
             if not isinstance(api_key, str) or not api_key.strip():
                 continue
             self._remember_secret(api_key.strip())
-            provider_api = str(provider.get("api") or "openai-completions")
+            provider_api = str(provider.get("api") or "openai-completions").strip()
             base_url_raw = provider.get("baseUrl")
             base_url = (
                 base_url_raw.strip()
@@ -324,9 +328,14 @@ class JobManager:
             for entry in models_raw:
                 if not isinstance(entry, dict):
                     continue
-                model_api = str(entry.get("api") or provider_api)
-                if model_api != "openai-completions":
+                model_api_str = str(entry.get("api") or provider_api).strip()
+                if model_api_str not in _SUPPORTED_PI_APIS:
                     continue
+                model_api: ApiType = (
+                    "openai-responses"
+                    if model_api_str == "openai-responses"
+                    else "openai-completions"
+                )
                 model_id_raw = entry.get("id")
                 if not isinstance(model_id_raw, str) or not model_id_raw.strip():
                     continue
@@ -367,6 +376,7 @@ class JobManager:
                         provider=provider_name,
                         model_id=model_id,
                         name=name,
+                        api=model_api,
                         base_url=base_url,
                         reasoning=bool(entry.get("reasoning", False)),
                         context_window=ctx,
@@ -460,6 +470,7 @@ class JobManager:
             return True, {
                 "provider": provider_name,
                 "model": cfg.model,
+                "api_type": cfg.api_type,
                 "base_url": base_url,
                 "thinking_level": cfg.thinking_level,
                 "reasoning_effort": cfg.resolved_reasoning_effort(),
@@ -474,6 +485,8 @@ class JobManager:
         merged = base_cfg.model_dump()
         if opts.model is not None:
             merged["model"] = opts.model
+        if opts.api_type is not None:
+            merged["api_type"] = opts.api_type
         if opts.thinking_level is not None:
             merged["thinking_level"] = opts.thinking_level
             merged["reasoning_effort"] = None
@@ -493,6 +506,7 @@ class JobManager:
         return env_configured, {
             "provider": None,
             "model": cfg.model,
+            "api_type": cfg.api_type,
             "base_url": cfg.base_url,
             "thinking_level": cfg.thinking_level,
             "reasoning_effort": cfg.resolved_reasoning_effort(),
@@ -548,6 +562,12 @@ class JobManager:
             else:
                 env.pop("CIPHER_AGENT_BASE_URL", None)
             env["CIPHER_AGENT_MODEL"] = model_id
+            api_type_val = (
+                opts.api_type
+                if opts.api_type is not None
+                else (matched.api if matched is not None else "openai-completions")
+            )
+            env["CIPHER_AGENT_API_TYPE"] = api_type_val
             timeout_val = opts.timeout_sec if opts.timeout_sec is not None else 300.0
             env["CIPHER_AGENT_TIMEOUT_SEC"] = _format_num_env(timeout_val)
             if opts.max_retries is not None:
@@ -611,6 +631,8 @@ class JobManager:
                 self._remember_secret(env["CIPHER_AGENT_API_KEY"])
             if opts.model is not None:
                 env["CIPHER_AGENT_MODEL"] = opts.model
+            if opts.api_type is not None:
+                env["CIPHER_AGENT_API_TYPE"] = opts.api_type
             if opts.thinking_level is not None:
                 env["CIPHER_AGENT_THINKING_LEVEL"] = opts.thinking_level
                 env.pop("CIPHER_AGENT_REASONING_EFFORT", None)

@@ -346,3 +346,15 @@ def test_llm_config_thinking_window_and_max_tokens_from_env(
     # Explicit reasoning_effort overrides default thinking_level mapping
     custom_effort = LLMConfig(thinking_level="off", reasoning_effort="off")
     assert custom_effort.resolved_reasoning_effort() == "off"
+
+    # Responses API protocol from env
+    resp_cfg = LLMConfig.from_env(
+        {
+            "CIPHER_AGENT_API_KEY": "sk-resp",
+            "CIPHER_AGENT_API_TYPE": "openai-responses",
+            "CIPHER_AGENT_MODEL": "sol",
+            "CIPHER_AGENT_THINKING_LEVEL": "high",
+        }
+    )
+    assert resp_cfg.api_type == "openai-responses"
+    assert resp_cfg.public_summary()["api_type"] == "openai-responses"

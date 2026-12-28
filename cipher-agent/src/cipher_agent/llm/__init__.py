@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from cipher_agent.llm.client import (
     THINKING_LEVELS,
+    ApiType,
     BudgetExceededError,
     GuardedLLMClient,
     LLMConfig,
@@ -12,6 +13,7 @@ from cipher_agent.llm.fake import FakeResponseExhaustedError, FakeStructuredLLM
 
 __all__ = [
     "THINKING_LEVELS",
+    "ApiType",
     "BudgetExceededError",
     "FakeResponseExhaustedError",
     "FakeStructuredLLM",

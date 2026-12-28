@@ -6,17 +6,18 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from cipher_agent.llm.client import ThinkingLevel
+from cipher_agent.llm.client import ApiType, ThinkingLevel
 
 
 class PiModelInfo(BaseModel):
-    """Non-secret metadata for a local Pi openai-completions model."""
+    """Non-secret metadata for a local Pi OpenAI-compatible model."""
 
     model_config = ConfigDict(extra="forbid")
 
     provider: str
     model_id: str
     name: str
+    api: ApiType = "openai-completions"
     base_url: str | None = None
     reasoning: bool = False
     context_window: int | None = None
@@ -32,6 +33,7 @@ class WebLLMOptions(BaseModel):
 
     provider: str | None = None
     model: str | None = None
+    api_type: ApiType | None = None
     thinking_level: ThinkingLevel | None = None
     context_window: int | None = Field(default=None, ge=4096, le=4_000_000)
     max_tokens: int | None = Field(default=None, ge=256, le=1_000_000)
@@ -148,6 +150,7 @@ class CheckResponse(BaseModel):
     llm_configured: bool
     llm_model: str
     llm_provider: str | None = None
+    llm_api_type: str | None = None
     llm_thinking_level: str | None = None
     llm_reasoning_effort: str | None = None
     llm_context_window: int | None = None

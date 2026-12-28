@@ -2415,8 +2415,13 @@ def test_pi_model_catalog_and_llm_config_propagation(
         assert pi_secret not in health.text
         body = health.json()
         model_ids = [m["model_id"] for m in body["pi_models"]]
-        assert model_ids == ["deepseek-flash", "glm"]
-        ds_info = body["pi_models"][0]
+        assert model_ids == ["sol", "deepseek-flash", "glm"]
+        sol_info = body["pi_models"][0]
+        assert sol_info["api"] == "openai-responses"
+        assert sol_info["context_window"] == 350000
+        assert sol_info["max_tokens"] == 128000
+        ds_info = body["pi_models"][1]
+        assert ds_info["api"] == "openai-completions"
         assert ds_info["context_window"] == 1048576
         assert ds_info["max_tokens"] == 32000
         assert ds_info["thinking_levels"] == ["off", "low", "high", "max"]
@@ -2506,7 +2511,31 @@ def test_pi_model_catalog_and_llm_config_propagation(
         child_env = json.loads(env_dump.read_text(encoding="utf-8"))
         assert child_env["CIPHER_AGENT_API_KEY"] == "[SET]"
         assert child_env["CIPHER_AGENT_MODEL"] == "glm"
+        assert child_env["CIPHER_AGENT_API_TYPE"] == "openai-completions"
         assert child_env["CIPHER_AGENT_THINKING_LEVEL"] == "low"
+
+        # Responses API model preflight inherits openai-responses automatically
+        check_resp = client.post(
+            "/api/v1/check",
+            files={"input_file": ("toy.py", b"x=1\n", "text/plain")},
+            data={
+                "preset": "smoke",
+                "use_pi_ds_flash": "true",
+                "llm_config_json": json.dumps(
+                    {
+                        "provider": "subopenai",
+                        "model": "sol",
+                        "thinking_level": "high",
+                    }
+                ),
+            },
+        )
+        assert check_resp.status_code == 200
+        rjson = check_resp.json()
+        assert rjson["llm_model"] == "sol"
+        assert rjson["llm_api_type"] == "openai-responses"
+        assert rjson["llm_context_window"] == 350000
+        assert rjson["llm_max_tokens"] == 128000
         assert child_env["CIPHER_AGENT_REASONING_EFFORT"] == "low"
         assert child_env["CIPHER_AGENT_CONTEXT_WINDOW"] == "524288"
         assert child_env["CIPHER_AGENT_MAX_TOKENS"] == "32768"

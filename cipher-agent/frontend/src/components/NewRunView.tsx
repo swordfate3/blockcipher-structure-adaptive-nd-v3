@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import type {
+  ApiType,
   BudgetPolicy,
   CheckResponse,
   HealthResponse,
@@ -149,6 +150,7 @@ export default function NewRunView({ health, onLaunched }: NewRunViewProps) {
 
   const [selectedPiKey, setSelectedPiKey] = useState<string>("");
   const [llmModelCustom, setLlmModelCustom] = useState<string>("");
+  const [llmApiType, setLlmApiType] = useState<ApiType>("openai-completions");
   const [thinkingLevel, setThinkingLevel] = useState<"" | ThinkingLevel>("");
   const [contextWindow, setContextWindow] = useState<string>("");
   const [maxTokens, setMaxTokens] = useState<string>("");
@@ -253,9 +255,25 @@ export default function NewRunView({ health, onLaunched }: NewRunViewProps) {
     [piModels, selectedPiKey],
   );
 
+  const piModelsByProvider = useMemo(() => {
+    const groups: Array<{ provider: string; models: PiModelInfo[] }> = [];
+    const indexMap = new Map<string, number>();
+    for (const model of piModels) {
+      const idx = indexMap.get(model.provider);
+      if (idx === undefined) {
+        indexMap.set(model.provider, groups.length);
+        groups.push({ provider: model.provider, models: [model] });
+      } else {
+        groups[idx].models.push(model);
+      }
+    }
+    return groups;
+  }, [piModels]);
+
   const applyPiModelSelection = useCallback((model: PiModelInfo) => {
     setSelectedPiKey(piModelKey(model));
     setLlmModelCustom(model.model_id);
+    setLlmApiType(model.api ?? "openai-completions");
     setContextWindow(
       model.context_window !== null ? String(model.context_window) : "",
     );
@@ -403,6 +421,7 @@ export default function NewRunView({ health, onLaunched }: NewRunViewProps) {
     } else if (effectiveUsePi && selectedPiModel) {
       llmOptions.model = selectedPiModel.model_id;
     }
+    llmOptions.api_type = llmApiType;
     if (thinkingLevel !== "") {
       llmOptions.thinking_level = thinkingLevel;
     }
@@ -971,9 +990,10 @@ export default function NewRunView({ health, onLaunched }: NewRunViewProps) {
               模型与推理配置（思考等级 / 上下文窗口 / 输出上限）
             </div>
             <div className="card-sub">
-              可读取本机 Pi <code>models.json</code>{" "}
-              中兼容 <code>openai-completions</code>{" "}
-              的模型，或使用环境变量自定义接口，独立控制思考等级、上下文窗口与重试策略。
+              自动加载本机 Pi <code>models.json</code> 中全部{" "}
+              <code>openai-completions</code> 与{" "}
+              <code>openai-responses</code>{" "}
+              模型，或使用环境变量自定义接口，独立控制思考等级、上下文窗口与重试策略。
             </div>
           </div>
         </div>
@@ -1023,16 +1043,27 @@ export default function NewRunView({ health, onLaunched }: NewRunViewProps) {
                     }
                   }}
                 >
-                  {piModels.map((item) => (
-                    <option key={piModelKey(item)} value={piModelKey(item)}>
-                      {item.provider} / {item.model_id}（窗口{" "}
-                      {fmtTokenCount(item.context_window)} · 输出{" "}
-                      {fmtTokenCount(item.max_tokens)}）
-                    </option>
+                  {piModelsByProvider.map((group) => (
+                    <optgroup
+                      key={group.provider}
+                      label={`${group.provider}（${group.models.length}）`}
+                    >
+                      {group.models.map((item) => (
+                        <option key={piModelKey(item)} value={piModelKey(item)}>
+                          {item.model_id}
+                          {item.name && item.name !== item.model_id
+                            ? ` · ${item.name}`
+                            : ""}{" "}
+                          [{item.api === "openai-responses" ? "Responses" : "Completions"} ·{" "}
+                          {fmtTokenCount(item.context_window)} /{" "}
+                          {fmtTokenCount(item.max_tokens)}]
+                        </option>
+                      ))}
+                    </optgroup>
                   ))}
                 </select>
                 <span className="field-hint">
-                  切换模型后自动填入该模型推荐的上下文窗口与最大输出 token。
+                  切换模型后自动填入该模型推荐的协议、上下文窗口与最大输出 token。
                 </span>
               </div>
             ) : null}
@@ -1052,6 +1083,25 @@ export default function NewRunView({ health, onLaunched }: NewRunViewProps) {
               />
               <span className="field-hint">
                 留空则沿用所选 Pi 模型或环境变量 <code>CIPHER_AGENT_MODEL</code>。
+              </span>
+            </div>
+
+            <div className="field">
+              <label htmlFor="llm-api-type">接口协议（api_type）</label>
+              <select
+                id="llm-api-type"
+                className="select mono"
+                value={llmApiType}
+                onChange={(event) => {
+                  setLlmApiType(event.target.value as ApiType);
+                  setCheckResult(null);
+                }}
+              >
+                <option value="openai-completions">openai-completions (/v1/chat/completions)</option>
+                <option value="openai-responses">openai-responses (/v1/responses)</option>
+              </select>
+              <span className="field-hint">
+                选择 Pi 模型时自动同步；<code>sol / astra / luna / terra</code> 等模型使用 Responses 协议。
               </span>
             </div>
           </div>
@@ -1359,7 +1409,11 @@ export default function NewRunView({ health, onLaunched }: NewRunViewProps) {
                           checkResult.llm_provider
                             ? `${checkResult.llm_provider}/`
                             : ""
-                        }${checkResult.llm_model}`
+                        }${checkResult.llm_model}${
+                          checkResult.llm_api_type === "openai-responses"
+                            ? " (Responses)"
+                            : ""
+                        }`
                       : "未配置"}
                   </span>
                 </div>

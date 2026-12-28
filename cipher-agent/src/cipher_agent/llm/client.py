@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 T = TypeVar("T", bound=BaseModel)
 MessageLike = BaseMessage | dict[str, Any] | str
+ApiType = Literal["openai-completions", "openai-responses"]
 ThinkingLevel = Literal["off", "minimal", "low", "medium", "high", "xhigh", "max"]
 THINKING_LEVELS: tuple[str, ...] = (
     "off",
@@ -58,6 +59,7 @@ class LLMConfig(BaseModel):
 
     api_key: str | None = Field(default=None, repr=False)
     base_url: str | None = None
+    api_type: ApiType = "openai-completions"
     model: str = "deepseek-chat"
     temperature: float = Field(default=0.0, ge=0.0, le=2.0)
     timeout_sec: float = Field(default=240.0, gt=0.0)
@@ -125,6 +127,7 @@ class LLMConfig(BaseModel):
         host = urlparse(self.base_url).netloc if self.base_url else None
         return {
             "model": self.model,
+            "api_type": self.api_type,
             "base_url_host": host or None,
             "temperature": self.temperature,
             "timeout_sec": self.timeout_sec,
@@ -142,6 +145,8 @@ class LLMConfig(BaseModel):
         source = os.environ if env is None else env
         api_key = source.get("CIPHER_AGENT_API_KEY") or None
         base_url = source.get("CIPHER_AGENT_BASE_URL") or None
+        raw_api_type = (source.get("CIPHER_AGENT_API_TYPE") or "").strip().lower()
+        api_type = raw_api_type if raw_api_type else "openai-completions"
         model = source.get("CIPHER_AGENT_MODEL") or "deepseek-chat"
         raw_temp = (source.get("CIPHER_AGENT_TEMPERATURE") or "").strip()
         temperature = float(raw_temp) if raw_temp else 0.0
@@ -158,6 +163,7 @@ class LLMConfig(BaseModel):
             {
                 "api_key": api_key,
                 "base_url": base_url,
+                "api_type": api_type,
                 "model": model,
                 "temperature": temperature,
                 "timeout_sec": timeout_sec,
@@ -238,7 +244,11 @@ class GuardedLLMClient:
         if self.config.max_tokens is not None:
             kwargs["max_tokens"] = self.config.max_tokens
         effort = self.config.resolved_reasoning_effort()
-        if effort is not None:
+        if self.config.api_type == "openai-responses":
+            kwargs["use_responses_api"] = True
+            if effort is not None:
+                kwargs["reasoning"] = {"effort": effort}
+        elif effort is not None:
             kwargs["reasoning_effort"] = effort
         return ChatOpenAI(**kwargs)
 

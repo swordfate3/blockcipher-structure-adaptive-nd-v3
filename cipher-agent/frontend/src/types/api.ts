@@ -234,6 +234,8 @@ export interface RunDetail {
   active_process: boolean;
 }
 
+export type ApiType = "openai-completions" | "openai-responses";
+
 export type ThinkingLevel =
   | "off"
   | "minimal"
@@ -247,6 +249,7 @@ export interface PiModelInfo {
   provider: string;
   model_id: string;
   name: string;
+  api?: ApiType;
   base_url: string | null;
   reasoning: boolean;
   context_window: number | null;
@@ -258,6 +261,7 @@ export interface PiModelInfo {
 export interface WebLLMOptions {
   provider?: string | null;
   model?: string | null;
+  api_type?: ApiType | null;
   thinking_level?: ThinkingLevel | null;
   context_window?: number | null;
   max_tokens?: number | null;
@@ -294,6 +298,7 @@ export interface CheckResponse {
   llm_configured: boolean;
   llm_model: string;
   llm_provider?: string | null;
+  llm_api_type?: string | null;
   llm_thinking_level?: string | null;
   llm_reasoning_effort?: string | null;
   llm_context_window?: number | null;

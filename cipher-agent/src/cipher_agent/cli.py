@@ -92,6 +92,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "--model", default=None, help="Optional LLM model ID override"
     )
     analyze_parser.add_argument(
+        "--api-type",
+        choices=("openai-completions", "openai-responses"),
+        default=None,
+        help="Optional OpenAI wire protocol (completions or responses)",
+    )
+    analyze_parser.add_argument(
         "--thinking-level",
         choices=("off", "minimal", "low", "medium", "high", "xhigh", "max"),
         default=None,
@@ -265,6 +271,8 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
     llm_overrides: dict[str, Any] = {}
     if args.model is not None:
         llm_overrides["model"] = str(args.model)
+    if args.api_type is not None:
+        llm_overrides["api_type"] = str(args.api_type)
     if args.thinking_level is not None:
         llm_overrides["thinking_level"] = str(args.thinking_level)
         llm_overrides["reasoning_effort"] = None

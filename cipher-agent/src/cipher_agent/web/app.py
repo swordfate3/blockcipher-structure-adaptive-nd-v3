@@ -590,6 +590,7 @@ def create_app(
             llm_configured=llm_configured,
             llm_model=str(llm_preview["model"]),
             llm_provider=llm_preview.get("provider"),
+            llm_api_type=llm_preview.get("api_type"),
             llm_thinking_level=llm_preview.get("thinking_level"),
             llm_reasoning_effort=llm_preview.get("reasoning_effort"),
             llm_context_window=llm_preview.get("context_window"),
