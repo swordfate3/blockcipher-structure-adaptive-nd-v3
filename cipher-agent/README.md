@@ -22,19 +22,17 @@ cd /home/fate/gitproject/blockcipher-structure-adaptive-nd-v3/.worktrees/innovat
 ```
 
 说明：
-- 若宿主机已有 Python 3.12（含 conda 环境），脚本会自动探测并零安装复用已有 `site-packages` 直接启动。
-- 若提示宿主机未探测到 Python 3.12，只需执行一次宿主机独立虚拟环境初始化（创建 `.venv-host/`，不影响容器 `.venv/`）：
+- **宿主机首次运行 `./start-web.sh` 会自动创建并安装独立虚拟环境 `.venv-host/`**（优先使用 `uv`，未安装 `uv` 时回退 `python3.12 -m venv` + `pip`，默认包含 `torch`、基础依赖与沙箱隔离自检，不影响容器 `.venv/`）。后续启动会直接复用 `.venv-host/` 秒启。
+- 如需指定 PyTorch CUDA wheel 源（例如 RTX 50 系列指定 `cu128`）：
   ```bash
-  # 轻量模式（浏览历史结果 + 调用 LLM 抽取与拓扑分析）
-  ./start-web.sh --setup-host
-
-  # 完整模式（在宿主机直接执行本地 CPU/GPU 训练）
-  ./start-web.sh --setup-host --with-torch
+  ./start-web.sh --torch-index-url https://download.pytorch.org/whl/cu128
   ```
-- 若宿主机已有现成 Python 3.12 环境，也可直接显式指定解释器：
+- 如只需轻量模式（跳过 PyTorch，仅浏览结果与调用 LLM 抽取）或需要重建宿主机环境：
   ```bash
-  CIPHER_AGENT_PYTHON=/path/to/python3.12 ./start-web.sh
+  ./start-web.sh --no-torch           # 跳过 PyTorch
+  ./start-web.sh --reinstall-host     # 重建 .venv-host
   ```
+- 若宿主机已有现成 Python 3.12 环境，也可通过 `CIPHER_AGENT_PYTHON=/path/to/python3.12 ./start-web.sh` 显式指定解释器。
 
 ### 2. 常用启停命令
 

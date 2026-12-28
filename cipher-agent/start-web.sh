@@ -12,6 +12,7 @@ STATIC_INDEX="$SCRIPT_DIR/src/cipher_agent/web/static/index.html"
 AGENT_SITE="$SCRIPT_DIR/.venv/lib/python3.12/site-packages"
 ROOT_SITE="$REPO_ROOT/.venv/lib/python3.12/site-packages"
 HOST_VENV="$SCRIPT_DIR/.venv-host"
+HOST_READY_STAMP="$HOST_VENV/.cipher-agent-ready"
 
 HOST="127.0.0.1"
 PORT="8765"
@@ -19,29 +20,37 @@ ROOT_DIR="$SCRIPT_DIR/runs"
 ALLOW_NON_LOCAL=0
 MODE="foreground"
 SETUP_HOST=0
-WITH_TORCH=0
+REINSTALL_HOST=0
+WITH_TORCH=1
+REUSE_SITE=0
+TORCH_INDEX_URL="${CIPHER_AGENT_TORCH_INDEX_URL:-}"
 
 usage() {
   cat <<'EOF'
-Cipher Agent 本地工作台一键启动脚本（兼容容器与宿主机）
+Cipher Agent 本地工作台一键启动脚本（宿主机自动安装独立虚拟环境，兼容容器）
 
 用法:
   ./start-web.sh [选项]
 
 选项:
-  --port PORT         监听端口（默认: 8765）
-  --host HOST         监听地址（默认: 127.0.0.1，仅允许回环地址）
-  --root DIR          运行记录目录（默认: ./runs）
-  --bg                后台启动并等待健康检查就绪
-  --status            查看后台服务状态与健康检查
-  --stop              停止通过 --bg 启动的后台服务
-  --setup-host        在宿主机创建独立 .venv-host 并安装运行依赖
-  --with-torch        配合 --setup-host 一并安装 torch（用于宿主机本地训练）
-  --allow-non-local   显式允许非回环监听地址（谨慎使用）
-  -h, --help          显示帮助信息
+  --port PORT                 监听端口（默认: 8765）
+  --host HOST                 监听地址（默认: 127.0.0.1，仅允许回环地址）
+  --root DIR                  运行记录目录（默认: ./runs）
+  --bg                        后台启动并等待健康检查就绪
+  --status                    查看后台服务状态与健康检查
+  --stop                      停止通过 --bg 启动的后台服务
+  --setup-host                显式创建/补齐宿主机 .venv-host（宿主机首次运行会自动触发）
+  --reinstall-host            重建宿主机 .venv-host 并重新安装依赖
+  --with-torch                安装 PyTorch（默认开启，支持宿主机本地 CPU/GPU 训练）
+  --no-torch                  跳过安装 PyTorch（轻量模式，仅用于浏览结果与 LLM 抽取）
+  --torch-index-url URL       指定 PyTorch wheel 源（例如 https://download.pytorch.org/whl/cu128）
+  --reuse-site                宿主机跳过自动建 venv，尝试复用容器 3.12 site-packages
+  --allow-non-local           显式允许非回环监听地址（谨慎使用）
+  -h, --help                  显示帮助信息
 
 环境变量:
-  CIPHER_AGENT_PYTHON 可手动指定宿主机 Python 解释器路径（优先使用）
+  CIPHER_AGENT_PYTHON         手动指定 Python 解释器路径（优先使用）
+  CIPHER_AGENT_TORCH_INDEX_URL 指定 PyTorch wheel 源（等同 --torch-index-url）
 EOF
 }
 
@@ -75,8 +84,25 @@ while [[ $# -gt 0 ]]; do
       SETUP_HOST=1
       shift
       ;;
+    --reinstall-host)
+      SETUP_HOST=1
+      REINSTALL_HOST=1
+      shift
+      ;;
     --with-torch)
       WITH_TORCH=1
+      shift
+      ;;
+    --no-torch)
+      WITH_TORCH=0
+      shift
+      ;;
+    --torch-index-url)
+      TORCH_INDEX_URL="${2:?--torch-index-url requires a value}"
+      shift 2
+      ;;
+    --reuse-site)
+      REUSE_SITE=1
       shift
       ;;
     --allow-non-local)
@@ -109,70 +135,130 @@ python_is_312() {
   [[ -x "$py" ]] && "$py" -c 'import sys; raise SystemExit(0 if sys.version_info[:2] == (3, 12) else 1)' 2>/dev/null
 }
 
+python_is_ge_312() {
+  local py="$1"
+  [[ -x "$py" ]] && "$py" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 12) else 1)' 2>/dev/null
+}
+
 python_can_run_web() {
   local py="$1"
   local extra_pp="${2:-}"
   [[ -x "$py" ]] || return 1
   if [[ -n "$extra_pp" ]]; then
-    PYTHONPATH="$extra_pp" "$py" -B -c 'import fastapi, uvicorn, pydantic, pypdf, matplotlib, langgraph' 2>/dev/null
+    PYTHONPATH="$extra_pp" "$py" -B -c 'import numpy, fastapi, uvicorn, pydantic, pypdf, matplotlib, langgraph, langchain_openai, httpx' 2>/dev/null
   else
-    "$py" -B -c 'import fastapi, uvicorn, pydantic, pypdf, matplotlib, langgraph' 2>/dev/null
+    "$py" -B -c 'import numpy, fastapi, uvicorn, pydantic, pypdf, matplotlib, langgraph, langchain_openai, httpx' 2>/dev/null
   fi
 }
 
-setup_host_venv() {
-  echo "正在宿主机初始化独立虚拟环境: $HOST_VENV"
-  if command -v uv >/dev/null 2>&1; then
-    uv venv --python 3.12 "$HOST_VENV"
-    local pkgs=(
-      "numpy>=2.0"
-      "pydantic>=2.8"
-      "langchain-core>=0.3"
-      "langgraph>=0.2"
-      "langgraph-checkpoint-sqlite>=2.0"
-      "langchain-openai>=0.2"
-      "pypdf>=5.0"
-      "matplotlib>=3.9"
-      "fastapi>=0.115"
-      "uvicorn>=0.32"
-      "python-multipart>=0.0.12"
-    )
-    if [[ "$WITH_TORCH" -eq 1 ]]; then
-      pkgs+=("torch>=2.6")
+python_has_torch() {
+  local py="$1"
+  [[ -x "$py" ]] && "$py" -B -c 'import torch' 2>/dev/null
+}
+
+find_host_python_ge_312() {
+  local cand
+  for cand in python3.12 python3.13 python3; do
+    if command -v "$cand" >/dev/null 2>&1; then
+      local resolved
+      resolved="$(command -v "$cand")"
+      if python_is_ge_312 "$resolved"; then
+        echo "$resolved"
+        return 0
+      fi
     fi
-    uv pip install --python "$HOST_VENV/bin/python" "${pkgs[@]}"
+  done
+  for cand in \
+    "$HOME"/.local/share/uv/python/cpython-3.12*/bin/python3.12 \
+    "$HOME"/miniconda3/bin/python \
+    "$HOME"/miniconda3/envs/*/bin/python \
+    "$HOME"/anaconda3/bin/python \
+    "$HOME"/anaconda3/envs/*/bin/python \
+    "$HOME"/mambaforge/envs/*/bin/python \
+    /usr/bin/python3.12 \
+    /usr/local/bin/python3.12; do
+    if python_is_ge_312 "$cand"; then
+      echo "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
+setup_host_venv() {
+  if [[ "$REINSTALL_HOST" -eq 1 ]] && [[ -d "$HOST_VENV" ]]; then
+    echo "正在清理旧的宿主机虚拟环境: $HOST_VENV"
+    rm -rf "$HOST_VENV"
+  fi
+
+  echo "正在宿主机自动初始化独立虚拟环境: $HOST_VENV"
+  local base_pkgs=(
+    "numpy>=2.0"
+    "pydantic>=2.8"
+    "langchain-core>=0.3"
+    "langgraph>=0.2"
+    "langgraph-checkpoint-sqlite>=2.0"
+    "langchain-openai>=0.2"
+    "pypdf>=5.0"
+    "matplotlib>=3.9"
+    "fastapi>=0.115"
+    "uvicorn>=0.32"
+    "python-multipart>=0.0.12"
+    "httpx>=0.27"
+  )
+
+  if command -v uv >/dev/null 2>&1; then
+    if [[ ! -x "$HOST_VENV/bin/python" ]]; then
+      uv venv --python 3.12 "$HOST_VENV"
+    fi
+    echo "正在使用 uv 安装基础依赖..."
+    uv pip install --python "$HOST_VENV/bin/python" "${base_pkgs[@]}"
+    if [[ "$WITH_TORCH" -eq 1 ]]; then
+      echo "正在使用 uv 安装 PyTorch（用于宿主机本地 CPU/GPU 训练）..."
+      if [[ -n "$TORCH_INDEX_URL" ]]; then
+        uv pip install --python "$HOST_VENV/bin/python" --index-url "$TORCH_INDEX_URL" "torch>=2.6"
+      else
+        uv pip install --python "$HOST_VENV/bin/python" "torch>=2.6"
+      fi
+    fi
   else
     local base_py=""
-    for cand in python3.12 python3; do
-      if command -v "$cand" >/dev/null 2>&1; then
-        base_py="$(command -v "$cand")"
-        break
-      fi
-    done
+    base_py="$(find_host_python_ge_312 || true)"
     if [[ -z "$base_py" ]]; then
-      echo "错误：宿主机未找到 uv 或 python3，无法自动创建虚拟环境。" >&2
+      echo "错误：宿主机未找到 uv 或 Python >= 3.12，无法自动创建虚拟环境。" >&2
+      echo "建议先安装 uv（https://docs.astral.sh/uv/）或 Python 3.12 后重试。" >&2
       exit 1
     fi
-    "$base_py" -m venv "$HOST_VENV"
-    local pkgs=(
-      "numpy>=2.0"
-      "pydantic>=2.8"
-      "langchain-core>=0.3"
-      "langgraph>=0.2"
-      "langgraph-checkpoint-sqlite>=2.0"
-      "langchain-openai>=0.2"
-      "pypdf>=5.0"
-      "matplotlib>=3.9"
-      "fastapi>=0.115"
-      "uvicorn>=0.32"
-      "python-multipart>=0.0.12"
-    )
-    if [[ "$WITH_TORCH" -eq 1 ]]; then
-      pkgs+=("torch>=2.6")
+    if [[ ! -x "$HOST_VENV/bin/python" ]]; then
+      "$base_py" -m venv "$HOST_VENV"
     fi
-    "$HOST_VENV/bin/pip" install "${pkgs[@]}"
+    echo "正在使用 pip 安装基础依赖（解释器: $base_py）..."
+    "$HOST_VENV/bin/python" -m pip install --upgrade pip
+    "$HOST_VENV/bin/pip" install "${base_pkgs[@]}"
+    if [[ "$WITH_TORCH" -eq 1 ]]; then
+      echo "正在使用 pip 安装 PyTorch（用于宿主机本地 CPU/GPU 训练）..."
+      if [[ -n "$TORCH_INDEX_URL" ]]; then
+        "$HOST_VENV/bin/pip" install --index-url "$TORCH_INDEX_URL" "torch>=2.6"
+      else
+        "$HOST_VENV/bin/pip" install "torch>=2.6"
+      fi
+    fi
   fi
-  echo "宿主机环境初始化完成: $HOST_VENV/bin/python"
+
+  if ! python_can_run_web "$HOST_VENV/bin/python"; then
+    echo "错误：宿主机虚拟环境依赖自检失败，请检查网络或代理设置后执行 ./start-web.sh --reinstall-host。" >&2
+    exit 1
+  fi
+  if ! "$HOST_VENV/bin/python" -I -B -c "import numpy" 2>/dev/null; then
+    echo "警告：孤立模式导入 numpy 失败，请检查 $HOST_VENV 环境完整性。" >&2
+  fi
+  if [[ "$WITH_TORCH" -eq 1 ]] && ! python_has_torch "$HOST_VENV/bin/python"; then
+    echo "错误：PyTorch 安装校验失败。" >&2
+    exit 1
+  fi
+
+  date -u +"%Y-%m-%dT%H:%M:%SZ" > "$HOST_READY_STAMP"
+  echo "宿主机独立虚拟环境就绪: $HOST_VENV/bin/python"
 }
 
 SELECTED_PY=""
@@ -193,52 +279,43 @@ resolve_python() {
   fi
 
   # 2. Host-native venv (.venv-host)
-  if [[ -x "$HOST_VENV/bin/python" ]]; then
+  if [[ -x "$HOST_VENV/bin/python" ]] && python_can_run_web "$HOST_VENV/bin/python"; then
+    if [[ "$WITH_TORCH" -eq 0 ]] || python_has_torch "$HOST_VENV/bin/python"; then
+      SELECTED_PY="$HOST_VENV/bin/python"
+      return 0
+    fi
+    echo "检测到 $HOST_VENV 缺少 PyTorch，将自动补装（如不需要训练可加 --no-torch）..."
+    setup_host_venv
     SELECTED_PY="$HOST_VENV/bin/python"
     return 0
   fi
 
   # 3. Container venv (.venv) when running inside container
-  if [[ -x "$SCRIPT_DIR/.venv/bin/python" ]]; then
+  if [[ -x "$SCRIPT_DIR/.venv/bin/python" ]] && python_can_run_web "$SCRIPT_DIR/.venv/bin/python"; then
     SELECTED_PY="$SCRIPT_DIR/.venv/bin/python"
     return 0
   fi
 
-  # 4. Zero-install host reuse: find any host Python 3.12 and reuse existing 3.12 site-packages
-  if [[ -d "$AGENT_SITE" ]]; then
+  # 4. Optional zero-install host site-packages reuse (--reuse-site)
+  if [[ "$REUSE_SITE" -eq 1 ]] && [[ -d "$AGENT_SITE" ]]; then
     local shared_pp="$SCRIPT_DIR/src:$AGENT_SITE"
     if [[ -d "$ROOT_SITE" ]]; then
       shared_pp="$shared_pp:$ROOT_SITE"
     fi
-    local candidates=()
-    if command -v python3.12 >/dev/null 2>&1; then
-      candidates+=("$(command -v python3.12)")
-    fi
-    if command -v python3 >/dev/null 2>&1; then
-      candidates+=("$(command -v python3)")
-    fi
-    for p in \
-      "$HOME"/.local/share/uv/python/cpython-3.12*/bin/python3.12 \
-      "$HOME"/miniconda3/bin/python \
-      "$HOME"/miniconda3/envs/*/bin/python \
-      "$HOME"/anaconda3/bin/python \
-      "$HOME"/anaconda3/envs/*/bin/python \
-      "$HOME"/mambaforge/envs/*/bin/python \
-      /usr/bin/python3.12 \
-      /usr/local/bin/python3.12; do
-      [[ -x "$p" ]] && candidates+=("$p")
-    done
     local cand
-    for cand in "${candidates[@]}"; do
-      if python_is_312 "$cand" && python_can_run_web "$cand" "$shared_pp"; then
-        SELECTED_PY="$cand"
-        EXTRA_PYTHONPATH="$shared_pp"
-        return 0
-      fi
-    done
+    cand="$(find_host_python_ge_312 || true)"
+    if [[ -n "$cand" ]] && python_is_312 "$cand" && python_can_run_web "$cand" "$shared_pp"; then
+      SELECTED_PY="$cand"
+      EXTRA_PYTHONPATH="$shared_pp"
+      return 0
+    fi
   fi
 
-  return 1
+  # 5. Default on host: automatically create and install .venv-host
+  echo "未检测到可用的本地虚拟环境，正在为宿主机自动创建并安装 .venv-host ..."
+  setup_host_venv
+  SELECTED_PY="$HOST_VENV/bin/python"
+  return 0
 }
 
 check_health() {
@@ -310,19 +387,7 @@ if [[ "$SETUP_HOST" -eq 1 ]]; then
   setup_host_venv
 fi
 
-if ! resolve_python; then
-  cat >&2 <<EOF
-错误：当前宿主机无法直接使用容器内创建的 .venv（其 python 软链指向容器内部 /home/node/...），且未在宿主机自动探测到可直接复用的 Python 3.12。
-
-请选择以下任一方式在宿主机一键运行：
-  1) 自动初始化宿主机虚拟环境并启动（推荐，约 30 秒，不改容器 .venv）：
-     $SCRIPT_DIR/start-web.sh --setup-host
-     （如需在宿主机直接跑 GPU 训练，请加 --with-torch）
-  2) 若宿主机已有 Python 3.12（如 conda 环境），直接指定解释器零安装启动：
-     CIPHER_AGENT_PYTHON=/path/to/python3.12 $SCRIPT_DIR/start-web.sh
-EOF
-  exit 1
-fi
+resolve_python
 
 if [[ ! -f "$STATIC_INDEX" ]]; then
   echo "提示：未检测到前端构建产物 $STATIC_INDEX，仅启动 API 服务。" >&2
