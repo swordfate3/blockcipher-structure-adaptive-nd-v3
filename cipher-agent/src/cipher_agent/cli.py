@@ -88,6 +88,51 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Skip human approval interrupt gates",
     )
+    analyze_parser.add_argument(
+        "--model", default=None, help="Optional LLM model ID override"
+    )
+    analyze_parser.add_argument(
+        "--thinking-level",
+        choices=("off", "minimal", "low", "medium", "high", "xhigh", "max"),
+        default=None,
+        help="Optional LLM thinking/reasoning level",
+    )
+    analyze_parser.add_argument(
+        "--context-window",
+        type=int,
+        default=None,
+        help="Optional LLM context window in tokens (adapts source extraction limit)",
+    )
+    analyze_parser.add_argument(
+        "--max-tokens",
+        type=int,
+        default=None,
+        help="Optional LLM max output tokens",
+    )
+    analyze_parser.add_argument(
+        "--max-source-chars",
+        type=int,
+        default=None,
+        help="Optional extraction document character limit override",
+    )
+    analyze_parser.add_argument(
+        "--temperature",
+        type=float,
+        default=None,
+        help="Optional LLM sampling temperature",
+    )
+    analyze_parser.add_argument(
+        "--timeout-sec",
+        type=float,
+        default=None,
+        help="Optional LLM request timeout in seconds",
+    )
+    analyze_parser.add_argument(
+        "--max-retries",
+        type=int,
+        default=None,
+        help="Optional transient 5xx retry count",
+    )
 
     resume_parser = subparsers.add_parser(
         "resume", help="Resume an interrupted run in a new append-only attempt"
@@ -206,7 +251,7 @@ def _build_summary(
 def _cmd_analyze(args: argparse.Namespace) -> int:
     from cipher_agent.execution.backend import LocalExecutionBackend
     from cipher_agent.graph.workflow import build_analysis_graph
-    from cipher_agent.llm.client import GuardedLLMClient
+    from cipher_agent.llm.client import GuardedLLMClient, LLMConfig
     from cipher_agent.schemas.cipher_spec import KatVector
     from cipher_agent.storage.checkpoint import open_sqlite_checkpointer
     from cipher_agent.storage.run_store import RunStore
@@ -215,6 +260,30 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
     input_path = Path(str(args.input))
     if not input_path.is_file():
         raise FileNotFoundError(f"input file not found: {input_path}")
+
+    llm_config = LLMConfig.from_env()
+    llm_overrides: dict[str, Any] = {}
+    if args.model is not None:
+        llm_overrides["model"] = str(args.model)
+    if args.thinking_level is not None:
+        llm_overrides["thinking_level"] = str(args.thinking_level)
+        llm_overrides["reasoning_effort"] = None
+    if args.context_window is not None:
+        llm_overrides["context_window"] = int(args.context_window)
+    if args.max_tokens is not None:
+        llm_overrides["max_tokens"] = int(args.max_tokens)
+    if args.max_source_chars is not None:
+        llm_overrides["max_source_chars"] = int(args.max_source_chars)
+    if args.temperature is not None:
+        llm_overrides["temperature"] = float(args.temperature)
+    if args.timeout_sec is not None:
+        llm_overrides["timeout_sec"] = float(args.timeout_sec)
+    if args.max_retries is not None:
+        llm_overrides["max_retries"] = int(args.max_retries)
+    if llm_overrides:
+        llm_config = LLMConfig.model_validate(
+            {**llm_config.model_dump(), **llm_overrides}
+        )
 
     kat_vectors: list[dict[str, Any]] = []
     if args.kat_file:
@@ -234,7 +303,7 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
     store.start_attempt()
     store.write_json_atomic("budget.json", budget.model_dump(mode="json"))
 
-    llm = GuardedLLMClient(max_calls=budget.max_llm_calls)
+    llm = GuardedLLMClient(max_calls=budget.max_llm_calls, config=llm_config)
     checkpointer_path = store.run_dir / "checkpoints.sqlite"
     initial: dict[str, Any] = {
         "run_id": run_id,

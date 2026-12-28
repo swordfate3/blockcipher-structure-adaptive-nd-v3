@@ -234,6 +234,39 @@ export interface RunDetail {
   active_process: boolean;
 }
 
+export type ThinkingLevel =
+  | "off"
+  | "minimal"
+  | "low"
+  | "medium"
+  | "high"
+  | "xhigh"
+  | "max";
+
+export interface PiModelInfo {
+  provider: string;
+  model_id: string;
+  name: string;
+  base_url: string | null;
+  reasoning: boolean;
+  context_window: number | null;
+  max_tokens: number | null;
+  thinking_levels: string[];
+  thinking_level_map: Record<string, string>;
+}
+
+export interface WebLLMOptions {
+  provider?: string | null;
+  model?: string | null;
+  thinking_level?: ThinkingLevel | null;
+  context_window?: number | null;
+  max_tokens?: number | null;
+  max_source_chars?: number | null;
+  temperature?: number | null;
+  timeout_sec?: number | null;
+  max_retries?: number | null;
+}
+
 export interface HealthResponse {
   ok: boolean;
   runs_root: string;
@@ -241,7 +274,9 @@ export interface HealthResponse {
   env_llm_configured?: boolean;
   llm_model: string;
   llm_base_url: string | null;
+  llm_defaults?: Record<string, unknown>;
   pi_ds_flash_configured: boolean;
+  pi_models?: PiModelInfo[];
   cuda_available: boolean;
   gpu_name: string | null;
   active_run_id: string | null;
@@ -258,6 +293,14 @@ export interface CheckResponse {
   device: string;
   llm_configured: boolean;
   llm_model: string;
+  llm_provider?: string | null;
+  llm_thinking_level?: string | null;
+  llm_reasoning_effort?: string | null;
+  llm_context_window?: number | null;
+  llm_max_tokens?: number | null;
+  llm_max_source_chars?: number | null;
+  llm_timeout_sec?: number | null;
+  llm_max_retries?: number | null;
 }
 
 export interface CreateRunResponse {
@@ -309,6 +352,7 @@ export interface CheckInput {
   inputFile: File;
   budgetJson: string;
   usePiDsFlash: boolean;
+  llmConfigJson?: string | null;
 }
 
 export interface CreateRunInput {
@@ -320,6 +364,7 @@ export interface CreateRunInput {
   inputDiff: string | null;
   autoApprove: boolean;
   usePiDsFlash: boolean;
+  llmConfigJson?: string | null;
 }
 
 export type TabKey = "new" | "live" | "results" | "compare";

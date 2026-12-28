@@ -16,6 +16,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from cipher_agent.llm.client import THINKING_LEVELS, LLMConfig
+from cipher_agent.web.schemas import PiModelInfo, WebLLMOptions
+
 INPUT_SUFFIXES: frozenset[str] = frozenset(
     {
         ".pdf",
@@ -50,6 +53,10 @@ class JobConfigError(JobManagerError, ValueError):
 
 class JobLaunchError(JobManagerError):
     """Raised when the child process cannot be staged or launched."""
+
+
+def _format_num_env(value: float) -> str:
+    return str(int(value)) if float(value).is_integer() else str(value)
 
 
 def _utc_now() -> str:
@@ -232,6 +239,7 @@ class JobManager:
         self._monitor_thread: threading.Thread | None = None
         self._secrets: set[str] = set()
         self._outputs: dict[str, str] = {}
+        self._run_llm_prefs: dict[str, tuple[bool, WebLLMOptions | None]] = {}
         self._src_root = Path(__file__).resolve().parents[2]
         self._project_root = Path(__file__).resolve().parents[3]
         self._cleanup_orphan_staging_dirs()
@@ -251,7 +259,7 @@ class JobManager:
             return Path(env_path).expanduser()
         return Path.home() / ".pi" / "agent" / "models.json"
 
-    def _load_pi_provider(self) -> tuple[str, str | None]:
+    def _load_pi_models_root(self) -> dict[str, Any]:
         path = self._pi_models_file()
         try:
             raw = path.read_text(encoding="utf-8")
@@ -265,24 +273,114 @@ class JobManager:
         providers = data.get("providers")
         if not isinstance(providers, dict):
             raise JobConfigError("Pi models config missing providers object")
-        provider = providers.get("subopenai")
+        return providers
+
+    def _load_pi_provider(
+        self, provider_name: str = "subopenai"
+    ) -> tuple[str, str | None, dict[str, Any]]:
+        providers = self._load_pi_models_root()
+        provider = providers.get(provider_name)
         if not isinstance(provider, dict):
-            raise JobConfigError("Pi models config missing providers.subopenai")
+            raise JobConfigError(
+                f"Pi models config missing providers.{provider_name}"
+            )
         api_key = provider.get("apiKey")
         if not isinstance(api_key, str) or not api_key.strip():
-            raise JobConfigError("Pi models config missing providers.subopenai.apiKey")
+            raise JobConfigError(
+                f"Pi models config missing providers.{provider_name}.apiKey"
+            )
         base_url_raw = provider.get("baseUrl")
         base_url = (
-            base_url_raw
+            base_url_raw.strip()
             if isinstance(base_url_raw, str) and base_url_raw.strip()
             else None
         )
-        return api_key.strip(), base_url
+        return api_key.strip(), base_url, provider
+
+    def list_pi_models(self) -> list[PiModelInfo]:
+        """Return all openai-completions models configured in Pi models.json (no secrets)."""
+        try:
+            providers = self._load_pi_models_root()
+        except JobConfigError:
+            return []
+        catalog: list[PiModelInfo] = []
+        for provider_name, provider in providers.items():
+            if not isinstance(provider_name, str) or not isinstance(provider, dict):
+                continue
+            api_key = provider.get("apiKey")
+            if not isinstance(api_key, str) or not api_key.strip():
+                continue
+            self._remember_secret(api_key.strip())
+            provider_api = str(provider.get("api") or "openai-completions")
+            base_url_raw = provider.get("baseUrl")
+            base_url = (
+                base_url_raw.strip()
+                if isinstance(base_url_raw, str) and base_url_raw.strip()
+                else None
+            )
+            models_raw = provider.get("models")
+            if not isinstance(models_raw, list):
+                continue
+            for entry in models_raw:
+                if not isinstance(entry, dict):
+                    continue
+                model_api = str(entry.get("api") or provider_api)
+                if model_api != "openai-completions":
+                    continue
+                model_id_raw = entry.get("id")
+                if not isinstance(model_id_raw, str) or not model_id_raw.strip():
+                    continue
+                model_id = model_id_raw.strip()
+                name_raw = entry.get("name")
+                name = (
+                    name_raw.strip()
+                    if isinstance(name_raw, str) and name_raw.strip()
+                    else model_id
+                )
+                ctx_raw = entry.get("contextWindow")
+                ctx = (
+                    ctx_raw
+                    if isinstance(ctx_raw, int)
+                    and not isinstance(ctx_raw, bool)
+                    and ctx_raw >= 4096
+                    else None
+                )
+                max_tok_raw = entry.get("maxTokens")
+                max_tok = (
+                    max_tok_raw
+                    if isinstance(max_tok_raw, int)
+                    and not isinstance(max_tok_raw, bool)
+                    and max_tok_raw >= 256
+                    else None
+                )
+                raw_tmap = entry.get("thinkingLevelMap")
+                thinking_map: dict[str, str] = {}
+                thinking_levels: list[str] = []
+                if isinstance(raw_tmap, dict):
+                    for level in THINKING_LEVELS:
+                        mapped = raw_tmap.get(level)
+                        if isinstance(mapped, str) and mapped.strip():
+                            thinking_map[level] = mapped.strip()
+                            thinking_levels.append(level)
+                catalog.append(
+                    PiModelInfo(
+                        provider=provider_name,
+                        model_id=model_id,
+                        name=name,
+                        base_url=base_url,
+                        reasoning=bool(entry.get("reasoning", False)),
+                        context_window=ctx,
+                        max_tokens=max_tok,
+                        thinking_levels=thinking_levels,
+                        thinking_level_map=thinking_map,
+                    )
+                )
+        return catalog
 
     def pi_ds_flash_status(self) -> tuple[bool, str | None]:
         """Return ``(available, base_url)`` without raising or exposing the key."""
         try:
-            api_key, base_url = self._load_pi_provider()
+            api_key, base_url, _ = self._load_pi_provider("subopenai")
         except JobConfigError:
             return False, None
         if api_key:
@@ -299,11 +397,14 @@ class JobManager:
         if env_key:
             self._remember_secret(env_key)
         try:
-            api_key, _ = self._load_pi_provider()
+            providers = self._load_pi_models_root()
         except JobConfigError:
-            api_key = ""
-        if api_key:
-            self._remember_secret(api_key)
+            providers = {}
+        for provider in providers.values():
+            if isinstance(provider, dict):
+                key = provider.get("apiKey")
+                if isinstance(key, str) and key.strip():
+                    self._remember_secret(key.strip())
         with self._lock:
             return tuple(sorted(self._secrets, key=len, reverse=True))
 
@@ -317,33 +418,186 @@ class JobManager:
         secrets = self._refresh_secrets()
         return _redact_value(value, secrets)
 
+    def _find_pi_model(
+        self, provider_name: str, model_id: str
+    ) -> PiModelInfo | None:
+        for item in self.list_pi_models():
+            if item.provider == provider_name and item.model_id == model_id:
+                return item
+        return None
+
+    def resolve_llm_preview(
+        self,
+        *,
+        use_pi_ds_flash: bool,
+        llm_options: WebLLMOptions | None = None,
+    ) -> tuple[bool, dict[str, Any]]:
+        """Validate and resolve effective non-secret LLM settings for preflight."""
+        opts = llm_options or WebLLMOptions()
+        use_pi = bool(use_pi_ds_flash or opts.provider is not None)
+        if use_pi:
+            provider_name = opts.provider or "subopenai"
+            try:
+                api_key, base_url, _ = self._load_pi_provider(provider_name)
+                self._remember_secret(api_key)
+            except JobConfigError:
+                return False, {
+                    "provider": provider_name,
+                    "model": opts.model or "deepseek-flash",
+                    "thinking_level": opts.thinking_level,
+                    "reasoning_effort": None,
+                    "context_window": opts.context_window,
+                    "max_tokens": opts.max_tokens,
+                    "max_source_chars": opts.max_source_chars,
+                    "timeout_sec": opts.timeout_sec or 300.0,
+                    "max_retries": opts.max_retries if opts.max_retries is not None else 3,
+                }
+            env_map, _, _ = self._build_child_env(
+                use_pi_ds_flash=True,
+                llm_options=opts,
+            )
+            cfg = LLMConfig.from_env(env_map)
+            return True, {
+                "provider": provider_name,
+                "model": cfg.model,
+                "base_url": base_url,
+                "thinking_level": cfg.thinking_level,
+                "reasoning_effort": cfg.resolved_reasoning_effort(),
+                "context_window": cfg.context_window,
+                "max_tokens": cfg.max_tokens,
+                "max_source_chars": cfg.effective_source_chars(),
+                "timeout_sec": cfg.timeout_sec,
+                "max_retries": cfg.max_retries,
+            }
+        env_configured = bool(os.environ.get("CIPHER_AGENT_API_KEY"))
+        base_cfg = LLMConfig.from_env()
+        merged = base_cfg.model_dump()
+        if opts.model is not None:
+            merged["model"] = opts.model
+        if opts.thinking_level is not None:
+            merged["thinking_level"] = opts.thinking_level
+            merged["reasoning_effort"] = None
+        if opts.context_window is not None:
+            merged["context_window"] = opts.context_window
+        if opts.max_tokens is not None:
+            merged["max_tokens"] = opts.max_tokens
+        if opts.max_source_chars is not None:
+            merged["max_source_chars"] = opts.max_source_chars
+        if opts.temperature is not None:
+            merged["temperature"] = opts.temperature
+        if opts.timeout_sec is not None:
+            merged["timeout_sec"] = opts.timeout_sec
+        if opts.max_retries is not None:
+            merged["max_retries"] = opts.max_retries
+        cfg = LLMConfig.model_validate(merged)
+        return env_configured, {
+            "provider": None,
+            "model": cfg.model,
+            "base_url": cfg.base_url,
+            "thinking_level": cfg.thinking_level,
+            "reasoning_effort": cfg.resolved_reasoning_effort(),
+            "context_window": cfg.context_window,
+            "max_tokens": cfg.max_tokens,
+            "max_source_chars": cfg.effective_source_chars(),
+            "timeout_sec": cfg.timeout_sec,
+            "max_retries": cfg.max_retries,
+        }
+
     def _build_child_env(
         self,
         *,
         use_pi_ds_flash: bool,
         allow_pi_fallback: bool = False,
+        llm_options: WebLLMOptions | None = None,
     ) -> tuple[dict[str, str], tuple[str, ...], bool]:
         secrets_list = list(self._refresh_secrets())
         env = os.environ.copy()
-        use_pi_env = bool(use_pi_ds_flash)
+        opts = llm_options or WebLLMOptions()
+        use_pi_env = bool(use_pi_ds_flash or opts.provider is not None)
         if (
             not use_pi_env
             and allow_pi_fallback
             and not env.get("CIPHER_AGENT_API_KEY")
         ):
             try:
-                self._load_pi_provider()
+                self._load_pi_provider("subopenai")
             except JobConfigError:
                 use_pi_env = False
             else:
                 use_pi_env = True
+
         if use_pi_env:
-            api_key, base_url = self._load_pi_provider()
+            provider_name = opts.provider or "subopenai"
+            api_key, base_url, _provider_raw = self._load_pi_provider(provider_name)
+            provider_models = [
+                m for m in self.list_pi_models() if m.provider == provider_name
+            ]
+            if opts.model is not None:
+                model_id = opts.model
+            elif any(m.model_id == "deepseek-flash" for m in provider_models):
+                model_id = "deepseek-flash"
+            elif provider_models:
+                model_id = provider_models[0].model_id
+            else:
+                model_id = "deepseek-flash"
+
+            matched = self._find_pi_model(provider_name, model_id)
             env["CIPHER_AGENT_API_KEY"] = api_key
             if base_url:
                 env["CIPHER_AGENT_BASE_URL"] = base_url
-            env["CIPHER_AGENT_MODEL"] = "deepseek-flash"
-            env["CIPHER_AGENT_TIMEOUT_SEC"] = "300"
+            else:
+                env.pop("CIPHER_AGENT_BASE_URL", None)
+            env["CIPHER_AGENT_MODEL"] = model_id
+            timeout_val = opts.timeout_sec if opts.timeout_sec is not None else 300.0
+            env["CIPHER_AGENT_TIMEOUT_SEC"] = _format_num_env(timeout_val)
+            if opts.max_retries is not None:
+                env["CIPHER_AGENT_MAX_RETRIES"] = str(opts.max_retries)
+            if opts.temperature is not None:
+                env["CIPHER_AGENT_TEMPERATURE"] = str(opts.temperature)
+
+            # Thinking level & reasoning_effort mapping
+            env.pop("CIPHER_AGENT_THINKING_LEVEL", None)
+            env.pop("CIPHER_AGENT_REASONING_EFFORT", None)
+            if opts.thinking_level is not None:
+                if matched is not None and matched.thinking_level_map:
+                    mapped = matched.thinking_level_map.get(opts.thinking_level)
+                    if not mapped:
+                        supported = ", ".join(matched.thinking_levels)
+                        raise JobConfigError(
+                            f"thinking_level '{opts.thinking_level}' is not supported by "
+                            f"{provider_name}/{model_id} (supported: {supported})"
+                        )
+                    env["CIPHER_AGENT_THINKING_LEVEL"] = opts.thinking_level
+                    env["CIPHER_AGENT_REASONING_EFFORT"] = mapped
+                else:
+                    env["CIPHER_AGENT_THINKING_LEVEL"] = opts.thinking_level
+
+            # Context window & max output tokens (user override > Pi model metadata)
+            ctx_val = (
+                opts.context_window
+                if opts.context_window is not None
+                else (matched.context_window if matched is not None else None)
+            )
+            if ctx_val is not None:
+                env["CIPHER_AGENT_CONTEXT_WINDOW"] = str(ctx_val)
+            else:
+                env.pop("CIPHER_AGENT_CONTEXT_WINDOW", None)
+
+            max_tok_val = (
+                opts.max_tokens
+                if opts.max_tokens is not None
+                else (matched.max_tokens if matched is not None else None)
+            )
+            if max_tok_val is not None:
+                env["CIPHER_AGENT_MAX_TOKENS"] = str(max_tok_val)
+            else:
+                env.pop("CIPHER_AGENT_MAX_TOKENS", None)
+
+            if opts.max_source_chars is not None:
+                env["CIPHER_AGENT_MAX_SOURCE_CHARS"] = str(opts.max_source_chars)
+            else:
+                env.pop("CIPHER_AGENT_MAX_SOURCE_CHARS", None)
+
             if api_key not in secrets_list:
                 secrets_list.append(api_key)
             self._remember_secret(api_key)
@@ -355,6 +609,23 @@ class JobManager:
                 )
             if env.get("CIPHER_AGENT_API_KEY"):
                 self._remember_secret(env["CIPHER_AGENT_API_KEY"])
+            if opts.model is not None:
+                env["CIPHER_AGENT_MODEL"] = opts.model
+            if opts.thinking_level is not None:
+                env["CIPHER_AGENT_THINKING_LEVEL"] = opts.thinking_level
+                env.pop("CIPHER_AGENT_REASONING_EFFORT", None)
+            if opts.context_window is not None:
+                env["CIPHER_AGENT_CONTEXT_WINDOW"] = str(opts.context_window)
+            if opts.max_tokens is not None:
+                env["CIPHER_AGENT_MAX_TOKENS"] = str(opts.max_tokens)
+            if opts.max_source_chars is not None:
+                env["CIPHER_AGENT_MAX_SOURCE_CHARS"] = str(opts.max_source_chars)
+            if opts.temperature is not None:
+                env["CIPHER_AGENT_TEMPERATURE"] = str(opts.temperature)
+            if opts.timeout_sec is not None:
+                env["CIPHER_AGENT_TIMEOUT_SEC"] = _format_num_env(opts.timeout_sec)
+            if opts.max_retries is not None:
+                env["CIPHER_AGENT_MAX_RETRIES"] = str(opts.max_retries)
         src_root = str(self._src_root)
         existing_pythonpath = env.get("PYTHONPATH", "")
         env["PYTHONPATH"] = (
@@ -719,6 +990,7 @@ class JobManager:
         input_diff: str | None = None,
         auto_approve: bool = False,
         use_pi_ds_flash: bool = False,
+        llm_options: WebLLMOptions | None = None,
     ) -> ActiveJob:
         busy = self._busy_job()
         if busy is not None:
@@ -729,10 +1001,12 @@ class JobManager:
         safe_kat: str | None = None
         if kat_filename is not None:
             safe_kat = sanitize_upload_filename(kat_filename, KAT_SUFFIXES)
-        env, secrets, _used_pi = self._build_child_env(
-            use_pi_ds_flash=use_pi_ds_flash
+        env, secrets, used_pi = self._build_child_env(
+            use_pi_ds_flash=use_pi_ds_flash,
+            llm_options=llm_options,
         )
         with self._lock:
+            self._run_llm_prefs[run_id] = (used_pi, llm_options)
             if self._process is not None and self._process.poll() is None:
                 raise JobConflictError("another job is already active")
             existing = self._lockfile_job_locked()
@@ -821,8 +1095,13 @@ class JobManager:
             raise JobConflictError(
                 f"another job is already active (run_id={busy.run_id or 'unknown'})"
             )
+        with self._lock:
+            saved_pref = self._run_llm_prefs.get(run_id)
+        pref_use_pi, pref_opts = saved_pref if saved_pref is not None else (False, None)
         env, secrets, used_pi = self._build_child_env(
-            use_pi_ds_flash=False, allow_pi_fallback=True
+            use_pi_ds_flash=pref_use_pi,
+            allow_pi_fallback=True,
+            llm_options=pref_opts,
         )
         default_argv = build_resume_argv(
             root=self.runs_root, run_id=run_id, action=action

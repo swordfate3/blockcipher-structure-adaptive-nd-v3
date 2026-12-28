@@ -2332,3 +2332,185 @@ def test_job_manager_direct_exceptions(tmp_path: Path) -> None:
             action="invalid",
         )
     assert JobConflictError.__name__ == "JobConflictError"
+
+
+def test_pi_model_catalog_and_llm_config_propagation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_llm_env(monkeypatch)
+    pi_secret = "sk-pi-catalog-secret-999"
+    pi_models = tmp_path / "models.json"
+    pi_models.write_text(
+        json.dumps(
+            {
+                "providers": {
+                    "subopenai": {
+                        "baseUrl": "https://gateway.example.invalid/v1",
+                        "api": "openai-completions",
+                        "apiKey": pi_secret,
+                        "models": [
+                            {
+                                "id": "sol",
+                                "name": "Sol Responses Only",
+                                "api": "openai-responses",
+                                "reasoning": True,
+                                "contextWindow": 350000,
+                                "maxTokens": 128000,
+                            },
+                            {
+                                "id": "deepseek-flash",
+                                "name": "DeepSeek Flash",
+                                "reasoning": True,
+                                "contextWindow": 1048576,
+                                "maxTokens": 32000,
+                                "thinkingLevelMap": {
+                                    "off": "none",
+                                    "minimal": None,
+                                    "low": "low",
+                                    "medium": None,
+                                    "high": "high",
+                                    "max": "max",
+                                },
+                            },
+                            {
+                                "id": "glm",
+                                "name": "GLM",
+                                "reasoning": True,
+                                "contextWindow": 1048576,
+                                "maxTokens": 131072,
+                                "thinkingLevelMap": {
+                                    "low": "low",
+                                    "high": "high",
+                                    "max": "max",
+                                },
+                            },
+                        ],
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    runs_root = tmp_path / "runs"
+    env_dump = tmp_path / "child_env.json"
+    dump_script = (
+        "import json, os, sys\n"
+        "keys = [k for k in os.environ if k.startswith('CIPHER_AGENT_')]\n"
+        "out = {k: ('[SET]' if k == 'CIPHER_AGENT_API_KEY' else os.environ[k]) for k in keys}\n"
+        "open(sys.argv[1], 'w', encoding='utf-8').write(json.dumps(out))\n"
+    )
+
+    def factory(**kwargs: Any) -> list[str]:
+        return [sys.executable, "-B", "-c", dump_script, str(env_dump)]
+
+    app = create_app(
+        runs_root,
+        pi_models_path=pi_models,
+        runner_cmd_factory=factory,
+    )
+    with TestClient(app) as client:
+        health = client.get("/api/v1/health")
+        assert health.status_code == 200
+        assert pi_secret not in health.text
+        body = health.json()
+        model_ids = [m["model_id"] for m in body["pi_models"]]
+        assert model_ids == ["deepseek-flash", "glm"]
+        ds_info = body["pi_models"][0]
+        assert ds_info["context_window"] == 1048576
+        assert ds_info["max_tokens"] == 32000
+        assert ds_info["thinking_levels"] == ["off", "low", "high", "max"]
+        assert ds_info["thinking_level_map"]["off"] == "none"
+
+        # Preflight with valid thinking level & window override
+        check_ok = client.post(
+            "/api/v1/check",
+            files={"input_file": ("toy.py", b"x=1\n", "text/plain")},
+            data={
+                "preset": "smoke",
+                "use_pi_ds_flash": "true",
+                "llm_config_json": json.dumps(
+                    {
+                        "provider": "subopenai",
+                        "model": "deepseek-flash",
+                        "thinking_level": "off",
+                        "context_window": 262144,
+                        "max_tokens": 16384,
+                        "max_source_chars": 120000,
+                        "timeout_sec": 180,
+                        "max_retries": 4,
+                    }
+                ),
+            },
+        )
+        assert check_ok.status_code == 200
+        cjson = check_ok.json()
+        assert cjson["llm_configured"] is True
+        assert cjson["llm_provider"] == "subopenai"
+        assert cjson["llm_model"] == "deepseek-flash"
+        assert cjson["llm_thinking_level"] == "off"
+        assert cjson["llm_reasoning_effort"] == "none"
+        assert cjson["llm_context_window"] == 262144
+        assert cjson["llm_max_tokens"] == 16384
+        assert cjson["llm_max_source_chars"] == 120000
+        assert cjson["llm_timeout_sec"] == 180.0
+        assert cjson["llm_max_retries"] == 4
+
+        # Unsupported thinking level rejected with 400
+        check_bad = client.post(
+            "/api/v1/check",
+            files={"input_file": ("toy.py", b"x=1\n", "text/plain")},
+            data={
+                "preset": "smoke",
+                "use_pi_ds_flash": "true",
+                "llm_config_json": json.dumps(
+                    {
+                        "provider": "subopenai",
+                        "model": "deepseek-flash",
+                        "thinking_level": "medium",
+                    }
+                ),
+            },
+        )
+        assert check_bad.status_code == 400
+        assert "not supported" in str(check_bad.json()["detail"])
+
+        # Launch run and verify child process env receives all LLM settings
+        create = client.post(
+            "/api/v1/runs",
+            files={"input_file": ("toy.py", b"x=1\n", "text/plain")},
+            data={
+                "run_id": "llm-opts-run",
+                "preset": "smoke",
+                "use_pi_ds_flash": "true",
+                "llm_config_json": json.dumps(
+                    {
+                        "provider": "subopenai",
+                        "model": "glm",
+                        "thinking_level": "low",
+                        "context_window": 524288,
+                        "max_tokens": 32768,
+                        "max_source_chars": 160000,
+                        "temperature": 0.1,
+                        "timeout_sec": 210,
+                        "max_retries": 5,
+                    }
+                ),
+            },
+        )
+        assert create.status_code == 202
+        deadline = time.monotonic() + 5.0
+        while not env_dump.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert env_dump.exists()
+        child_env = json.loads(env_dump.read_text(encoding="utf-8"))
+        assert child_env["CIPHER_AGENT_API_KEY"] == "[SET]"
+        assert child_env["CIPHER_AGENT_MODEL"] == "glm"
+        assert child_env["CIPHER_AGENT_THINKING_LEVEL"] == "low"
+        assert child_env["CIPHER_AGENT_REASONING_EFFORT"] == "low"
+        assert child_env["CIPHER_AGENT_CONTEXT_WINDOW"] == "524288"
+        assert child_env["CIPHER_AGENT_MAX_TOKENS"] == "32768"
+        assert child_env["CIPHER_AGENT_MAX_SOURCE_CHARS"] == "160000"
+        assert child_env["CIPHER_AGENT_TEMPERATURE"] == "0.1"
+        assert child_env["CIPHER_AGENT_TIMEOUT_SEC"] == "210"
+        assert child_env["CIPHER_AGENT_MAX_RETRIES"] == "5"

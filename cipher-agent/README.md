@@ -50,21 +50,28 @@ cd /home/fate/gitproject/blockcipher-structure-adaptive-nd-v3/.worktrees/innovat
 
 ---
 
-## 二、LLM 接口配置
+## 二、LLM 模型、思考等级与上下文窗口配置
 
-支持两种方式（密钥严格留在后端内存与子进程环境变量中，绝不下发浏览器或写入运行产物）：
+支持两种认证来源（密钥严格留在后端内存与子进程环境变量中，绝不下发浏览器或写入运行产物）：
 
-1. **方式 A：本机 Pi 配置一键接入（最省事）**
-   - 若本机存在 `~/.pi/agent/models.json` 且含 `providers.subopenai`，Web 顶部状态栏会显示 `Pi deepseek-flash 已就绪`。
-   - 当未设置 `CIPHER_AGENT_API_KEY` 时，「新建分析」页面会自动默认勾选 **“使用本机 Pi `deepseek-flash` 配置”**，直接提交即可。
+1. **方式 A：本机 Pi 模型目录接入（`~/.pi/agent/models.json`）**
+   - 后端自动扫描 `~/.pi/agent/models.json` 中全部 `openai-completions` 兼容模型（例如 `subopenai/deepseek-flash`、`subopenai/glm`、`subopenai/minimax`、`subopencode/deepseek-flash` 等），自动带出各模型的 `contextWindow`、`maxTokens` 与 `thinkingLevelMap`。
+   - 当未设置 `CIPHER_AGENT_API_KEY` 时，「新建分析」页面会自动默认勾选 **“使用本机 Pi 模型配置（models.json）”**，并可在「模型与推理配置」卡片中选择模型、思考等级（`off / minimal / low / medium / high / xhigh / max`，不支持的等级自动禁用并显示实际映射值）、上下文窗口（`128K / 256K / 512K / 1M` 或自定义 token 数）、最大输出 token、文档提取字符上限、温度、超时与瞬时 5xx 重试次数。
 2. **方式 B：标准 OpenAI 兼容环境变量**
    ```bash
    export CIPHER_AGENT_API_KEY="sk-..."
    export CIPHER_AGENT_BASE_URL="https://api.deepseek.com/v1"
    export CIPHER_AGENT_MODEL="deepseek-chat"
-   export CIPHER_AGENT_TIMEOUT_SEC="240"
+   export CIPHER_AGENT_THINKING_LEVEL="low"        # 可选: off/minimal/low/medium/high/xhigh/max
+   export CIPHER_AGENT_CONTEXT_WINDOW="1048576"    # 可选: 上下文窗口(tokens)，自动联动长文档提取上限
+   export CIPHER_AGENT_MAX_TOKENS="32000"          # 可选: 最大输出 tokens
+   export CIPHER_AGENT_MAX_SOURCE_CHARS="200000"   # 可选: 覆盖文档提取最大字符数（默认 80K，按窗口自动扩展最高 400K）
+   export CIPHER_AGENT_TEMPERATURE="0.0"           # 可选: 采样温度
+   export CIPHER_AGENT_TIMEOUT_SEC="240"           # 可选: 单次请求超时(秒)
+   export CIPHER_AGENT_MAX_RETRIES="3"             # 可选: 瞬时 429/5xx 指数退避重试次数
    ./start-web.sh
    ```
+   > 若宿主机启用了本地代理且接入 `swordfate.cn`，建议先执行 `export NO_PROXY="${NO_PROXY:+$NO_PROXY,}swordfate.cn,.swordfate.cn"` 以减少代理层 502。
 
 ---
 
@@ -139,13 +146,17 @@ cd /home/fate/gitproject/blockcipher-structure-adaptive-nd-v3/.worktrees/innovat
   --input examples/speck64/speck64_128.py \
   --budget configs/budget-smoke.json
 
-# 2. 启动完整分析（加 --auto-approve 跳过人工门禁）
+# 2. 启动完整分析（加 --auto-approve 跳过人工门禁；可按需指定模型/思考等级/上下文窗口）
 OPENBLAS_NUM_THREADS=1 .venv/bin/cipher-agent analyze \
   --input examples/speck64/speck64_128.py \
   --kat-file examples/speck64/speck64_kat.json \
   --budget configs/budget-smoke.json \
   --root runs \
   --run-id demo-speck64-01 \
+  --model deepseek-flash \
+  --thinking-level low \
+  --context-window 1048576 \
+  --max-tokens 32000 \
   --rounds 5 \
   --input-diff 0000008080000000 \
   --auto-approve

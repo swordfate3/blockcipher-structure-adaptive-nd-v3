@@ -20,6 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import ValidationError
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
+from cipher_agent.llm.client import LLMConfig
 from cipher_agent.schemas.cipher_spec import KatVector, validate_hex_string
 from cipher_agent.schemas.experiment import BudgetPolicy
 from cipher_agent.web import reader
@@ -42,6 +43,7 @@ from cipher_agent.web.schemas import (
     ResumeResponse,
     RunDetail,
     RunSummary,
+    WebLLMOptions,
 )
 
 PRESET_FILES: dict[str, str] = {
@@ -49,7 +51,9 @@ PRESET_FILES: dict[str, str] = {
     "screen": "budget-screen.json",
     "formal": "budget-formal.json",
 }
-CHECK_FIELDS = frozenset({"input_file", "preset", "budget_json", "use_pi_ds_flash"})
+CHECK_FIELDS = frozenset(
+    {"input_file", "preset", "budget_json", "use_pi_ds_flash", "llm_config_json"}
+)
 RUN_FIELDS = frozenset(
     {
         "input_file",
@@ -61,6 +65,7 @@ RUN_FIELDS = frozenset(
         "input_diff",
         "auto_approve",
         "use_pi_ds_flash",
+        "llm_config_json",
     }
 )
 
@@ -108,6 +113,21 @@ def _default_presets(configs_dir: Path) -> dict[str, dict[str, Any]]:
             budget = BudgetPolicy.model_validate(defaults[name])
             presets[name] = budget.model_dump(mode="json")
     return presets
+
+
+def _parse_llm_options(raw: str | None) -> WebLLMOptions | None:
+    if raw is None or not raw.strip():
+        return None
+    try:
+        parsed: Any = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"llm_config_json is not valid JSON: {exc.msg}") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError("llm_config_json must be a JSON object")
+    try:
+        return WebLLMOptions.model_validate(parsed)
+    except ValidationError as exc:
+        raise ValueError(f"invalid llm_config_json: {exc}") from exc
 
 
 def _resolve_budget(
@@ -358,17 +378,19 @@ def create_app(
         env_key = os.environ.get("CIPHER_AGENT_API_KEY")
         env_llm_configured = bool(env_key)
         pi_ok, pi_base_url = manager.pi_ds_flash_status()
+        pi_models = manager.list_pi_models()
+        env_cfg = LLMConfig.from_env()
         if env_key:
             llm_configured = True
-            llm_model = os.environ.get("CIPHER_AGENT_MODEL") or "deepseek-chat"
-            llm_base_url = os.environ.get("CIPHER_AGENT_BASE_URL") or None
+            llm_model = env_cfg.model
+            llm_base_url = env_cfg.base_url
         elif pi_ok:
             llm_configured = True
             llm_model = "deepseek-flash"
             llm_base_url = pi_base_url
         else:
             llm_configured = False
-            llm_model = os.environ.get("CIPHER_AGENT_MODEL") or "deepseek-chat"
+            llm_model = env_cfg.model
             llm_base_url = None
         cuda_available, gpu_name = _detect_gpu()
         return HealthResponse(
@@ -378,7 +400,9 @@ def create_app(
             env_llm_configured=env_llm_configured,
             llm_model=llm_model,
             llm_base_url=llm_base_url,
-            pi_ds_flash_configured=pi_ok,
+            llm_defaults=env_cfg.public_summary(),
+            pi_ds_flash_configured=pi_ok or bool(pi_models),
+            pi_models=pi_models,
             cuda_available=cuda_available,
             gpu_name=gpu_name,
             active_run_id=active.run_id if active is not None else None,
@@ -543,19 +567,18 @@ def create_app(
         use_pi_ds_flash = _as_bool(
             form.get("use_pi_ds_flash"), "use_pi_ds_flash"
         )
+        llm_config_json = _as_optional_str(
+            form.get("llm_config_json"), "llm_config_json"
+        )
         try:
             budget = _resolve_budget(presets, budget_json, preset)
-        except ValueError as exc:
+            llm_options = _parse_llm_options(llm_config_json)
+            llm_configured, llm_preview = manager.resolve_llm_preview(
+                use_pi_ds_flash=use_pi_ds_flash,
+                llm_options=llm_options,
+            )
+        except (ValueError, JobConfigError) as exc:
             raise _error(400, str(exc)) from exc
-        env_configured = bool(os.environ.get("CIPHER_AGENT_API_KEY"))
-        env_model = os.environ.get("CIPHER_AGENT_MODEL") or "deepseek-chat"
-        if use_pi_ds_flash:
-            pi_ok, _ = manager.pi_ds_flash_status()
-            llm_configured = pi_ok
-            llm_model = "deepseek-flash"
-        else:
-            llm_configured = env_configured
-            llm_model = env_model
         return CheckResponse(
             ok=True,
             input_filename=safe_name,
@@ -565,7 +588,15 @@ def create_app(
             execution_mode=budget.execution_mode,
             device=budget.device,
             llm_configured=llm_configured,
-            llm_model=llm_model,
+            llm_model=str(llm_preview["model"]),
+            llm_provider=llm_preview.get("provider"),
+            llm_thinking_level=llm_preview.get("thinking_level"),
+            llm_reasoning_effort=llm_preview.get("reasoning_effort"),
+            llm_context_window=llm_preview.get("context_window"),
+            llm_max_tokens=llm_preview.get("max_tokens"),
+            llm_max_source_chars=llm_preview.get("max_source_chars"),
+            llm_timeout_sec=llm_preview.get("timeout_sec"),
+            llm_max_retries=llm_preview.get("max_retries"),
         )
 
     @app.post("/api/v1/runs", status_code=202, response_model=CreateRunResponse)
@@ -654,6 +685,13 @@ def create_app(
         use_pi_ds_flash = _as_bool(
             form.get("use_pi_ds_flash"), "use_pi_ds_flash"
         )
+        llm_config_json = _as_optional_str(
+            form.get("llm_config_json"), "llm_config_json"
+        )
+        try:
+            llm_options = _parse_llm_options(llm_config_json)
+        except ValueError as exc:
+            raise _error(400, str(exc)) from exc
         try:
             active = manager.submit_analyze(
                 run_id=run_id_raw,
@@ -666,6 +704,7 @@ def create_app(
                 input_diff=input_diff,
                 auto_approve=auto_approve,
                 use_pi_ds_flash=use_pi_ds_flash,
+                llm_options=llm_options,
             )
         except JobConflictError as exc:
             raise _error(409, str(exc)) from exc

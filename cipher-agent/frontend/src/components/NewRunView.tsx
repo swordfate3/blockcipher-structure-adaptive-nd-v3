@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  Cpu,
   FileText,
   Info,
   Loader2,
@@ -14,6 +15,9 @@ import type {
   BudgetPolicy,
   CheckResponse,
   HealthResponse,
+  PiModelInfo,
+  ThinkingLevel,
+  WebLLMOptions,
 } from "../types/api";
 import {
   ApiError,
@@ -51,6 +55,40 @@ const PRESET_LABELS: Record<string, { title: string; desc: string }> = {
   screen: { title: "筛选扫描", desc: "screen 中等预算" },
   formal: { title: "正式拟合", desc: "formal 完整预算" },
 };
+const THINKING_OPTIONS: Array<{ value: "" | ThinkingLevel; label: string }> = [
+  { value: "", label: "默认" },
+  { value: "off", label: "off" },
+  { value: "minimal", label: "minimal" },
+  { value: "low", label: "low" },
+  { value: "medium", label: "medium" },
+  { value: "high", label: "high" },
+  { value: "xhigh", label: "xhigh" },
+  { value: "max", label: "max" },
+];
+const CONTEXT_WINDOW_PRESETS: Array<{ label: string; value: number }> = [
+  { label: "128K", value: 131072 },
+  { label: "256K", value: 262144 },
+  { label: "512K", value: 524288 },
+  { label: "1M", value: 1048576 },
+];
+
+function fmtTokenCount(value: number | null | undefined): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "默认";
+  if (value >= 1_000_000) {
+    const m = value / 1_048_576;
+    return Math.abs(m - Math.round(m)) < 0.05
+      ? `${Math.round(m)}M`
+      : `${(value / 1_000_000).toFixed(2)}M`;
+  }
+  if (value >= 1024) {
+    return `${Math.round(value / 1024)}K`;
+  }
+  return String(value);
+}
+
+function piModelKey(model: PiModelInfo): string {
+  return `${model.provider}::${model.model_id}`;
+}
 
 function makeDefaultRunId(): string {
   const d = new Date();
@@ -108,6 +146,17 @@ export default function NewRunView({ health, onLaunched }: NewRunViewProps) {
   const [rounds, setRounds] = useState("");
   const [inputDiff, setInputDiff] = useState("");
   const [usePiDsFlash, setUsePiDsFlash] = useState(false);
+
+  const [selectedPiKey, setSelectedPiKey] = useState<string>("");
+  const [llmModelCustom, setLlmModelCustom] = useState<string>("");
+  const [thinkingLevel, setThinkingLevel] = useState<"" | ThinkingLevel>("");
+  const [contextWindow, setContextWindow] = useState<string>("");
+  const [maxTokens, setMaxTokens] = useState<string>("");
+  const [maxSourceChars, setMaxSourceChars] = useState<string>("");
+  const [temperature, setTemperature] = useState<string>("0");
+  const [timeoutSec, setTimeoutSec] = useState<string>("300");
+  const [maxRetries, setMaxRetries] = useState<string>("3");
+  const piModelInitRef = useRef(false);
 
   const [checkLoading, setCheckLoading] = useState(false);
   const [checkResult, setCheckResult] = useState<CheckResponse | null>(null);
@@ -194,8 +243,47 @@ export default function NewRunView({ health, onLaunched }: NewRunViewProps) {
     }
   }, [budget, presets, presetNames, applyPreset]);
 
-  const piAvailable = health?.pi_ds_flash_configured === true;
+  const piModels = useMemo(() => health?.pi_models ?? [], [health]);
+  const piAvailable =
+    health?.pi_ds_flash_configured === true || piModels.length > 0;
   const effectiveUsePi = usePiDsFlash && piAvailable;
+
+  const selectedPiModel = useMemo(
+    () => piModels.find((item) => piModelKey(item) === selectedPiKey) ?? null,
+    [piModels, selectedPiKey],
+  );
+
+  const applyPiModelSelection = useCallback((model: PiModelInfo) => {
+    setSelectedPiKey(piModelKey(model));
+    setLlmModelCustom(model.model_id);
+    setContextWindow(
+      model.context_window !== null ? String(model.context_window) : "",
+    );
+    setMaxTokens(model.max_tokens !== null ? String(model.max_tokens) : "");
+    setThinkingLevel((prev) => {
+      if (
+        prev !== "" &&
+        model.thinking_levels.length > 0 &&
+        !model.thinking_levels.includes(prev)
+      ) {
+        return "";
+      }
+      return prev;
+    });
+    setCheckResult(null);
+  }, []);
+
+  useEffect(() => {
+    if (piModelInitRef.current || piModels.length === 0) return;
+    piModelInitRef.current = true;
+    const preferred =
+      piModels.find(
+        (m) => m.provider === "subopenai" && m.model_id === "deepseek-flash",
+      ) ?? piModels[0];
+    if (preferred) {
+      applyPiModelSelection(preferred);
+    }
+  }, [piModels, applyPiModelSelection]);
 
   const patchBudget = (patch: Partial<BudgetPolicy>) => {
     setBudget((prev) => (prev ? { ...prev, ...patch } : prev));
@@ -238,7 +326,12 @@ export default function NewRunView({ health, onLaunched }: NewRunViewProps) {
 
   const buildDraft = (
     requireRunId: boolean,
-  ): { budget: BudgetPolicy; roundsValue: number | null; diffValue: string | null } | null => {
+  ): {
+    budget: BudgetPolicy;
+    roundsValue: number | null;
+    diffValue: string | null;
+    llmConfigJson: string | null;
+  } | null => {
     const errors: string[] = [];
     if (!inputFile) {
       errors.push("请上传算法论文 PDF 或密码实现源码文件");
@@ -255,6 +348,22 @@ export default function NewRunView({ health, onLaunched }: NewRunViewProps) {
       if (!Number.isInteger(value) || value < min) {
         errors.push(`${label}必须为 >= ${min} 的整数`);
         return min;
+      }
+      return value;
+    };
+
+    const parseOptionalIntRange = (
+      label: string,
+      raw: string,
+      min: number,
+      max: number,
+    ): number | null => {
+      const trimmed = raw.trim();
+      if (!trimmed) return null;
+      const value = Number(trimmed);
+      if (!Number.isInteger(value) || value < min || value > max) {
+        errors.push(`${label}必须为 ${min}–${max} 之间的整数`);
+        return null;
       }
       return value;
     };
@@ -284,6 +393,72 @@ export default function NewRunView({ health, onLaunched }: NewRunViewProps) {
       }
     }
 
+    const llmOptions: WebLLMOptions = {};
+    if (effectiveUsePi && selectedPiModel) {
+      llmOptions.provider = selectedPiModel.provider;
+    }
+    const modelTrimmed = llmModelCustom.trim();
+    if (modelTrimmed) {
+      llmOptions.model = modelTrimmed;
+    } else if (effectiveUsePi && selectedPiModel) {
+      llmOptions.model = selectedPiModel.model_id;
+    }
+    if (thinkingLevel !== "") {
+      llmOptions.thinking_level = thinkingLevel;
+    }
+    const ctxVal = parseOptionalIntRange(
+      "上下文窗口 context_window",
+      contextWindow,
+      4096,
+      4_000_000,
+    );
+    if (ctxVal !== null) {
+      llmOptions.context_window = ctxVal;
+    }
+    const maxTokVal = parseOptionalIntRange(
+      "最大输出 max_tokens",
+      maxTokens,
+      256,
+      1_000_000,
+    );
+    if (maxTokVal !== null) {
+      llmOptions.max_tokens = maxTokVal;
+    }
+    const maxCharsVal = parseOptionalIntRange(
+      "文档提取上限 max_source_chars",
+      maxSourceChars,
+      4000,
+      2_000_000,
+    );
+    if (maxCharsVal !== null) {
+      llmOptions.max_source_chars = maxCharsVal;
+    }
+    if (temperature.trim() !== "") {
+      const tempVal = Number(temperature);
+      if (!Number.isFinite(tempVal) || tempVal < 0 || tempVal > 2) {
+        errors.push("温度 temperature 必须为 0–2 之间的数值");
+      } else {
+        llmOptions.temperature = tempVal;
+      }
+    }
+    if (timeoutSec.trim() !== "") {
+      const toVal = Number(timeoutSec);
+      if (!Number.isFinite(toVal) || toVal <= 0 || toVal > 3600) {
+        errors.push("超时 timeout_sec 必须为 (0, 3600] 之间的数值");
+      } else {
+        llmOptions.timeout_sec = toVal;
+      }
+    }
+    const retryVal = parseOptionalIntRange(
+      "瞬时重试次数 max_retries",
+      maxRetries,
+      0,
+      10,
+    );
+    if (retryVal !== null) {
+      llmOptions.max_retries = retryVal;
+    }
+
     if (errors.length > 0 || !budget) {
       setFormError(errors.join("；"));
       return null;
@@ -297,7 +472,9 @@ export default function NewRunView({ health, onLaunched }: NewRunViewProps) {
       test_samples: test,
       epochs: ep,
     };
-    return { budget: nextBudget, roundsValue, diffValue };
+    const llmConfigJson =
+      Object.keys(llmOptions).length > 0 ? JSON.stringify(llmOptions) : null;
+    return { budget: nextBudget, roundsValue, diffValue, llmConfigJson };
   };
 
   const handleCheck = async () => {
@@ -312,6 +489,7 @@ export default function NewRunView({ health, onLaunched }: NewRunViewProps) {
         inputFile,
         budgetJson: JSON.stringify(draft.budget),
         usePiDsFlash: effectiveUsePi,
+        llmConfigJson: draft.llmConfigJson,
       });
       setCheckResult(result);
     } catch (error) {
@@ -337,6 +515,7 @@ export default function NewRunView({ health, onLaunched }: NewRunViewProps) {
         inputDiff: draft.diffValue,
         autoApprove: !draft.budget.require_human_approval,
         usePiDsFlash: effectiveUsePi,
+        llmConfigJson: draft.llmConfigJson,
       });
       onLaunched(result.run_id);
     } catch (error) {
@@ -778,35 +957,294 @@ export default function NewRunView({ health, onLaunched }: NewRunViewProps) {
                   </span>
                 </span>
               </label>
-
-              <label
-                className={`checkbox-row ${piAvailable ? "" : "disabled"}`}
-                title={
-                  piAvailable
-                    ? "仅当勾选时由后端注入本机 Pi deepseek-flash 配置环境变量"
-                    : "未检测到 ~/.pi/agent/models.json 中的 providers.subopenai 配置"
-                }
-              >
-                <input
-                  type="checkbox"
-                  disabled={!piAvailable}
-                  checked={effectiveUsePi}
-                  onChange={(event) => setUsePiDsFlash(event.target.checked)}
-                />
-                <span>
-                  <span className="cb-title">使用本机 Pi deepseek-flash 配置</span>
-                  <span className="cb-hint" style={{ display: "block" }}>
-                    use_pi_ds_flash：
-                    {piAvailable
-                      ? "已检测到本机配置；密钥仅留在后端内存，不会下发到浏览器。"
-                      : "当前后端未检测到本机 Pi 配置。"}
-                  </span>
-                </span>
-              </label>
             </div>
           )}
         </section>
       </div>
+
+      {/* Model, thinking level, context window & runtime config */}
+      <section className="card">
+        <div className="card-title-row">
+          <div>
+            <div className="card-title">
+              <Cpu size={16} className="icon" />
+              模型与推理配置（思考等级 / 上下文窗口 / 输出上限）
+            </div>
+            <div className="card-sub">
+              可读取本机 Pi <code>models.json</code>{" "}
+              中兼容 <code>openai-completions</code>{" "}
+              的模型，或使用环境变量自定义接口，独立控制思考等级、上下文窗口与重试策略。
+            </div>
+          </div>
+        </div>
+
+        <div className="form-stack">
+          <label
+            className={`checkbox-row ${piAvailable ? "" : "disabled"}`}
+            title={
+              piAvailable
+                ? "勾选后由后端从 ~/.pi/agent/models.json 注入对应 provider 的密钥与接口地址"
+                : "未检测到 ~/.pi/agent/models.json 中的兼容模型配置"
+            }
+          >
+            <input
+              type="checkbox"
+              disabled={!piAvailable}
+              checked={effectiveUsePi}
+              onChange={(event) => {
+                setUsePiDsFlash(event.target.checked);
+                setCheckResult(null);
+              }}
+            />
+            <span>
+              <span className="cb-title">使用本机 Pi 模型配置（models.json）</span>
+              <span className="cb-hint" style={{ display: "block" }}>
+                {piAvailable
+                  ? `已发现 ${piModels.length} 个兼容模型；API 密钥仅保留在后端内存，不下发浏览器。`
+                  : "当前未检测到本机 Pi 模型配置，将使用 CIPHER_AGENT_API_KEY 环境变量。"}
+              </span>
+            </span>
+          </label>
+
+          <div className="field-row">
+            {effectiveUsePi && piModels.length > 0 ? (
+              <div className="field">
+                <label htmlFor="pi-model-select">Pi 模型目录</label>
+                <select
+                  id="pi-model-select"
+                  className="select"
+                  value={selectedPiKey}
+                  onChange={(event) => {
+                    const found = piModels.find(
+                      (m) => piModelKey(m) === event.target.value,
+                    );
+                    if (found) {
+                      applyPiModelSelection(found);
+                    }
+                  }}
+                >
+                  {piModels.map((item) => (
+                    <option key={piModelKey(item)} value={piModelKey(item)}>
+                      {item.provider} / {item.model_id}（窗口{" "}
+                      {fmtTokenCount(item.context_window)} · 输出{" "}
+                      {fmtTokenCount(item.max_tokens)}）
+                    </option>
+                  ))}
+                </select>
+                <span className="field-hint">
+                  切换模型后自动填入该模型推荐的上下文窗口与最大输出 token。
+                </span>
+              </div>
+            ) : null}
+
+            <div className="field">
+              <label htmlFor="llm-model-input">模型 ID（model）</label>
+              <input
+                id="llm-model-input"
+                type="text"
+                className="input mono"
+                value={llmModelCustom}
+                placeholder={health?.llm_model || "deepseek-flash"}
+                onChange={(event) => {
+                  setLlmModelCustom(event.target.value);
+                  setCheckResult(null);
+                }}
+              />
+              <span className="field-hint">
+                留空则沿用所选 Pi 模型或环境变量 <code>CIPHER_AGENT_MODEL</code>。
+              </span>
+            </div>
+          </div>
+
+          <div className="field">
+            <label>思考等级（thinking_level → reasoning_effort）</label>
+            <div className="seg-group" style={{ flexWrap: "wrap" }}>
+              {THINKING_OPTIONS.map((opt) => {
+                const supportedList =
+                  effectiveUsePi && selectedPiModel
+                    ? selectedPiModel.thinking_levels
+                    : [];
+                const unsupported =
+                  opt.value !== "" &&
+                  supportedList.length > 0 &&
+                  !supportedList.includes(opt.value);
+                const mapped =
+                  opt.value !== "" && effectiveUsePi && selectedPiModel
+                    ? selectedPiModel.thinking_level_map[opt.value]
+                    : undefined;
+                return (
+                  <button
+                    key={opt.value || "default"}
+                    type="button"
+                    className={`seg-btn ${thinkingLevel === opt.value ? "active" : ""}`}
+                    disabled={unsupported}
+                    title={
+                      unsupported
+                        ? `当前模型不支持 ${opt.label}（支持：${supportedList.join(", ")}）`
+                        : mapped
+                          ? `映射为 reasoning_effort=${mapped}`
+                          : "使用该思考等级"
+                    }
+                    onClick={() => {
+                      setThinkingLevel(opt.value);
+                      setCheckResult(null);
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+            <span className="field-hint">
+              {thinkingLevel === ""
+                ? "默认：不显式覆盖思考等级，交由模型服务端默认值处理。快速联调推荐 low 或 off，复杂论文/密码推导推荐 high。"
+                : effectiveUsePi &&
+                    selectedPiModel &&
+                    selectedPiModel.thinking_level_map[thinkingLevel]
+                  ? `当前映射：thinking_level=${thinkingLevel} → reasoning_effort=${selectedPiModel.thinking_level_map[thinkingLevel]}`
+                  : `当前配置：thinking_level=${thinkingLevel}`}
+            </span>
+          </div>
+
+          <div className="field-row">
+            <div className="field">
+              <label htmlFor="llm-context-window">
+                上下文窗口（context_window，tokens）
+              </label>
+              <input
+                id="llm-context-window"
+                type="number"
+                min={4096}
+                max={4000000}
+                step={1024}
+                className="input mono"
+                value={contextWindow}
+                placeholder="例如 1048576"
+                onChange={(event) => {
+                  setContextWindow(event.target.value);
+                  setCheckResult(null);
+                }}
+              />
+              <div className="seg-group" style={{ marginTop: 6 }}>
+                {CONTEXT_WINDOW_PRESETS.map((presetItem) => (
+                  <button
+                    key={presetItem.label}
+                    type="button"
+                    className={`seg-btn ${
+                      contextWindow === String(presetItem.value) ? "active" : ""
+                    }`}
+                    onClick={() => {
+                      setContextWindow(String(presetItem.value));
+                      setCheckResult(null);
+                    }}
+                  >
+                    {presetItem.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="field">
+              <label htmlFor="llm-max-tokens">
+                最大输出 Token（max_tokens）
+              </label>
+              <input
+                id="llm-max-tokens"
+                type="number"
+                min={256}
+                max={1000000}
+                step={256}
+                className="input mono"
+                value={maxTokens}
+                placeholder="例如 32000"
+                onChange={(event) => {
+                  setMaxTokens(event.target.value);
+                  setCheckResult(null);
+                }}
+              />
+              <span className="field-hint">
+                留空则沿用所选 Pi 模型上限或服务端默认值。
+              </span>
+            </div>
+
+            <div className="field">
+              <label htmlFor="llm-max-source-chars">
+                文档提取字符上限（max_source_chars）
+              </label>
+              <input
+                id="llm-max-source-chars"
+                type="number"
+                min={4000}
+                max={2000000}
+                step={4000}
+                className="input mono"
+                value={maxSourceChars}
+                placeholder="留空按上下文窗口自动推导"
+                onChange={(event) => {
+                  setMaxSourceChars(event.target.value);
+                  setCheckResult(null);
+                }}
+              />
+              <span className="field-hint">
+                控制长 PDF/源码送入抽取提示词的最大字符数（默认 80K，按窗口自动扩展最高至 400K）。
+              </span>
+            </div>
+          </div>
+
+          <div className="field-row">
+            <div className="field">
+              <label htmlFor="llm-temperature">采样温度（temperature）</label>
+              <input
+                id="llm-temperature"
+                type="number"
+                min={0}
+                max={2}
+                step={0.1}
+                className="input mono"
+                value={temperature}
+                onChange={(event) => {
+                  setTemperature(event.target.value);
+                  setCheckResult(null);
+                }}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="llm-timeout-sec">单次请求超时（秒）</label>
+              <input
+                id="llm-timeout-sec"
+                type="number"
+                min={10}
+                max={3600}
+                step={10}
+                className="input mono"
+                value={timeoutSec}
+                onChange={(event) => {
+                  setTimeoutSec(event.target.value);
+                  setCheckResult(null);
+                }}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="llm-max-retries">瞬时 5xx 重试次数</label>
+              <input
+                id="llm-max-retries"
+                type="number"
+                min={0}
+                max={10}
+                step={1}
+                className="input mono"
+                value={maxRetries}
+                onChange={(event) => {
+                  setMaxRetries(event.target.value);
+                  setCheckResult(null);
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      </section>
 
       {/* Actions & preflight result */}
       <section className="card">
@@ -917,9 +1355,39 @@ export default function NewRunView({ health, onLaunched }: NewRunViewProps) {
                 <div className="kv-value">
                   <span className={`tag ${checkResult.llm_configured ? "ok" : "warn"}`}>
                     {checkResult.llm_configured
-                      ? `已配置 · ${checkResult.llm_model}`
+                      ? `已配置 · ${
+                          checkResult.llm_provider
+                            ? `${checkResult.llm_provider}/`
+                            : ""
+                        }${checkResult.llm_model}`
                       : "未配置"}
                   </span>
+                </div>
+              </div>
+              <div className="kv-item">
+                <div className="kv-label">思考等级 / 超时 / 重试</div>
+                <div className="kv-value mono">
+                  {checkResult.llm_thinking_level
+                    ? `${checkResult.llm_thinking_level}${
+                        checkResult.llm_reasoning_effort &&
+                        checkResult.llm_reasoning_effort !==
+                          checkResult.llm_thinking_level
+                          ? ` (${checkResult.llm_reasoning_effort})`
+                          : ""
+                      }`
+                    : "默认"}{" "}
+                  · {checkResult.llm_timeout_sec ?? 240}s · 重试{" "}
+                  {checkResult.llm_max_retries ?? 3}
+                </div>
+              </div>
+              <div className="kv-item">
+                <div className="kv-label">上下文窗口 / 输出 / 提取上限</div>
+                <div className="kv-value mono">
+                  {fmtTokenCount(checkResult.llm_context_window)} /{" "}
+                  {fmtTokenCount(checkResult.llm_max_tokens)} /{" "}
+                  {checkResult.llm_max_source_chars
+                    ? `${fmtInt(checkResult.llm_max_source_chars)} chars`
+                    : "自动"}
                 </div>
               </div>
               <div className="kv-item">

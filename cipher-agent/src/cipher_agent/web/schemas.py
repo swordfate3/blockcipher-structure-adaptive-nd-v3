@@ -4,7 +4,65 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from cipher_agent.llm.client import ThinkingLevel
+
+
+class PiModelInfo(BaseModel):
+    """Non-secret metadata for a local Pi openai-completions model."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider: str
+    model_id: str
+    name: str
+    base_url: str | None = None
+    reasoning: bool = False
+    context_window: int | None = None
+    max_tokens: int | None = None
+    thinking_levels: list[str] = Field(default_factory=list)
+    thinking_level_map: dict[str, str] = Field(default_factory=dict)
+
+
+class WebLLMOptions(BaseModel):
+    """Optional per-run LLM overrides submitted from the web workbench."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider: str | None = None
+    model: str | None = None
+    thinking_level: ThinkingLevel | None = None
+    context_window: int | None = Field(default=None, ge=4096, le=4_000_000)
+    max_tokens: int | None = Field(default=None, ge=256, le=1_000_000)
+    max_source_chars: int | None = Field(default=None, ge=4000, le=2_000_000)
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    timeout_sec: float | None = Field(default=None, gt=0.0, le=3600.0)
+    max_retries: int | None = Field(default=None, ge=0, le=10)
+
+    @field_validator("provider", "model", mode="before")
+    @classmethod
+    def _strip_optional_str(cls, value: object) -> object:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            cleaned = value.strip()
+            return cleaned or None
+        return value
+
+    @field_validator("thinking_level", mode="before")
+    @classmethod
+    def _normalize_thinking_level(cls, value: object) -> object:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            cleaned = value.strip().lower()
+            if not cleaned or cleaned == "default":
+                return None
+            if cleaned == "none":
+                return "off"
+            return cleaned
+        return value
 
 
 class PendingInterrupt(BaseModel):
@@ -66,7 +124,9 @@ class HealthResponse(BaseModel):
     env_llm_configured: bool = False
     llm_model: str
     llm_base_url: str | None = None
+    llm_defaults: dict[str, Any] = Field(default_factory=dict)
     pi_ds_flash_configured: bool = False
+    pi_models: list[PiModelInfo] = Field(default_factory=list)
     cuda_available: bool
     gpu_name: str | None = None
     active_run_id: str | None = None
@@ -87,6 +147,14 @@ class CheckResponse(BaseModel):
     device: str
     llm_configured: bool
     llm_model: str
+    llm_provider: str | None = None
+    llm_thinking_level: str | None = None
+    llm_reasoning_effort: str | None = None
+    llm_context_window: int | None = None
+    llm_max_tokens: int | None = None
+    llm_max_source_chars: int | None = None
+    llm_timeout_sec: float | None = None
+    llm_max_retries: int | None = None
 
 
 class CreateRunResponse(BaseModel):

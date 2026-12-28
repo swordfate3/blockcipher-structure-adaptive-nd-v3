@@ -304,3 +304,45 @@ def test_guarded_client_does_not_retry_non_transient_401() -> None:
     assert attempts == 1
     assert sleeps == []
     assert "status=401" in str(exc_info.value)
+
+
+def test_llm_config_thinking_window_and_max_tokens_from_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = LLMConfig.from_env(
+        {
+            "CIPHER_AGENT_API_KEY": "sk-hidden",
+            "CIPHER_AGENT_BASE_URL": "https://swordfate.cn/v1",
+            "CIPHER_AGENT_MODEL": "deepseek-flash",
+            "CIPHER_AGENT_TEMPERATURE": "0.2",
+            "CIPHER_AGENT_THINKING_LEVEL": "none",
+            "CIPHER_AGENT_CONTEXT_WINDOW": "1048576",
+            "CIPHER_AGENT_MAX_TOKENS": "32000",
+            "CIPHER_AGENT_MAX_SOURCE_CHARS": "180000",
+        }
+    )
+    assert cfg.thinking_level == "off"
+    assert cfg.resolved_reasoning_effort() == "none"
+    assert cfg.context_window == 1048576
+    assert cfg.max_tokens == 32000
+    assert cfg.max_source_chars == 180000
+    assert cfg.effective_source_chars() == 180000
+    assert cfg.effective_repair_source_chars() == 135000
+    summary = cfg.public_summary()
+    assert summary["model"] == "deepseek-flash"
+    assert summary["base_url_host"] == "swordfate.cn"
+    assert summary["thinking_level"] == "off"
+    assert summary["reasoning_effort"] == "none"
+    assert summary["context_window"] == 1048576
+    assert summary["max_tokens"] == 32000
+    assert "sk-hidden" not in str(summary)
+
+    # Derived source char budget scales with context_window when max_source_chars is unset
+    small_ctx = LLMConfig(context_window=16384, max_tokens=4096)
+    large_ctx = LLMConfig(context_window=1048576, max_tokens=32000)
+    assert 8_000 <= small_ctx.effective_source_chars() < 40_000
+    assert large_ctx.effective_source_chars() == 400_000
+
+    # Explicit reasoning_effort overrides default thinking_level mapping
+    custom_effort = LLMConfig(thinking_level="off", reasoning_effort="off")
+    assert custom_effort.resolved_reasoning_effort() == "off"

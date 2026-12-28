@@ -129,6 +129,9 @@ export function postCheck(input: CheckInput): Promise<CheckResponse> {
   form.append("input_file", input.inputFile, input.inputFile.name);
   form.append("budget_json", input.budgetJson);
   form.append("use_pi_ds_flash", input.usePiDsFlash ? "true" : "false");
+  if (input.llmConfigJson) {
+    form.append("llm_config_json", input.llmConfigJson);
+  }
   return requestJson<CheckResponse>("/api/v1/check", {
     method: "POST",
     body: form,
@@ -153,6 +156,9 @@ export function createRun(input: CreateRunInput): Promise<CreateRunResponse> {
   }
   form.append("auto_approve", input.autoApprove ? "true" : "false");
   form.append("use_pi_ds_flash", input.usePiDsFlash ? "true" : "false");
+  if (input.llmConfigJson) {
+    form.append("llm_config_json", input.llmConfigJson);
+  }
   return requestJson<CreateRunResponse>("/api/v1/runs", {
     method: "POST",
     body: form,

@@ -6,7 +6,12 @@ from langchain_core.messages import BaseMessage
 from pydantic import BaseModel, ConfigDict
 
 from cipher_agent.extraction.pdf_reader import IngestedDocument
-from cipher_agent.extraction.prompts import build_extraction_messages, build_repair_messages
+from cipher_agent.extraction.prompts import (
+    MAX_REPAIR_SOURCE_CHARS,
+    MAX_SOURCE_CHARS,
+    build_extraction_messages,
+    build_repair_messages,
+)
 from cipher_agent.extraction.sandbox import verify_cipher_code
 from cipher_agent.llm.client import GuardedLLMClient
 from cipher_agent.schemas.cipher_spec import (
@@ -98,6 +103,8 @@ def extract_and_verify_cipher(
         store.start_attempt()
 
     external = list(external_kats) if external_kats else None
+    source_char_limit = llm.config.effective_source_chars(MAX_SOURCE_CHARS)
+    repair_char_limit = llm.config.effective_repair_source_chars(MAX_REPAIR_SOURCE_CHARS)
     store.append_event(
         {
             "event": "cipher_extraction_started",
@@ -106,6 +113,12 @@ def extract_and_verify_cipher(
             "source_sha256": doc.source_sha256,
             "max_repairs": max_repairs,
             "external_kat_count": len(external) if external else 0,
+            "llm_model": llm.config.model,
+            "llm_thinking_level": llm.config.thinking_level,
+            "llm_reasoning_effort": llm.config.resolved_reasoning_effort(),
+            "llm_context_window": llm.config.context_window,
+            "llm_max_tokens": llm.config.max_tokens,
+            "source_char_limit": source_char_limit,
         }
     )
 
@@ -118,7 +131,11 @@ def extract_and_verify_cipher(
     for attempt in range(total_attempts):
         messages: list[BaseMessage]
         if previous_bundle is None:
-            messages = build_extraction_messages(doc, external_kats=external)
+            messages = build_extraction_messages(
+                doc,
+                external_kats=external,
+                max_source_chars=source_char_limit,
+            )
         else:
             if last_report is None:
                 raise RuntimeError("missing verification report for repair attempt")
@@ -129,6 +146,8 @@ def extract_and_verify_cipher(
                 verification=last_report,
                 attempt=attempt,
                 external_kats=external,
+                max_source_chars=source_char_limit,
+                max_repair_source_chars=repair_char_limit,
             )
 
         bundle = llm.invoke_structured(messages, GeneratedCipherBundle)

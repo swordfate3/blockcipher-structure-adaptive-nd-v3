@@ -3,14 +3,33 @@ from __future__ import annotations
 import os
 import time
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 from urllib.parse import urlparse
 
 from langchain_core.messages import BaseMessage
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 T = TypeVar("T", bound=BaseModel)
 MessageLike = BaseMessage | dict[str, Any] | str
+ThinkingLevel = Literal["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+THINKING_LEVELS: tuple[str, ...] = (
+    "off",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+)
+_DEFAULT_THINKING_EFFORT_MAP: dict[str, str] = {
+    "off": "none",
+    "minimal": "minimal",
+    "low": "low",
+    "medium": "medium",
+    "high": "high",
+    "xhigh": "xhigh",
+    "max": "max",
+}
 _TRANSIENT_STATUS_CODES: frozenset[int] = frozenset({408, 429, 500, 502, 503, 504})
 _TRANSIENT_ERROR_NAMES: frozenset[str] = frozenset(
     {
@@ -40,10 +59,83 @@ class LLMConfig(BaseModel):
     api_key: str | None = Field(default=None, repr=False)
     base_url: str | None = None
     model: str = "deepseek-chat"
-    temperature: float = Field(default=0.0, ge=0.0)
+    temperature: float = Field(default=0.0, ge=0.0, le=2.0)
     timeout_sec: float = Field(default=240.0, gt=0.0)
     max_retries: int = Field(default=3, ge=0, le=10)
     retry_backoff_sec: float = Field(default=2.0, ge=0.0, le=60.0)
+    thinking_level: ThinkingLevel | None = None
+    reasoning_effort: str | None = None
+    context_window: int | None = Field(default=None, ge=4096, le=4_000_000)
+    max_tokens: int | None = Field(default=None, ge=256, le=1_000_000)
+    max_source_chars: int | None = Field(default=None, ge=4000, le=2_000_000)
+
+    @field_validator("thinking_level", mode="before")
+    @classmethod
+    def _normalize_thinking_level(cls, value: object) -> object:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            cleaned = value.strip().lower()
+            if not cleaned or cleaned == "default":
+                return None
+            if cleaned == "none":
+                return "off"
+            return cleaned
+        return value
+
+    @field_validator("reasoning_effort", mode="before")
+    @classmethod
+    def _normalize_reasoning_effort(cls, value: object) -> object:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            cleaned = value.strip().lower()
+            return cleaned or None
+        return value
+
+    def resolved_reasoning_effort(self) -> str | None:
+        if self.reasoning_effort is not None:
+            return self.reasoning_effort
+        if self.thinking_level is not None:
+            return _DEFAULT_THINKING_EFFORT_MAP.get(self.thinking_level)
+        return None
+
+    def effective_source_chars(self, default: int = 80_000) -> int:
+        if self.max_source_chars is not None:
+            return self.max_source_chars
+        if self.context_window is None:
+            return default
+        reserved_out = min(
+            self.max_tokens
+            if self.max_tokens is not None
+            else min(32_000, self.context_window // 4),
+            self.context_window // 2,
+        )
+        available_tokens = max(2048, self.context_window - reserved_out - 4096)
+        derived = int(available_tokens * 2.5)
+        return max(8_000, min(400_000, derived))
+
+    def effective_repair_source_chars(self, default: int = 64_000) -> int:
+        if self.max_source_chars is None and self.context_window is None:
+            return default
+        source_limit = self.effective_source_chars()
+        return min(source_limit, max(16_000, int(source_limit * 0.75)))
+
+    def public_summary(self) -> dict[str, Any]:
+        host = urlparse(self.base_url).netloc if self.base_url else None
+        return {
+            "model": self.model,
+            "base_url_host": host or None,
+            "temperature": self.temperature,
+            "timeout_sec": self.timeout_sec,
+            "max_retries": self.max_retries,
+            "thinking_level": self.thinking_level,
+            "reasoning_effort": self.resolved_reasoning_effort(),
+            "context_window": self.context_window,
+            "max_tokens": self.max_tokens,
+            "max_source_chars": self.max_source_chars,
+            "effective_source_chars": self.effective_source_chars(),
+        }
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> LLMConfig:
@@ -51,16 +143,31 @@ class LLMConfig(BaseModel):
         api_key = source.get("CIPHER_AGENT_API_KEY") or None
         base_url = source.get("CIPHER_AGENT_BASE_URL") or None
         model = source.get("CIPHER_AGENT_MODEL") or "deepseek-chat"
-        raw_timeout = source.get("CIPHER_AGENT_TIMEOUT_SEC")
+        raw_temp = (source.get("CIPHER_AGENT_TEMPERATURE") or "").strip()
+        temperature = float(raw_temp) if raw_temp else 0.0
+        raw_timeout = (source.get("CIPHER_AGENT_TIMEOUT_SEC") or "").strip()
         timeout_sec = float(raw_timeout) if raw_timeout else 240.0
-        raw_retries = source.get("CIPHER_AGENT_MAX_RETRIES")
+        raw_retries = (source.get("CIPHER_AGENT_MAX_RETRIES") or "").strip()
         max_retries = int(raw_retries) if raw_retries else 3
-        return cls(
-            api_key=api_key,
-            base_url=base_url,
-            model=model,
-            timeout_sec=timeout_sec,
-            max_retries=max_retries,
+        raw_thinking = (source.get("CIPHER_AGENT_THINKING_LEVEL") or "").strip()
+        raw_effort = (source.get("CIPHER_AGENT_REASONING_EFFORT") or "").strip()
+        raw_ctx = (source.get("CIPHER_AGENT_CONTEXT_WINDOW") or "").strip()
+        raw_max_tokens = (source.get("CIPHER_AGENT_MAX_TOKENS") or "").strip()
+        raw_source_chars = (source.get("CIPHER_AGENT_MAX_SOURCE_CHARS") or "").strip()
+        return cls.model_validate(
+            {
+                "api_key": api_key,
+                "base_url": base_url,
+                "model": model,
+                "temperature": temperature,
+                "timeout_sec": timeout_sec,
+                "max_retries": max_retries,
+                "thinking_level": raw_thinking or None,
+                "reasoning_effort": raw_effort or None,
+                "context_window": int(raw_ctx) if raw_ctx else None,
+                "max_tokens": int(raw_max_tokens) if raw_max_tokens else None,
+                "max_source_chars": int(raw_source_chars) if raw_source_chars else None,
+            }
         )
 
 
@@ -128,6 +235,11 @@ class GuardedLLMClient:
         }
         if self.config.base_url:
             kwargs["base_url"] = self.config.base_url
+        if self.config.max_tokens is not None:
+            kwargs["max_tokens"] = self.config.max_tokens
+        effort = self.config.resolved_reasoning_effort()
+        if effort is not None:
+            kwargs["reasoning_effort"] = effort
         return ChatOpenAI(**kwargs)
 
     @staticmethod
@@ -185,6 +297,9 @@ class GuardedLLMClient:
         self, kind: str, exc: BaseException, *, retries_done: int
     ) -> str:
         meta: list[str] = [f"model={self.config.model}"]
+        effort = self.config.resolved_reasoning_effort()
+        if effort:
+            meta.append(f"thinking={effort}")
         if self.config.base_url:
             host = urlparse(self.config.base_url).netloc
             if host:
