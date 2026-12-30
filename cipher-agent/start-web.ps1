@@ -6,6 +6,8 @@
     [switch]$Status,
     [switch]$Stop,
     [switch]$InstallOnly,
+    [switch]$SwitchDevice,
+    [switch]$Yes,
     [switch]$Reinstall,
     [switch]$NoTorch,
     [switch]$CpuOnly,
@@ -40,17 +42,23 @@ $ToolsUvDir = Join-Path (Join-Path $ScriptDir ".tools") "uv"
 $WinVenv = Join-Path $ScriptDir ".venv-win"
 $WinPython = Join-Path (Join-Path $WinVenv "Scripts") "python.exe"
 $ReadyStamp = Join-Path $WinVenv ".cipher-agent-ready"
+$ComputeModeFile = Join-Path $WinVenv ".compute-mode"
 $PidFile = Join-Path $ScriptDir ".web-server.pid"
 $LogFile = Join-Path $ScriptDir ".web-server.log"
 $ErrLogFile = Join-Path $ScriptDir ".web-server.err.log"
 $Url = "http://${HostAddr}:${Port}"
-$WithTorch = -not $NoTorch.IsPresent
+
+$script:UseTorch = -not $NoTorch.IsPresent
+$script:UseCpuOnly = $CpuOnly.IsPresent
+$script:UseCuda = $Cuda.IsPresent
+$script:ExplicitComputeMode = ($NoTorch.IsPresent -or $CpuOnly.IsPresent -or $Cuda.IsPresent -or (-not [string]::IsNullOrWhiteSpace($TorchIndexUrl)))
 
 function Show-Usage {
     @"
 Cipher Agent Windows 免环境一键安装与启动脚本（自动下载 uv + Python 3.12 + 独立虚拟环境）
 
 无需预先安装 Python、pip、Conda 或 Node.js，无需管理员权限。
+首次运行自动检测 CPU 与 GPU；若检测到 NVIDIA GPU，将提示你选择使用 GPU 加速或仅使用 CPU。
 可直接双击 start-web.bat，或在 PowerShell 中运行 .\start-web.ps1。
 
 用法:
@@ -65,9 +73,11 @@ Cipher Agent Windows 免环境一键安装与启动脚本（自动下载 uv + Py
   -Status                  查看后台服务状态与健康检查
   -Stop                    停止通过 -Bg 启动的后台服务
   -InstallOnly             仅完成免环境安装与自检，不启动 Web 服务
+  -SwitchDevice            重新检测 CPU/GPU 并切换 PyTorch 计算模式（GPU / CPU / 轻量）
+  -Yes                     非交互模式（检测到 GPU 时自动选用 GPU，无 GPU 自动用 CPU）
   -Reinstall               删除并重建 .venv-win 虚拟环境
   -NoTorch                 跳过安装 PyTorch（轻量模式，仅浏览结果与 LLM 抽取）
-  -CpuOnly                 强制安装 CPU 版 PyTorch（体积更小）
+  -CpuOnly                 强制安装 CPU 版 PyTorch（即使存在 GPU 也不使用 GPU）
   -Cuda                    强制安装 CUDA 版 PyTorch（默认 cu128）
   -TorchIndexUrl <url>     自定义 PyTorch wheel 源（例如 https://download.pytorch.org/whl/cu126）
   -Mirror <name_or_url>    指定 PyPI 镜像加速（支持 tuna / aliyun / 自定义 URL）
@@ -133,6 +143,25 @@ function Test-Health {
     }
 }
 
+function Get-CpuSummary {
+    $cores = [Environment]::ProcessorCount
+    $cpuName = ""
+    try {
+        $cpuObj = Get-CimInstance -ClassName Win32_Processor -ErrorAction Stop | Select-Object -First 1
+        if ($null -ne $cpuObj -and -not [string]::IsNullOrWhiteSpace($cpuObj.Name)) {
+            $cpuName = $cpuObj.Name.Trim()
+        }
+    } catch {
+    }
+    if ([string]::IsNullOrWhiteSpace($cpuName)) {
+        $cpuName = $env:PROCESSOR_IDENTIFIER
+    }
+    if ([string]::IsNullOrWhiteSpace($cpuName)) {
+        $cpuName = $env:PROCESSOR_ARCHITECTURE
+    }
+    return "${cpuName} (${cores} 核)"
+}
+
 function Find-NvidiaSmi {
     $cmd = Get-Command "nvidia-smi.exe" -ErrorAction SilentlyContinue
     if ($null -ne $cmd -and -not [string]::IsNullOrWhiteSpace($cmd.Source)) {
@@ -149,16 +178,91 @@ function Find-NvidiaSmi {
     return ""
 }
 
-function Test-NvidiaGpu {
+function Get-GpuSummary {
     $smi = Find-NvidiaSmi
     if ([string]::IsNullOrWhiteSpace($smi)) {
-        return $false
+        return ""
     }
     try {
-        $null = & $smi -L 2>$null
-        return ($LASTEXITCODE -eq 0)
+        $lines = & $smi --query-gpu=name,memory.total,driver_version --format=csv,noheader 2>$null
+        if ($LASTEXITCODE -ne 0 -or $null -eq $lines) {
+            return ""
+        }
+        $first = ($lines | Select-Object -First 1)
+        if ($null -eq $first) {
+            return ""
+        }
+        return ([string]$first).Trim()
     } catch {
-        return $false
+        return ""
+    }
+}
+
+function Test-NvidiaGpu {
+    $summary = Get-GpuSummary
+    return (-not [string]::IsNullOrWhiteSpace($summary))
+}
+
+function Select-ComputeModeIfNeeded {
+    $cpuInfo = Get-CpuSummary
+    $gpuInfo = Get-GpuSummary
+
+    Write-Host "============================================================"
+    Write-Host "硬件环境检测"
+    Write-Host "  CPU : $cpuInfo"
+    if (-not [string]::IsNullOrWhiteSpace($gpuInfo)) {
+        Write-Host "  GPU : $gpuInfo"
+    } else {
+        Write-Host "  GPU : 未检测到 NVIDIA GPU"
+    }
+    Write-Host "============================================================"
+
+    if ($script:ExplicitComputeMode) {
+        return
+    }
+
+    if ([string]::IsNullOrWhiteSpace($gpuInfo)) {
+        Write-Host "未检测到 NVIDIA GPU，将自动配置为 CPU 模式（安装轻量 CPU 版 PyTorch）。"
+        $script:UseTorch = $true
+        $script:UseCpuOnly = $true
+        $script:UseCuda = $false
+        return
+    }
+
+    $isInteractive = [Environment]::UserInteractive -and (-not [Console]::IsInputRedirected)
+    if ($Yes.IsPresent -or (-not $isInteractive)) {
+        Write-Host "检测到 NVIDIA GPU（非交互模式），默认启用 GPU 加速（CUDA 版 PyTorch）。"
+        $script:UseTorch = $true
+        $script:UseCuda = $true
+        $script:UseCpuOnly = $false
+        return
+    }
+
+    Write-Host "检测到可用 NVIDIA GPU，请选择计算模式："
+    Write-Host "  [1] 使用 GPU 加速（安装 CUDA 版 PyTorch，默认，推荐用于训练）"
+    Write-Host "  [2] 仅使用 CPU（安装轻量 CPU 版 PyTorch，不使用 GPU）"
+    Write-Host "  [3] 轻量浏览模式（不安装 PyTorch，仅浏览结果与调用 LLM）"
+    $choice = Read-Host "请输入选项 [1/2/3]（直接回车默认 1）"
+    if ([string]::IsNullOrWhiteSpace($choice) -or $choice.Trim() -eq "1") {
+        $script:UseTorch = $true
+        $script:UseCuda = $true
+        $script:UseCpuOnly = $false
+        Write-Host "已选择：使用 NVIDIA GPU 加速（CUDA 版 PyTorch）。"
+    } elseif ($choice.Trim() -eq "2") {
+        $script:UseTorch = $true
+        $script:UseCpuOnly = $true
+        $script:UseCuda = $false
+        Write-Host "已选择：仅使用 CPU（轻量 CPU 版 PyTorch）。"
+    } elseif ($choice.Trim() -eq "3") {
+        $script:UseTorch = $false
+        $script:UseCpuOnly = $false
+        $script:UseCuda = $false
+        Write-Host "已选择：轻量浏览模式（跳过 PyTorch）。"
+    } else {
+        Write-Host "未识别选项 '$choice'，默认选择 [1] 使用 NVIDIA GPU 加速。"
+        $script:UseTorch = $true
+        $script:UseCuda = $true
+        $script:UseCpuOnly = $false
     }
 }
 
@@ -213,7 +317,6 @@ function Find-OrInstallUv {
     Enable-Tls12
     New-Item -ItemType Directory -Force -Path $ToolsUvDir | Out-Null
 
-    # Method 1: Official Astral unmanaged installer into project-local .tools\uv
     $oldUnmanaged = $env:UV_UNMANAGED_INSTALL
     try {
         $env:UV_UNMANAGED_INSTALL = $ToolsUvDir
@@ -236,7 +339,6 @@ function Find-OrInstallUv {
         return $localUv
     }
 
-    # Method 2: Direct GitHub release zip fallback
     $arch = "x86_64"
     if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") {
         $arch = "aarch64"
@@ -273,10 +375,10 @@ function Resolve-EffectiveTorchIndex {
     if (-not [string]::IsNullOrWhiteSpace($TorchIndexUrl)) {
         return $TorchIndexUrl.Trim()
     }
-    if ($CpuOnly.IsPresent) {
+    if ($script:UseCpuOnly) {
         return "https://download.pytorch.org/whl/cpu"
     }
-    if ($Cuda.IsPresent) {
+    if ($script:UseCuda) {
         return "https://download.pytorch.org/whl/cu128"
     }
     if (Test-NvidiaGpu) {
@@ -296,7 +398,44 @@ function Invoke-Checked {
     }
 }
 
+function Install-OrSwitchTorch {
+    param(
+        [string]$UvExe,
+        [bool]$ForceReinstall = $false
+    )
+    if (-not $script:UseTorch) {
+        try {
+            & $UvExe pip uninstall --python $WinPython torch 2>$null
+        } catch {
+        }
+        Set-Content -LiteralPath $ComputeModeFile -Value "no-torch" -Encoding ASCII
+        return
+    }
+
+    $effectiveTorchIndex = Resolve-EffectiveTorchIndex
+    if ($effectiveTorchIndex -like "*cu*") {
+        Write-Host "正在安装 CUDA 版 PyTorch（源: $effectiveTorchIndex）..."
+    } else {
+        Write-Host "正在安装 CPU 版 PyTorch（源: $effectiveTorchIndex）..."
+    }
+
+    $torchArgs = @("pip", "install", "--python", $WinPython)
+    if ($ForceReinstall) {
+        $torchArgs += @("--reinstall-package", "torch")
+    }
+    $torchArgs += @("--index-url", $effectiveTorchIndex, "torch>=2.6")
+    Invoke-Checked -Executable $UvExe -Arguments $torchArgs
+
+    if ($script:UseCpuOnly -or ($effectiveTorchIndex -like "*/cpu*")) {
+        Set-Content -LiteralPath $ComputeModeFile -Value "cpu" -Encoding ASCII
+    } else {
+        Set-Content -LiteralPath $ComputeModeFile -Value "gpu" -Encoding ASCII
+    }
+}
+
 function Setup-WinVenv {
+    Select-ComputeModeIfNeeded
+
     if ($Reinstall.IsPresent -and (Test-Path -LiteralPath $WinVenv)) {
         Write-Host "正在清理旧的 Windows 虚拟环境: $WinVenv"
         Remove-Item -LiteralPath $WinVenv -Recurse -Force
@@ -339,16 +478,7 @@ function Setup-WinVenv {
     $baseArgs = @("pip", "install", "--python", $WinPython) + $basePkgs
     Invoke-Checked -Executable $uvExe -Arguments $baseArgs
 
-    if ($WithTorch) {
-        $effectiveTorchIndex = Resolve-EffectiveTorchIndex
-        if ($effectiveTorchIndex -like "*cu*") {
-            Write-Host "检测到 NVIDIA GPU（或已指定 CUDA），正在安装 CUDA 版 PyTorch（源: $effectiveTorchIndex）..."
-        } else {
-            Write-Host "正在安装 PyTorch（源: $effectiveTorchIndex）..."
-        }
-        $torchArgs = @("pip", "install", "--python", $WinPython, "--index-url", $effectiveTorchIndex, "torch>=2.6")
-        Invoke-Checked -Executable $uvExe -Arguments $torchArgs
-    }
+    Install-OrSwitchTorch -UvExe $uvExe -ForceReinstall:$false
 
     if (-not (Test-PythonWebReady -PythonExe $WinPython)) {
         throw "Windows 独立虚拟环境依赖自检失败，请检查网络后运行 .\start-web.ps1 -Reinstall"
@@ -359,12 +489,16 @@ function Setup-WinVenv {
         Write-Warning "孤立模式导入 numpy 失败，请检查 $WinVenv 完整性。"
     }
 
-    if ($WithTorch -and (-not (Test-PythonHasTorch -PythonExe $WinPython))) {
+    if ($script:UseTorch -and (-not (Test-PythonHasTorch -PythonExe $WinPython))) {
         throw "PyTorch 安装校验失败。"
     }
 
     (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ") | Set-Content -LiteralPath $ReadyStamp -Encoding UTF8
-    Write-Host "Windows 独立免环境虚拟目录已就绪: $WinPython"
+    $modeLabel = "unknown"
+    if (Test-Path -LiteralPath $ComputeModeFile) {
+        $modeLabel = (Get-Content -LiteralPath $ComputeModeFile -ErrorAction SilentlyContinue | Select-Object -First 1)
+    }
+    Write-Host "Windows 独立免环境虚拟目录已就绪: $WinPython（计算模式: $modeLabel）"
 }
 
 function Start-BrowserOpener {
@@ -443,6 +577,20 @@ if ($Stop.IsPresent) {
     exit 0
 }
 
+# Handle -SwitchDevice
+if ($SwitchDevice.IsPresent) {
+    if (-not (Test-Path -LiteralPath $WinPython)) {
+        Setup-WinVenv
+    } else {
+        Select-ComputeModeIfNeeded
+        $uvExe = Find-OrInstallUv
+        Install-OrSwitchTorch -UvExe $uvExe -ForceReinstall:$true
+        $newMode = (Get-Content -LiteralPath $ComputeModeFile -ErrorAction SilentlyContinue | Select-Object -First 1)
+        Write-Host "已切换计算模式为: $newMode。请重启工作台使其生效。"
+    }
+    exit 0
+}
+
 # Explicit install / reinstall
 if ($InstallOnly.IsPresent -or $Reinstall.IsPresent) {
     Setup-WinVenv
@@ -460,7 +608,11 @@ if (-not [string]::IsNullOrWhiteSpace($env:CIPHER_AGENT_PYTHON)) {
     }
     $SelectedPy = $env:CIPHER_AGENT_PYTHON
 } elseif (Test-PythonWebReady -PythonExe $WinPython) {
-    if ((-not $WithTorch) -or (Test-PythonHasTorch -PythonExe $WinPython)) {
+    $savedMode = ""
+    if (Test-Path -LiteralPath $ComputeModeFile) {
+        $savedMode = ([string](Get-Content -LiteralPath $ComputeModeFile -ErrorAction SilentlyContinue | Select-Object -First 1)).Trim()
+    }
+    if ((-not $script:UseTorch) -or (($savedMode -eq "no-torch") -and (-not $script:ExplicitComputeMode)) -or (Test-PythonHasTorch -PythonExe $WinPython)) {
         $SelectedPy = $WinPython
     } else {
         Write-Host "检测到 $WinVenv 缺少 PyTorch，将自动补装（如不需要训练可加 -NoTorch）..."

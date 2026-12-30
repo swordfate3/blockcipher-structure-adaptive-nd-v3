@@ -165,9 +165,13 @@ export default function NewRunView({
     (name: string, source: Record<string, BudgetPolicy>) => {
       const raw = source[name];
       if (!raw) return;
+      let nextDevice = normalizeDevice(raw.device || "cpu");
+      if (health && !health.cuda_available && nextDevice.startsWith("cuda")) {
+        nextDevice = "cpu";
+      }
       const next: BudgetPolicy = {
         ...raw,
-        device: normalizeDevice(raw.device || "cpu"),
+        device: nextDevice,
       };
       setPresetName(name);
       setBudget(next);
@@ -180,7 +184,7 @@ export default function NewRunView({
       setLaunchError(null);
       setFormError(null);
     },
-    [],
+    [health],
   );
 
   const presetNames = useMemo(() => {
@@ -650,6 +654,61 @@ export default function NewRunView({
                 </div>
               </div>
 
+              <div className="compute-banner">
+                <div className="compute-banner-info">
+                  <div className="compute-banner-title">
+                    <Cpu size={14} />
+                    <span>本机硬件检测与计算设备选择</span>
+                  </div>
+                  <div className="compute-banner-meta mono">
+                    CPU: {health?.cpu_name || "已检测"}
+                    {health?.cpu_count ? ` (${health.cpu_count} 核)` : ""}
+                    {" · "}
+                    GPU:{" "}
+                    {health?.gpu_hardware_detected
+                      ? `${health.gpu_name || "NVIDIA GPU"}${
+                          health.gpu_memory_mib
+                            ? ` (${health.gpu_memory_mib} MiB)`
+                            : ""
+                        }`
+                      : "未检测到 NVIDIA GPU"}
+                  </div>
+                  {health?.gpu_hardware_detected && !health.cuda_available && (
+                    <div className="compute-banner-hint">
+                      检测到 NVIDIA GPU，但当前环境未启用 CUDA PyTorch（
+                      {health.torch_installed ? "当前为 CPU 版 PyTorch" : "未安装 PyTorch"}
+                      ）；如需使用 GPU，请在启动脚本中执行切换（Windows 双击{" "}
+                      <code>switch-gpu-cpu.bat</code> 或 Linux 运行{" "}
+                      <code>./start-web.sh --switch-device</code>）。
+                    </div>
+                  )}
+                </div>
+                {health?.cuda_available ? (
+                  <div className="compute-toggle" role="group" aria-label="选择 GPU 或 CPU">
+                    <button
+                      type="button"
+                      className={`compute-toggle-btn ${
+                        budget.device.startsWith("cuda") ? "active" : ""
+                      }`}
+                      onClick={() => patchBudget({ device: "cuda:0" })}
+                    >
+                      使用 GPU ({health.gpu_name ? "CUDA" : "cuda:0"})
+                    </button>
+                    <button
+                      type="button"
+                      className={`compute-toggle-btn ${
+                        budget.device === "cpu" ? "active" : ""
+                      }`}
+                      onClick={() => patchBudget({ device: "cpu" })}
+                    >
+                      仅使用 CPU
+                    </button>
+                  </div>
+                ) : (
+                  <span className="tag">仅 CPU 可用</span>
+                )}
+              </div>
+
               <div className="input-row">
                 <div className="field">
                   <label className="field-label" htmlFor="device-select">
@@ -664,8 +723,24 @@ export default function NewRunView({
                     }
                   >
                     <option value="cpu">cpu</option>
-                    <option value="cuda:0">cuda:0</option>
-                    <option value="cuda">cuda</option>
+                    <option
+                      value="cuda:0"
+                      disabled={health !== null && !health.cuda_available}
+                    >
+                      cuda:0
+                      {health !== null && !health.cuda_available
+                        ? "（当前不可用）"
+                        : ""}
+                    </option>
+                    <option
+                      value="cuda"
+                      disabled={health !== null && !health.cuda_available}
+                    >
+                      cuda
+                      {health !== null && !health.cuda_available
+                        ? "（当前不可用）"
+                        : ""}
+                    </option>
                   </select>
                 </div>
                 <div className="field">

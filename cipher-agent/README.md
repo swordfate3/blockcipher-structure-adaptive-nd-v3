@@ -10,24 +10,45 @@
 
 ---
 
-## 一、Windows / Linux 免环境一键安装与启动
+## 一、Windows / Linux 免环境便携安装包（下载即用）
 
-前端静态资源已预构建并内置在 `src/cipher_agent/web/static/` 中；启动脚本内置 **独立 `uv` 自动引导 + Python 3.12 自动下载 + 独立虚拟环境安装**，**无需预先安装 Python、pip、Conda 或 Node.js**，也无需管理员/root 权限。默认仅绑定回环地址 `http://127.0.0.1:8765`（不开放公网）。
+项目已支持打包生成**独立便携安装包**（内置预构建前端页面、示例与配置，**无需预先安装 Python、pip、Conda、Node.js 或 Git**，无需管理员/root 权限）：
+
+- **Windows 便携包**：`dist/cipher-agent-v0.1.0-windows-portable.zip`（解压后双击 `start-web.bat`）
+- **Linux 便携包**：`dist/cipher-agent-v0.1.0-linux-portable.tar.gz`（解压后运行 `./start-web.sh`）
+- **校验清单**：`dist/SHA256SUMS.txt`
+- **本地重新打包命令**：
+  ```bash
+  python scripts/build_release.py
+  ```
+
+### 自动检测 CPU / GPU 与自由选择是否使用 GPU
+
+- **安装阶段（双平台一致）**：首次运行启动脚本会自动检测本机 **CPU（型号与核数）** 与 **NVIDIA GPU（型号、显存、驱动版本）**：
+  - 检测到 NVIDIA GPU 时，会交互提示选择：
+    1. `[1]` **使用 GPU 加速**（安装 CUDA 版 PyTorch，默认，推荐训练）
+    2. `[2]` **仅使用 CPU**（安装轻量 CPU 版 PyTorch，不使用 GPU）
+    3. `[3]` **轻量浏览模式**（跳过 PyTorch，仅浏览结果与调用 LLM）
+  - 未检测到 NVIDIA GPU 时，自动配置为轻量 CPU 模式。
+  - 安装后随时可切换计算模式：Windows 双击 `switch-gpu-cpu.bat`（或 `.\start-web.ps1 -SwitchDevice`），Linux 执行 `./start-web.sh --switch-device`。
+- **运行阶段（Web 工作台）**：在「新建分析」页面顶部直接展示本机 CPU 与 GPU 检测结果；当 GPU 可用时，可一键点击 **「使用 GPU」 / 「仅使用 CPU」** 为单次分析任务自由指定计算设备。
 
 ### 1. Windows 一键免环境安装与启动
 
-- **最简方式（推荐）**：直接双击项目目录下的 **`start-web.bat`**。
-  - 首次运行会自动下载独立版 `uv.exe` 到 `.tools\uv\`、自动拉取独立 Python 3.12 并创建 `.venv-win\`、安装依赖（检测到 NVIDIA GPU 时自动安装 `cu128` 版 PyTorch，无 GPU 时自动安装轻量 CPU 版 PyTorch），就绪后自动在默认浏览器打开 `http://127.0.0.1:8765`。
+- **最简方式（推荐）**：解压 `cipher-agent-v0.1.0-windows-portable.zip`（或在源码 `cipher-agent/` 目录中）后，直接双击 **`start-web.bat`**。
+  - 首次运行自动下载独立版 `uv.exe` 至 `.tools\uv\`、检测 CPU/GPU 并按你的选择安装对应版 PyTorch、拉取独立 Python 3.12 创建 `.venv-win\`，就绪后自动在默认浏览器打开 `http://127.0.0.1:8765`。
   - 后续双击会直接复用 `.venv-win\` 秒启。
-- **PowerShell 常用命令**（在 `cipher-agent` 目录中执行）：
+- **PowerShell / CMD 常用命令**：
   ```powershell
   .\start-web.ps1                                # 前台启动并自动打开浏览器
   .\start-web.ps1 -Mirror tuna                   # 使用清华 PyPI 镜像加速首次安装
+  .\start-web.ps1 -Yes                           # 非交互自动安装（有 GPU 默认用 GPU）
+  .\start-web.ps1 -SwitchDevice                  # 重新检测 CPU/GPU 并切换计算模式（或双击 switch-gpu-cpu.bat）
   .\start-web.ps1 -Bg                            # 后台启动并等待健康检查就绪
   .\start-web.ps1 -Status                        # 查看后台服务状态
   .\start-web.ps1 -Stop                          # 停止后台服务
   .\start-web.ps1 -InstallOnly                   # 仅完成免环境安装与自检，不启动服务
-  .\start-web.ps1 -CpuOnly                       # 强制安装 CPU 版 PyTorch（体积更小）
+  .\start-web.ps1 -CpuOnly                       # 强制安装 CPU 版 PyTorch（不使用 GPU）
   .\start-web.ps1 -NoTorch                       # 轻量模式（跳过 PyTorch，仅浏览与 LLM 抽取）
   .\start-web.ps1 -TorchIndexUrl https://download.pytorch.org/whl/cu126  # 指定 CUDA 版本
   .\start-web.ps1 -Reinstall                     # 重建 .venv-win
@@ -38,22 +59,24 @@
 ### 2. Linux 一键免环境安装与启动
 
 ```bash
-cd cipher-agent
+tar -xzf cipher-agent-v0.1.0-linux-portable.tar.gz
+cd cipher-agent-linux
 ./start-web.sh
 ```
 
 说明：
-- **首次运行 `./start-web.sh` 无需本机已有 `uv` 或 Python 3.12**：若未检测到 `uv`，脚本自动下载独立版 `uv` 到 `.tools/uv/`，自动拉取独立 Python 3.12 并创建 `.venv-host/`（检测到 NVIDIA GPU 时安装 CUDA 版 PyTorch，无 GPU 时自动安装 CPU 版 PyTorch；在已有容器 `.venv/` 的环境中则直接复用容器环境，不重复下载）。
+- **首次运行 `./start-web.sh` 无需本机已有 `uv` 或 Python 3.12**：若未检测到 `uv`，脚本自动下载独立版 `uv` 至 `.tools/uv/`，检测 CPU/GPU 并按你的选择创建 `.venv-host/`（在已有容器 `.venv/` 的环境中直接复用容器环境，不重复下载）。
 - **常用命令**：
   ```bash
   ./start-web.sh                                 # 前台启动，Ctrl+C 退出
   ./start-web.sh --mirror tuna                   # 使用清华 PyPI 镜像加速首次安装（支持 tuna / aliyun / 自定义 URL）
-  ./start-web.sh --bg                            # 后台启动并等待健康检查就绪
+  ./start-web.sh --yes                           # 非交互自动安装（有 GPU 默认用 GPU）
+  ./start-web.sh --switch-device                 # 重新检测 CPU/GPU 并切换计算模式（GPU / CPU / 轻量）
+  ./start-web.sh --bg --open                     # 后台启动并尝试打开默认浏览器
   ./start-web.sh --status                        # 查看后台服务状态与健康检查
   ./start-web.sh --stop                          # 停止后台服务
-  ./start-web.sh --open                          # 就绪后尝试打开默认浏览器
   ./start-web.sh --install-only                  # 仅完成免环境安装与自检
-  ./start-web.sh --cpu-only                      # 强制安装 CPU 版 PyTorch
+  ./start-web.sh --cpu-only                      # 强制安装 CPU 版 PyTorch（不使用 GPU）
   ./start-web.sh --no-torch                      # 轻量模式（跳过 PyTorch）
   ./start-web.sh --torch-index-url https://download.pytorch.org/whl/cu128  # 指定 PyTorch CUDA wheel 源
   ./start-web.sh --reinstall-host                # 重建 .venv-host

@@ -330,6 +330,13 @@ export interface HealthResponse {
   llm_defaults?: Record<string, unknown>;
   pi_ds_flash_configured: boolean;
   pi_models?: PiModelInfo[];
+  cpu_count?: number;
+  cpu_name?: string | null;
+  gpu_hardware_detected?: boolean;
+  gpu_memory_mib?: number | null;
+  torch_installed?: boolean;
+  torch_cuda_version?: string | null;
+  recommended_device?: string;
   cuda_available: boolean;
   gpu_name: string | null;
   active_run_id: string | null;

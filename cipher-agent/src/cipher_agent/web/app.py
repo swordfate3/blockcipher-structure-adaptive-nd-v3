@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import importlib.util
 import json
 import os
+import platform
+import re
 import shutil
 import subprocess
 import time
@@ -59,6 +62,8 @@ MAX_KAT_UPLOAD_BYTES = 5 * 1024 * 1024
 _UPLOAD_CHUNK_BYTES = 1024 * 1024
 _GPU_CACHE_TTL_SEC = 45.0
 _gpu_cache: tuple[float, bool, str | None] | None = None
+_hw_cache: tuple[float, dict[str, Any]] | None = None
+_TORCH_CUDA_RE = re.compile(r"""^cuda(?:\s*:\s*[^=]+)?\s*=\s*['"]([^'"]+)['"]""", re.MULTILINE)
 
 PRESET_FILES: dict[str, str] = {
     "smoke": "budget-smoke.json",
@@ -195,35 +200,127 @@ def _find_nvidia_smi() -> str | None:
     return None
 
 
-def _detect_gpu() -> tuple[bool, str | None]:
-    global _gpu_cache
-    now = time.monotonic()
-    if _gpu_cache is not None and (now - _gpu_cache[0]) < _GPU_CACHE_TTL_SEC:
-        return _gpu_cache[1], _gpu_cache[2]
+def _detect_cpu() -> tuple[int, str | None]:
+    cores = max(1, int(os.cpu_count() or 1))
+    cpu_name: str | None = None
+    if os.name != "nt":
+        try:
+            for line in Path("/proc/cpuinfo").read_text(
+                encoding="utf-8", errors="ignore"
+            ).splitlines():
+                if line.lower().startswith("model name") and ":" in line:
+                    candidate = line.split(":", 1)[1].strip()
+                    if candidate:
+                        cpu_name = candidate
+                        break
+        except OSError:
+            pass
+    if not cpu_name:
+        proc = platform.processor().strip()
+        if proc:
+            cpu_name = proc
+    if not cpu_name:
+        env_proc = os.environ.get("PROCESSOR_IDENTIFIER", "").strip()
+        if env_proc:
+            cpu_name = env_proc
+    if not cpu_name:
+        machine = platform.machine().strip()
+        if machine:
+            cpu_name = machine
+    return cores, cpu_name
+
+
+def _detect_torch_runtime() -> tuple[bool, str | None]:
+    """Check whether PyTorch is installed and built with CUDA without importing torch."""
+    spec = importlib.util.find_spec("torch")
+    if spec is None:
+        return False, None
+    origin = spec.origin
+    if not origin:
+        return True, None
+    version_file = Path(origin).resolve().parent / "version.py"
+    try:
+        content = version_file.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return True, None
+    match = _TORCH_CUDA_RE.search(content)
+    if match:
+        cuda_ver = match.group(1).strip()
+        if cuda_ver:
+            return True, cuda_ver
+    return True, None
+
+
+def _detect_gpu_hardware() -> tuple[bool, str | None, int | None]:
     nvidia_smi = _find_nvidia_smi()
     if nvidia_smi is None:
-        _gpu_cache = (now, False, None)
-        return False, None
+        return False, None, None
     try:
         proc = subprocess.run(
-            [nvidia_smi, "--query-gpu=name", "--format=csv,noheader"],
+            [
+                nvidia_smi,
+                "--query-gpu=name,memory.total",
+                "--format=csv,noheader,nounits",
+            ],
             capture_output=True,
             text=True,
             timeout=2.0,
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
-        _gpu_cache = (now, False, None)
-        return False, None
+        return False, None, None
     if proc.returncode != 0:
-        _gpu_cache = (now, False, None)
-        return False, None
-    names = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
-    if not names:
-        _gpu_cache = (now, False, None)
-        return False, None
-    _gpu_cache = (now, True, names[0])
-    return True, names[0]
+        return False, None, None
+    for line in proc.stdout.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        parts = [part.strip() for part in stripped.split(",")]
+        name = parts[0] if parts and parts[0] else None
+        mem_mib: int | None = None
+        if len(parts) >= 2:
+            try:
+                mem_mib = int(float(parts[1]))
+            except ValueError:
+                mem_mib = None
+        if name:
+            return True, name, mem_mib
+    return False, None, None
+
+
+def _detect_hardware_summary() -> dict[str, Any]:
+    global _hw_cache, _gpu_cache
+    now = time.monotonic()
+    if _hw_cache is not None and (now - _hw_cache[0]) < _GPU_CACHE_TTL_SEC:
+        return dict(_hw_cache[1])
+    cpu_count, cpu_name = _detect_cpu()
+    gpu_hw, gpu_name, gpu_mem_mib = _detect_gpu_hardware()
+    torch_installed, torch_cuda_ver = _detect_torch_runtime()
+    cuda_available = bool(gpu_hw and torch_installed and torch_cuda_ver is not None)
+    summary: dict[str, Any] = {
+        "cpu_count": cpu_count,
+        "cpu_name": cpu_name,
+        "gpu_hardware_detected": gpu_hw,
+        "gpu_name": gpu_name,
+        "gpu_memory_mib": gpu_mem_mib,
+        "torch_installed": torch_installed,
+        "torch_cuda_version": torch_cuda_ver,
+        "cuda_available": cuda_available,
+        "recommended_device": "cuda:0" if cuda_available else "cpu",
+    }
+    _hw_cache = (now, summary)
+    _gpu_cache = (now, gpu_hw, gpu_name)
+    return dict(summary)
+
+
+def _detect_gpu() -> tuple[bool, str | None]:
+    global _gpu_cache
+    now = time.monotonic()
+    if _gpu_cache is not None and (now - _gpu_cache[0]) < _GPU_CACHE_TTL_SEC:
+        return _gpu_cache[1], _gpu_cache[2]
+    gpu_hw, gpu_name, _ = _detect_gpu_hardware()
+    _gpu_cache = (now, gpu_hw, gpu_name)
+    return gpu_hw, gpu_name
 
 
 def _read_new_events(path: Path, offset: int) -> tuple[list[dict[str, Any]], int]:
@@ -457,7 +554,7 @@ def create_app(
             llm_configured = False
             llm_model = env_cfg.model
             llm_base_url = None
-        cuda_available, gpu_name = _detect_gpu()
+        hw = _detect_hardware_summary()
         return HealthResponse(
             ok=True,
             runs_root=str(resolved_runs_root),
@@ -468,8 +565,15 @@ def create_app(
             llm_defaults=env_cfg.public_summary(),
             pi_ds_flash_configured=pi_ok or bool(pi_models),
             pi_models=pi_models,
-            cuda_available=cuda_available,
-            gpu_name=gpu_name,
+            cpu_count=int(hw["cpu_count"]),
+            cpu_name=hw["cpu_name"],
+            gpu_hardware_detected=bool(hw["gpu_hardware_detected"]),
+            gpu_memory_mib=hw["gpu_memory_mib"],
+            torch_installed=bool(hw["torch_installed"]),
+            torch_cuda_version=hw["torch_cuda_version"],
+            recommended_device=str(hw["recommended_device"]),
+            cuda_available=bool(hw["cuda_available"]),
+            gpu_name=hw["gpu_name"],
             active_run_id=active.run_id if active is not None else None,
             presets=presets,
         )

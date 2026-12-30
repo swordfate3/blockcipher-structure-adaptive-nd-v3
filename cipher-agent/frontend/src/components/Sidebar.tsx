@@ -133,11 +133,33 @@ export default function Sidebar({
                     : "连接中…"}
             </span>
           </div>
-          <div className="health-row" title={health?.runs_root ?? ""}>
+          <div
+            className="health-row"
+            title={
+              health
+                ? `CPU: ${health.cpu_name ?? "未知"} (${health.cpu_count ?? "?"}核)` +
+                  (health.gpu_name ? ` | GPU: ${health.gpu_name}` : "")
+                : ""
+            }
+          >
             <Cpu size={13} className="health-icon" />
-            <span className="health-key">GPU</span>
-            <span className={`health-val ${gpuOk ? "ok" : "off"}`}>
-              {gpuOk ? health?.gpu_name || "CUDA 可用" : "CPU / 无 CUDA"}
+            <span className="health-key">计算</span>
+            <span
+              className={`health-val ${
+                gpuOk
+                  ? "ok"
+                  : health?.gpu_hardware_detected
+                    ? "warn"
+                    : "off"
+              }`}
+            >
+              {gpuOk
+                ? health?.gpu_name || "CUDA 可用"
+                : health?.gpu_hardware_detected
+                  ? `CPU 模式（检测到 GPU）`
+                  : health?.cpu_count
+                    ? `CPU (${health.cpu_count}核)`
+                    : "CPU / 无 CUDA"}
             </span>
           </div>
           <div className="health-row">

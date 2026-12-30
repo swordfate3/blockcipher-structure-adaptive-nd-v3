@@ -14,6 +14,7 @@ ROOT_SITE="$REPO_ROOT/.venv/lib/python3.12/site-packages"
 TOOLS_UV_DIR="$SCRIPT_DIR/.tools/uv"
 HOST_VENV="$SCRIPT_DIR/.venv-host"
 HOST_READY_STAMP="$HOST_VENV/.cipher-agent-ready"
+COMPUTE_MODE_FILE="$HOST_VENV/.compute-mode"
 
 HOST="127.0.0.1"
 PORT="8765"
@@ -23,6 +24,9 @@ MODE="foreground"
 SETUP_HOST=0
 REINSTALL_HOST=0
 INSTALL_ONLY=0
+SWITCH_DEVICE=0
+YES_NONINTERACTIVE=0
+EXPLICIT_COMPUTE_MODE=0
 WITH_TORCH=1
 CPU_ONLY=0
 FORCE_CUDA=0
@@ -31,11 +35,16 @@ OPEN_BROWSER=0
 TORCH_INDEX_URL="${CIPHER_AGENT_TORCH_INDEX_URL:-}"
 PYPI_MIRROR="${CIPHER_AGENT_PYPI_MIRROR:-}"
 
+if [[ -n "$TORCH_INDEX_URL" ]]; then
+  EXPLICIT_COMPUTE_MODE=1
+fi
+
 usage() {
   cat <<'EOF'
 Cipher Agent Linux 免环境一键安装与启动脚本（自动下载 uv + Python 3.12 + 独立虚拟环境）
 
-无需预先安装 Python、pip、Conda 或 Node.js，首次运行自动在当前项目目录完成免环境部署。
+无需预先安装 Python、pip、Conda 或 Node.js，首次运行自动检测 CPU 与 GPU；
+若检测到 NVIDIA GPU，将提示你选择使用 GPU 加速或仅使用 CPU。
 
 用法:
   ./start-web.sh [选项]
@@ -49,11 +58,13 @@ Cipher Agent Linux 免环境一键安装与启动脚本（自动下载 uv + Pyth
   --stop                      停止通过 --bg 启动的后台服务
   --open                      就绪后尝试用默认浏览器打开工作台
   --install-only              仅完成免环境安装与自检，不启动 Web 服务
+  --switch-device             重新检测 CPU/GPU 并切换 PyTorch 计算模式（GPU / CPU / 轻量）
+  --yes, -y                   非交互模式（检测到 GPU 时自动选用 GPU，无 GPU 自动用 CPU）
   --setup-host                显式创建/补齐宿主机 .venv-host（宿主机首次运行会自动触发）
   --reinstall-host            重建宿主机 .venv-host 并重新安装依赖
   --with-torch                安装 PyTorch（默认开启，支持本地 CPU/GPU 训练）
   --no-torch                  跳过安装 PyTorch（轻量模式，仅浏览结果与调用 LLM）
-  --cpu-only                  强制安装 CPU 版 PyTorch（体积更小）
+  --cpu-only                  强制安装 CPU 版 PyTorch（即使存在 GPU 也不使用 GPU）
   --cuda                      强制按 CUDA/默认 PyPI 源安装 PyTorch
   --torch-index-url URL       指定 PyTorch wheel 源（例如 https://download.pytorch.org/whl/cu128）
   --mirror NAME_OR_URL        指定 PyPI 镜像加速（支持 tuna / aliyun / 自定义 URL）
@@ -104,6 +115,14 @@ while [[ $# -gt 0 ]]; do
       SETUP_HOST=1
       shift
       ;;
+    --switch-device)
+      SWITCH_DEVICE=1
+      shift
+      ;;
+    --yes|-y)
+      YES_NONINTERACTIVE=1
+      shift
+      ;;
     --setup-host)
       SETUP_HOST=1
       shift
@@ -119,20 +138,27 @@ while [[ $# -gt 0 ]]; do
       ;;
     --no-torch)
       WITH_TORCH=0
+      EXPLICIT_COMPUTE_MODE=1
       shift
       ;;
     --cpu-only)
+      WITH_TORCH=1
       CPU_ONLY=1
       FORCE_CUDA=0
+      EXPLICIT_COMPUTE_MODE=1
       shift
       ;;
     --cuda)
+      WITH_TORCH=1
       FORCE_CUDA=1
       CPU_ONLY=0
+      EXPLICIT_COMPUTE_MODE=1
       shift
       ;;
     --torch-index-url)
+      WITH_TORCH=1
       TORCH_INDEX_URL="${2:?--torch-index-url requires a value}"
+      EXPLICIT_COMPUTE_MODE=1
       shift 2
       ;;
     --mirror)
@@ -185,8 +211,108 @@ is_pid_running() {
   [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null
 }
 
+detect_cpu_summary() {
+  local cores="1"
+  if command -v nproc >/dev/null 2>&1; then
+    cores="$(nproc)"
+  elif [[ -r /proc/cpuinfo ]]; then
+    cores="$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)"
+  fi
+  local model=""
+  if [[ -r /proc/cpuinfo ]]; then
+    model="$(awk -F: '/model name/{print $2; exit}' /proc/cpuinfo 2>/dev/null | sed 's/^[[:space:]]*//')"
+  fi
+  if [[ -z "$model" ]]; then
+    model="$(uname -m)"
+  fi
+  echo "${model} (${cores} 核)"
+}
+
+detect_gpu_summary() {
+  if ! command -v nvidia-smi >/dev/null 2>&1; then
+    return 1
+  fi
+  local line
+  line="$(nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader 2>/dev/null | head -n 1 || true)"
+  if [[ -z "$line" ]]; then
+    return 1
+  fi
+  echo "$line"
+  return 0
+}
+
 has_nvidia_gpu() {
-  command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1
+  detect_gpu_summary >/dev/null 2>&1
+}
+
+prompt_compute_mode_if_needed() {
+  local cpu_info gpu_info
+  cpu_info="$(detect_cpu_summary)"
+  gpu_info="$(detect_gpu_summary || true)"
+
+  echo "============================================================"
+  echo "硬件环境检测"
+  echo "  CPU : $cpu_info"
+  if [[ -n "$gpu_info" ]]; then
+    echo "  GPU : $gpu_info"
+  else
+    echo "  GPU : 未检测到 NVIDIA GPU"
+  fi
+  echo "============================================================"
+
+  if [[ "$EXPLICIT_COMPUTE_MODE" -eq 1 ]]; then
+    return 0
+  fi
+
+  if [[ -z "$gpu_info" ]]; then
+    echo "未检测到 NVIDIA GPU，将自动配置为 CPU 模式（安装轻量 CPU 版 PyTorch）。"
+    WITH_TORCH=1
+    CPU_ONLY=1
+    FORCE_CUDA=0
+    return 0
+  fi
+
+  # NVIDIA GPU detected: let user choose when interactive
+  if [[ "$YES_NONINTERACTIVE" -eq 1 ]] || [[ ! -t 0 ]]; then
+    echo "检测到 NVIDIA GPU（非交互模式），默认启用 GPU 加速（CUDA 版 PyTorch）。"
+    WITH_TORCH=1
+    FORCE_CUDA=1
+    CPU_ONLY=0
+    return 0
+  fi
+
+  echo "检测到可用 NVIDIA GPU，请选择计算模式："
+  echo "  [1] 使用 GPU 加速（安装 CUDA 版 PyTorch，默认，推荐用于训练）"
+  echo "  [2] 仅使用 CPU（安装轻量 CPU 版 PyTorch，不使用 GPU）"
+  echo "  [3] 轻量浏览模式（不安装 PyTorch，仅浏览结果与调用 LLM）"
+  local choice=""
+  read -r -p "请输入选项 [1/2/3]（直接回车默认 1）: " choice || choice=""
+  case "${choice:-1}" in
+    1|"")
+      WITH_TORCH=1
+      FORCE_CUDA=1
+      CPU_ONLY=0
+      echo "已选择：使用 NVIDIA GPU 加速（CUDA 版 PyTorch）。"
+      ;;
+    2)
+      WITH_TORCH=1
+      CPU_ONLY=1
+      FORCE_CUDA=0
+      echo "已选择：仅使用 CPU（轻量 CPU 版 PyTorch）。"
+      ;;
+    3)
+      WITH_TORCH=0
+      CPU_ONLY=0
+      FORCE_CUDA=0
+      echo "已选择：轻量浏览模式（跳过 PyTorch）。"
+      ;;
+    *)
+      echo "未识别选项 '${choice}'，默认选择 [1] 使用 NVIDIA GPU 加速。"
+      WITH_TORCH=1
+      FORCE_CUDA=1
+      CPU_ONLY=0
+      ;;
+  esac
 }
 
 python_is_312() {
@@ -302,7 +428,58 @@ resolve_effective_torch_index() {
   fi
 }
 
+install_or_switch_torch() {
+  local uv_bin="$1"
+  local effective_torch_index
+  effective_torch_index="$(resolve_effective_torch_index)"
+
+  if [[ "$WITH_TORCH" -eq 0 ]]; then
+    if [[ -n "$uv_bin" ]]; then
+      "$uv_bin" pip uninstall --python "$HOST_VENV/bin/python" torch 2>/dev/null || true
+    elif [[ -x "$HOST_VENV/bin/pip" ]]; then
+      "$HOST_VENV/bin/pip" uninstall -y torch 2>/dev/null || true
+    fi
+    echo "no-torch" > "$COMPUTE_MODE_FILE"
+    return 0
+  fi
+
+  local reinstall_flag=()
+  if [[ "$SWITCH_DEVICE" -eq 1 ]]; then
+    reinstall_flag=(--reinstall-package torch)
+  fi
+
+  if [[ -n "$uv_bin" ]]; then
+    if [[ -n "$effective_torch_index" ]]; then
+      echo "正在使用 uv 安装 PyTorch（源: $effective_torch_index）..."
+      "$uv_bin" pip install --python "$HOST_VENV/bin/python" "${reinstall_flag[@]}" --index-url "$effective_torch_index" "torch>=2.6"
+    else
+      echo "正在使用 uv 安装 CUDA 版 PyTorch..."
+      "$uv_bin" pip install --python "$HOST_VENV/bin/python" "${reinstall_flag[@]}" "torch>=2.6"
+    fi
+  else
+    local pip_force=()
+    if [[ "$SWITCH_DEVICE" -eq 1 ]]; then
+      pip_force=(--force-reinstall --no-deps)
+    fi
+    if [[ -n "$effective_torch_index" ]]; then
+      echo "正在使用 pip 安装 PyTorch（源: $effective_torch_index）..."
+      "$HOST_VENV/bin/pip" install "${pip_force[@]}" --index-url "$effective_torch_index" "torch>=2.6"
+    else
+      echo "正在使用 pip 安装 CUDA 版 PyTorch..."
+      "$HOST_VENV/bin/pip" install "${pip_force[@]}" "torch>=2.6"
+    fi
+  fi
+
+  if [[ "$CPU_ONLY" -eq 1 ]] || [[ "$effective_torch_index" == *"/cpu"* ]]; then
+    echo "cpu" > "$COMPUTE_MODE_FILE"
+  else
+    echo "gpu" > "$COMPUTE_MODE_FILE"
+  fi
+}
+
 setup_host_venv() {
+  prompt_compute_mode_if_needed
+
   if [[ "$REINSTALL_HOST" -eq 1 ]] && [[ -d "$HOST_VENV" ]]; then
     echo "正在清理旧的宿主机虚拟环境: $HOST_VENV"
     rm -rf "$HOST_VENV"
@@ -332,9 +509,6 @@ setup_host_venv() {
     "httpx>=0.27"
   )
 
-  local effective_torch_index
-  effective_torch_index="$(resolve_effective_torch_index)"
-
   local uv_bin=""
   uv_bin="$(find_or_install_uv || true)"
 
@@ -347,15 +521,6 @@ setup_host_venv() {
     fi
     echo "正在使用 uv ($uv_bin) 安装基础依赖..."
     "$uv_bin" pip install --python "$HOST_VENV/bin/python" "${base_pkgs[@]}"
-    if [[ "$WITH_TORCH" -eq 1 ]]; then
-      if [[ -n "$effective_torch_index" ]]; then
-        echo "正在使用 uv 安装 PyTorch（源: $effective_torch_index）..."
-        "$uv_bin" pip install --python "$HOST_VENV/bin/python" --index-url "$effective_torch_index" "torch>=2.6"
-      else
-        echo "检测到 NVIDIA GPU，正在使用 uv 安装 CUDA 版 PyTorch..."
-        "$uv_bin" pip install --python "$HOST_VENV/bin/python" "torch>=2.6"
-      fi
-    fi
   else
     local base_py=""
     base_py="$(find_host_python_ge_312 || true)"
@@ -370,16 +535,9 @@ setup_host_venv() {
     echo "正在使用 pip 安装基础依赖（解释器: $base_py）..."
     "$HOST_VENV/bin/python" -m pip install --upgrade pip
     "$HOST_VENV/bin/pip" install "${base_pkgs[@]}"
-    if [[ "$WITH_TORCH" -eq 1 ]]; then
-      if [[ -n "$effective_torch_index" ]]; then
-        echo "正在使用 pip 安装 PyTorch（源: $effective_torch_index）..."
-        "$HOST_VENV/bin/pip" install --index-url "$effective_torch_index" "torch>=2.6"
-      else
-        echo "正在使用 pip 安装 PyTorch..."
-        "$HOST_VENV/bin/pip" install "torch>=2.6"
-      fi
-    fi
   fi
+
+  install_or_switch_torch "$uv_bin"
 
   if ! python_can_run_web "$HOST_VENV/bin/python"; then
     echo "错误：独立虚拟环境依赖自检失败，请检查网络或代理后执行 ./start-web.sh --reinstall-host。" >&2
@@ -394,7 +552,7 @@ setup_host_venv() {
   fi
 
   date -u +"%Y-%m-%dT%H:%M:%SZ" > "$HOST_READY_STAMP"
-  echo "项目独立免环境虚拟目录已就绪: $HOST_VENV/bin/python"
+  echo "项目独立免环境虚拟目录已就绪: $HOST_VENV/bin/python（计算模式: $(cat "$COMPUTE_MODE_FILE" 2>/dev/null || echo unknown)）"
 }
 
 SELECTED_PY=""
@@ -416,7 +574,11 @@ resolve_python() {
 
   # 2. Host-native venv (.venv-host)
   if [[ -x "$HOST_VENV/bin/python" ]] && python_can_run_web "$HOST_VENV/bin/python"; then
-    if [[ "$WITH_TORCH" -eq 0 ]] || python_has_torch "$HOST_VENV/bin/python"; then
+    local saved_mode=""
+    if [[ -f "$COMPUTE_MODE_FILE" ]]; then
+      saved_mode="$(tr -d '[:space:]' < "$COMPUTE_MODE_FILE")"
+    fi
+    if [[ "$WITH_TORCH" -eq 0 ]] || [[ "$saved_mode" == "no-torch" && "$EXPLICIT_COMPUTE_MODE" -eq 0 ]] || python_has_torch "$HOST_VENV/bin/python"; then
       SELECTED_PY="$HOST_VENV/bin/python"
       return 0
     fi
@@ -535,6 +697,18 @@ if [[ "$MODE" == "stop" ]]; then
     echo "进程 (pid=$PID) 已不在运行，清理残留 PID 文件。"
   fi
   rm -f "$PID_FILE"
+  exit 0
+fi
+
+if [[ "$SWITCH_DEVICE" -eq 1 ]]; then
+  if [[ ! -x "$HOST_VENV/bin/python" ]]; then
+    setup_host_venv
+  else
+    prompt_compute_mode_if_needed
+    uv_bin="$(find_or_install_uv || true)"
+    install_or_switch_torch "$uv_bin"
+    echo "已切换计算模式为: $(cat "$COMPUTE_MODE_FILE" 2>/dev/null || echo unknown)"
+  fi
   exit 0
 fi
 

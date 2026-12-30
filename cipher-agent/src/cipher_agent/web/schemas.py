@@ -143,6 +143,13 @@ class HealthResponse(BaseModel):
     llm_defaults: dict[str, Any] = Field(default_factory=dict)
     pi_ds_flash_configured: bool = False
     pi_models: list[PiModelInfo] = Field(default_factory=list)
+    cpu_count: int = 1
+    cpu_name: str | None = None
+    gpu_hardware_detected: bool = False
+    gpu_memory_mib: int | None = None
+    torch_installed: bool = False
+    torch_cuda_version: str | None = None
+    recommended_device: str = "cpu"
     cuda_available: bool
     gpu_name: str | None = None
     active_run_id: str | None = None
