@@ -183,17 +183,30 @@ def _resolve_budget(
         ) from exc
 
 
+def _find_nvidia_smi() -> str | None:
+    found = shutil.which("nvidia-smi")
+    if found:
+        return found
+    if os.name == "nt":
+        program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
+        candidate = Path(program_files) / "NVIDIA Corporation" / "NVSMI" / "nvidia-smi.exe"
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
 def _detect_gpu() -> tuple[bool, str | None]:
     global _gpu_cache
     now = time.monotonic()
     if _gpu_cache is not None and (now - _gpu_cache[0]) < _GPU_CACHE_TTL_SEC:
         return _gpu_cache[1], _gpu_cache[2]
-    if shutil.which("nvidia-smi") is None:
+    nvidia_smi = _find_nvidia_smi()
+    if nvidia_smi is None:
         _gpu_cache = (now, False, None)
         return False, None
     try:
         proc = subprocess.run(
-            ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+            [nvidia_smi, "--query-gpu=name", "--format=csv,noheader"],
             capture_output=True,
             text=True,
             timeout=2.0,

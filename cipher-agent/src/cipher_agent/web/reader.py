@@ -16,9 +16,8 @@ import sqlite3
 import threading
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any, cast
-from urllib.parse import quote
 
 from cipher_agent.web.schemas import PendingInterrupt, RunDetail, RunSummary
 
@@ -345,6 +344,12 @@ def _decode_interrupt_rows(
     return None
 
 
+def _sqlite_readonly_uris(resolved_db: PurePath) -> tuple[str, str]:
+    """Return ``(ro_uri, immutable_uri)`` valid on both POSIX and Windows."""
+    base_uri = resolved_db.as_uri()
+    return (f"{base_uri}?mode=ro", f"{base_uri}?mode=ro&immutable=1")
+
+
 def read_pending_interrupt(run_dir: Path, run_id: str) -> PendingInterrupt | None:
     """Inspect an existing checkpoint DB read-only for pending interrupts.
 
@@ -362,9 +367,7 @@ def read_pending_interrupt(run_dir: Path, run_id: str) -> PendingInterrupt | Non
     if not db_path.is_file():
         return None
 
-    encoded_path = quote(str(resolved_db), safe="/")
-    ro_uri = f"file:{encoded_path}?mode=ro"
-    immutable_uri = f"file:{encoded_path}?mode=ro&immutable=1"
+    ro_uri, immutable_uri = _sqlite_readonly_uris(resolved_db)
     # SQLite in WAL mode creates missing -shm/-wal sidecars even for mode=ro
     # connections. If the DB header indicates WAL mode and no sidecars exist,
     # prefer immutable=1 so read-only inspection never creates files.

@@ -10,39 +10,56 @@
 
 ---
 
-## 一、一键启动本地 Web 工作台
+## 一、Windows / Linux 免环境一键安装与启动
 
-脚本位于 `cipher-agent/start-web.sh`，已自动兼容**容器环境**与**宿主机环境**，默认仅绑定回环地址 `http://127.0.0.1:8765`（不开放公网）。
+前端静态资源已预构建并内置在 `src/cipher_agent/web/static/` 中；启动脚本内置 **独立 `uv` 自动引导 + Python 3.12 自动下载 + 独立虚拟环境安装**，**无需预先安装 Python、pip、Conda 或 Node.js**，也无需管理员/root 权限。默认仅绑定回环地址 `http://127.0.0.1:8765`（不开放公网）。
 
-### 1. 宿主机首次启动（推荐）
+### 1. Windows 一键免环境安装与启动
+
+- **最简方式（推荐）**：直接双击项目目录下的 **`start-web.bat`**。
+  - 首次运行会自动下载独立版 `uv.exe` 到 `.tools\uv\`、自动拉取独立 Python 3.12 并创建 `.venv-win\`、安装依赖（检测到 NVIDIA GPU 时自动安装 `cu128` 版 PyTorch，无 GPU 时自动安装轻量 CPU 版 PyTorch），就绪后自动在默认浏览器打开 `http://127.0.0.1:8765`。
+  - 后续双击会直接复用 `.venv-win\` 秒启。
+- **PowerShell 常用命令**（在 `cipher-agent` 目录中执行）：
+  ```powershell
+  .\start-web.ps1                                # 前台启动并自动打开浏览器
+  .\start-web.ps1 -Mirror tuna                   # 使用清华 PyPI 镜像加速首次安装
+  .\start-web.ps1 -Bg                            # 后台启动并等待健康检查就绪
+  .\start-web.ps1 -Status                        # 查看后台服务状态
+  .\start-web.ps1 -Stop                          # 停止后台服务
+  .\start-web.ps1 -InstallOnly                   # 仅完成免环境安装与自检，不启动服务
+  .\start-web.ps1 -CpuOnly                       # 强制安装 CPU 版 PyTorch（体积更小）
+  .\start-web.ps1 -NoTorch                       # 轻量模式（跳过 PyTorch，仅浏览与 LLM 抽取）
+  .\start-web.ps1 -TorchIndexUrl https://download.pytorch.org/whl/cu126  # 指定 CUDA 版本
+  .\start-web.ps1 -Reinstall                     # 重建 .venv-win
+  .\start-web.ps1 -Port 8766 -NoBrowser          # 指定端口且不自动开浏览器
+  ```
+  > 如需在 CMD 中传参，同样可直接执行 `start-web.bat -Mirror tuna` 或 `start-web.bat -Bg`。
+
+### 2. Linux 一键免环境安装与启动
 
 ```bash
-cd /home/fate/gitproject/blockcipher-structure-adaptive-nd-v3/.worktrees/innovation3-agent/cipher-agent
+cd cipher-agent
 ./start-web.sh
 ```
 
 说明：
-- **宿主机首次运行 `./start-web.sh` 会自动创建并安装独立虚拟环境 `.venv-host/`**（优先使用 `uv`，未安装 `uv` 时回退 `python3.12 -m venv` + `pip`，默认包含 `torch`、基础依赖与沙箱隔离自检，不影响容器 `.venv/`）。后续启动会直接复用 `.venv-host/` 秒启。
-- 如需指定 PyTorch CUDA wheel 源（例如 RTX 50 系列指定 `cu128`）：
+- **首次运行 `./start-web.sh` 无需本机已有 `uv` 或 Python 3.12**：若未检测到 `uv`，脚本自动下载独立版 `uv` 到 `.tools/uv/`，自动拉取独立 Python 3.12 并创建 `.venv-host/`（检测到 NVIDIA GPU 时安装 CUDA 版 PyTorch，无 GPU 时自动安装 CPU 版 PyTorch；在已有容器 `.venv/` 的环境中则直接复用容器环境，不重复下载）。
+- **常用命令**：
   ```bash
-  ./start-web.sh --torch-index-url https://download.pytorch.org/whl/cu128
+  ./start-web.sh                                 # 前台启动，Ctrl+C 退出
+  ./start-web.sh --mirror tuna                   # 使用清华 PyPI 镜像加速首次安装（支持 tuna / aliyun / 自定义 URL）
+  ./start-web.sh --bg                            # 后台启动并等待健康检查就绪
+  ./start-web.sh --status                        # 查看后台服务状态与健康检查
+  ./start-web.sh --stop                          # 停止后台服务
+  ./start-web.sh --open                          # 就绪后尝试打开默认浏览器
+  ./start-web.sh --install-only                  # 仅完成免环境安装与自检
+  ./start-web.sh --cpu-only                      # 强制安装 CPU 版 PyTorch
+  ./start-web.sh --no-torch                      # 轻量模式（跳过 PyTorch）
+  ./start-web.sh --torch-index-url https://download.pytorch.org/whl/cu128  # 指定 PyTorch CUDA wheel 源
+  ./start-web.sh --reinstall-host                # 重建 .venv-host
+  ./start-web.sh --port 8766                     # 指定端口
   ```
-- 如只需轻量模式（跳过 PyTorch，仅浏览结果与调用 LLM 抽取）或需要重建宿主机环境：
-  ```bash
-  ./start-web.sh --no-torch           # 跳过 PyTorch
-  ./start-web.sh --reinstall-host     # 重建 .venv-host
-  ```
-- 若宿主机已有现成 Python 3.12 环境，也可通过 `CIPHER_AGENT_PYTHON=/path/to/python3.12 ./start-web.sh` 显式指定解释器。
-
-### 2. 常用启停命令
-
-```bash
-./start-web.sh                  # 前台启动，Ctrl+C 退出
-./start-web.sh --bg             # 后台启动并自动等待健康检查就绪
-./start-web.sh --status         # 查看后台服务状态与健康检查
-./start-web.sh --stop           # 停止后台服务
-./start-web.sh --port 8766      # 指定端口
-```
+- 若本机已有现成 Python 3.12 环境，也可通过 `CIPHER_AGENT_PYTHON=/path/to/python3.12 ./start-web.sh`（Windows 下为 `$env:CIPHER_AGENT_PYTHON="..."`）显式指定解释器。
 
 启动后浏览器打开 **`http://127.0.0.1:8765`**。
 
@@ -182,7 +199,9 @@ OPENBLAS_NUM_THREADS=1 .venv/bin/cipher-agent web --root runs --host 127.0.0.1 -
 
 | 现象 | 原因与处理 |
 |---|---|
-| 宿主机运行 `./start-web.sh` 报找不到 `.venv/bin/python` | 容器内 `.venv` 软链指向 `/home/node/...`；在宿主机执行 `./start-web.sh --setup-host`（需训练加 `--with-torch`）或传 `CIPHER_AGENT_PYTHON=/path/to/python3.12 ./start-web.sh`。 |
+| 宿主机首次安装下载较慢或无法直连 PyPI | Linux 加 `--mirror tuna`（或 `--mirror aliyun`）；Windows 执行 `.\start-web.ps1 -Mirror tuna`；也可设置 `UV_PYTHON_INSTALL_MIRROR` 加速独立 Python 3.12 下载。 |
+| Windows 双击 `start-web.bat` 提示 PowerShell 执行策略受限 | `start-web.bat` 已内置 `-ExecutionPolicy Bypass`；若直接运行 `.ps1` 被拦截，改用双击 `start-web.bat` 或执行 `powershell -ExecutionPolicy Bypass -File .\start-web.ps1`。 |
+| 宿主机运行 `./start-web.sh` 报找不到 `.venv/bin/python` | 容器内 `.venv` 软链指向容器路径；在宿主机直接运行 `./start-web.sh` 会自动建 `.venv-host/`，必要时可执行 `./start-web.sh --reinstall-host` 或传 `CIPHER_AGENT_PYTHON`。 |
 | 提交任务返回 `409 Conflict` | 当前已有活跃分析任务在运行（单卡并发锁保护），或 `run_id` 已存在（产物不可覆盖规则）；等待当前任务结束或更换新的 `run_id`。 |
 | 容器内运行提示 `OpenBLAS pthread_create failed` | 共享容器线程上限较低；`start-web.sh` 已默认设置 `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1`，手工跑 CLI/pytest 时同样加该环境变量即可。 |
 | 任务停在 `approval_extraction` 门禁 | 预算开启了 `require_human_approval=true` 或论文未提供 KAT（`UNVERIFIED_NO_KAT`）；在 Web 实时监控页点击审批按钮或执行 `cipher-agent resume --approve`。 |

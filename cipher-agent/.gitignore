@@ -1,5 +1,7 @@
 .venv/
 .venv-host/
+.venv-win/
+.tools/
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -13,3 +15,4 @@ frontend/.vite/
 .web_staging/
 .web-server.pid
 .web-server.log
+.web-server.err.log

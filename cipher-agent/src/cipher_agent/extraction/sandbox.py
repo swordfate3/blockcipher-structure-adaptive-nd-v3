@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -217,9 +218,13 @@ from __future__ import annotations
 import importlib.util
 import json
 import math
-import resource
 import sys
 from pathlib import Path
+
+try:
+    import resource as _resource
+except ImportError:
+    _resource = None
 
 _numpy_site = sys.argv[6] if len(sys.argv) > 6 else ""
 if _numpy_site and _numpy_site not in sys.path:
@@ -229,16 +234,21 @@ import numpy as np
 
 
 def _apply_limits(cpu_sec: float, mem_mb: int, memory: bool) -> None:
+    if _resource is None:
+        return
     try:
         cpu = max(1, int(math.ceil(cpu_sec)))
-        resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu + 1))
-    except (ValueError, OSError):
+        _resource.setrlimit(_resource.RLIMIT_CPU, (cpu, cpu + 1))
+    except (AttributeError, ValueError, OSError):
         pass
     if memory:
         limit = mem_mb * 1024 * 1024
-        for res in (resource.RLIMIT_AS, resource.RLIMIT_DATA):
+        for attr in ("RLIMIT_AS", "RLIMIT_DATA"):
+            res = getattr(_resource, attr, None)
+            if res is None:
+                continue
             try:
-                resource.setrlimit(res, (limit, limit))
+                _resource.setrlimit(res, (limit, limit))
             except (ValueError, OSError):
                 pass
 
@@ -493,6 +503,37 @@ def _resolve_numpy_site_dir() -> str:
     return ""
 
 
+def _build_sandbox_env(
+    tmp_dir: Path,
+    *,
+    is_windows: bool | None = None,
+    base_env: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Build a minimal isolated environment compatible with Linux and Windows."""
+    source = os.environ if base_env is None else base_env
+    windows = (os.name == "nt") if is_windows is None else is_windows
+    default_path = "" if windows else "/usr/bin:/bin"
+    env: dict[str, str] = {
+        "PATH": source.get("PATH", default_path),
+        "HOME": str(tmp_dir),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONHASHSEED": "0",
+        "OPENBLAS_NUM_THREADS": "1",
+        "OMP_NUM_THREADS": "1",
+        "MKL_NUM_THREADS": "1",
+        "NUMEXPR_NUM_THREADS": "1",
+    }
+    if windows:
+        for key in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT"):
+            val = source.get(key)
+            if val:
+                env[key] = val
+        env["TEMP"] = str(tmp_dir)
+        env["TMP"] = str(tmp_dir)
+        env["USERPROFILE"] = str(tmp_dir)
+    return env
+
+
 def _failed_report(
     *,
     code_sha256: str,
@@ -560,16 +601,7 @@ def verify_cipher_code(
         runner_path.write_text(_RUNNER_SCRIPT, encoding="utf-8")
         result_path = tmp_dir / "result.json"
 
-        env = {
-            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-            "HOME": str(tmp_dir),
-            "PYTHONDONTWRITEBYTECODE": "1",
-            "PYTHONHASHSEED": "0",
-            "OPENBLAS_NUM_THREADS": "1",
-            "OMP_NUM_THREADS": "1",
-            "MKL_NUM_THREADS": "1",
-            "NUMEXPR_NUM_THREADS": "1",
-        }
+        env = _build_sandbox_env(tmp_dir)
 
         numpy_site_dir = _resolve_numpy_site_dir()
         try:

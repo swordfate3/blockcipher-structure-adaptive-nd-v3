@@ -106,9 +106,37 @@ def sanitize_upload_filename(
     return name
 
 
+def _pid_alive_windows(pid: int) -> bool:
+    """Check whether a Windows PID is still active via kernel32."""
+    import ctypes
+
+    process_query_limited_info = 0x1000
+    still_active = 259
+    error_access_denied = 5
+
+    windll = getattr(ctypes, "windll", None)
+    if windll is None:
+        return False
+    kernel32 = windll.kernel32
+    handle = kernel32.OpenProcess(process_query_limited_info, False, int(pid))
+    if not handle:
+        err = kernel32.GetLastError()
+        return bool(err == error_access_denied)
+    try:
+        exit_code = ctypes.c_ulong(0)
+        ok = kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code))
+        if not ok:
+            return False
+        return int(exit_code.value) == still_active
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def _pid_alive(pid: int) -> bool:
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
         return False
+    if os.name == "nt":
+        return _pid_alive_windows(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -791,7 +819,11 @@ class JobManager:
                 handle.write(payload)
                 handle.flush()
                 os.fsync(handle.fileno())
-            os.chmod(tmp_path, 0o600)
+            if os.name != "nt":
+                try:
+                    os.chmod(tmp_path, 0o600)
+                except OSError:
+                    pass
             os.replace(tmp_path, self.lock_file)
         except BaseException:
             self._remove_path(tmp_path)
