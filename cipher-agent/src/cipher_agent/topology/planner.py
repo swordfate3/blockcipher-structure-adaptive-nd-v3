@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 
-from cipher_agent.llm.client import GuardedLLMClient
 from cipher_agent.schemas.cipher_spec import VerifiedCipherArtifact
 from cipher_agent.schemas.representation import (
     RepresentationKind,
@@ -12,6 +12,9 @@ from cipher_agent.schemas.representation import (
     StopBoundaryKind,
     TopologyDiagnosis,
 )
+
+if TYPE_CHECKING:
+    from cipher_agent.llm.client import GuardedLLMClient
 from cipher_agent.topology.derived_check import (
     detect_arx_keyless_word_unmix,
     detect_feistel_round_diff,
