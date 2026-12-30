@@ -8,10 +8,13 @@ export interface PendingInterrupt {
   payload: Record<string, unknown>;
 }
 
+export type AnalysisScope = "both" | "innovation1" | "innovation2";
+
 export interface RunSummary {
   run_id: string;
   status: string;
   cipher_name: string | null;
+  analysis_scope?: AnalysisScope;
   attempts_count: number;
   has_innovation1: boolean;
   has_innovation2: boolean;
@@ -23,6 +26,7 @@ export interface RunSummary {
 
 export interface BudgetPolicy {
   execution_mode: string;
+  analysis_scope?: AnalysisScope;
   device: string;
   max_llm_calls: number;
   max_kat_repair_attempts: number;

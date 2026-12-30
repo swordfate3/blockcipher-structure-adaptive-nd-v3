@@ -99,6 +99,7 @@ class RunSummary(BaseModel):
     run_id: str
     status: str
     cipher_name: str | None = None
+    analysis_scope: str = "both"
     attempts_count: int = 0
     has_innovation1: bool = False
     has_innovation2: bool = False

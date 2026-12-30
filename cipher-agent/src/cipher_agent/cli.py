@@ -98,6 +98,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Optional OpenAI wire protocol (completions or responses)",
     )
     analyze_parser.add_argument(
+        "--scope",
+        choices=("both", "innovation1", "innovation2"),
+        default=None,
+        help="Optional analysis scope override (both, innovation1, or innovation2)",
+    )
+    analyze_parser.add_argument(
         "--thinking-level",
         choices=("off", "minimal", "low", "medium", "high", "xhigh", "max"),
         default=None,
@@ -263,6 +269,12 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
     from cipher_agent.storage.run_store import RunStore
 
     budget = _load_budget(Path(str(args.budget)))
+    if args.scope is not None:
+        from cipher_agent.schemas.experiment import BudgetPolicy
+
+        budget = BudgetPolicy.model_validate(
+            {**budget.model_dump(), "analysis_scope": str(args.scope)}
+        )
     input_path = Path(str(args.input))
     if not input_path.is_file():
         raise FileNotFoundError(f"input file not found: {input_path}")

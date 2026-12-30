@@ -266,27 +266,31 @@ export default function Sidebar({
                   {run.cipher_name ?? "未识别算法 / 未完成抽取"}
                 </div>
                 <div className="run-meta">
-                  <span className="meta-chip">attempts × {run.attempts_count}</span>
-                  <span
-                    className={`meta-chip ${run.manifest_valid ? "good" : "bad"}`}
-                    title={run.manifest_valid ? "Manifest SHA-256 校验通过" : "Manifest 校验未通过或缺失"}
-                  >
-                    {run.manifest_valid ? (
-                      <ShieldCheck size={12} />
-                    ) : (
-                      <ShieldAlert size={12} />
-                    )}
-                    {run.manifest_valid ? "SHA 校验通过" : "SHA 未通过"}
+                  <span className="meta-chip">
+                    {run.analysis_scope === "innovation1"
+                      ? "仅创新1"
+                      : run.analysis_scope === "innovation2"
+                        ? "仅创新2"
+                        : "创新1+2"}
                   </span>
                   {run.has_innovation1 ? (
-                    <span className="meta-chip">Inn1</span>
+                    <span className="meta-chip good">图1</span>
                   ) : null}
                   {run.has_innovation2 ? (
-                    <span className="meta-chip">Inn2</span>
+                    <span className="meta-chip good">图2</span>
                   ) : null}
                   {run.interrupted && run.pending_gate ? (
-                    <span className="meta-chip bad">{run.pending_gate}</span>
+                    <span className="meta-chip bad">待审批</span>
                   ) : null}
+                  {!run.manifest_valid ? (
+                    <span className="meta-chip bad" title="Manifest 校验未通过或缺失">
+                      <ShieldAlert size={11} />
+                    </span>
+                  ) : (
+                    <span className="meta-chip good" title="Manifest SHA-256 校验通过">
+                      <ShieldCheck size={11} />
+                    </span>
+                  )}
                 </div>
               </button>
             );

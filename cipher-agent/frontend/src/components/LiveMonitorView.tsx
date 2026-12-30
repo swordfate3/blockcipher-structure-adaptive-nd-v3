@@ -989,53 +989,56 @@ export default function LiveMonitorView({
       ) : null}
 
       {detail ? (
-        <div className="card" style={{ padding: "12px 20px" }}>
+        <div className="card" style={{ padding: "12px 18px" }}>
           <div className="stats-grid" style={{ marginBottom: 0 }}>
             <div className="stat-card">
-              <div className="stat-label">运行状态</div>
+              <div className="stat-label">输入密码算法</div>
+              <div className="stat-value small mono">
+                {detail.verified_cipher?.spec?.name ?? "等待抽取…"}
+              </div>
+              <div className="stat-sub mono">
+                {detail.verified_cipher?.spec
+                  ? `${detail.verified_cipher.spec.family} · ${detail.verified_cipher.spec.block_bits}b / ${detail.verified_cipher.spec.total_rounds} 轮`
+                  : "抽取完成后自动展示"}
+              </div>
+            </div>
+            <div className="stat-card">
+              <div className="stat-label">选定末轮表示结构</div>
+              <div className="stat-value small mono">
+                {detail.topology_diagnosis?.selected_representation ?? "等待诊断…"}
+              </div>
+              <div className="stat-sub mono">
+                {detail.topology_diagnosis?.detected_word_grid
+                  ? `网格 ${detail.topology_diagnosis.detected_word_grid.join("×")}`
+                  : detail.topology_diagnosis?.stop_boundary ?? "末轮耦合分析"}
+              </div>
+            </div>
+            <div className="stat-card">
+              <div className="stat-label">运行范围与设备</div>
+              <div className="stat-value small">
+                {detail.budget?.analysis_scope === "innovation1"
+                  ? "仅运行创新 1"
+                  : detail.budget?.analysis_scope === "innovation2"
+                    ? "仅运行创新 2"
+                    : "创新 1 + 创新 2"}
+              </div>
+              <div className="stat-sub mono">
+                {detail.budget
+                  ? `${detail.budget.execution_mode} · ${detail.budget.device}`
+                  : "—"}
+              </div>
+            </div>
+            <div className="stat-card">
+              <div className="stat-label">当前状态</div>
               <div className="stat-value small">
                 <span className={statusToneClass(currentStatus)}>
                   {statusMeta.label}
                 </span>
               </div>
               <div className="stat-sub">
-                active_process={String(activeProcess)}
-              </div>
-            </div>
-            <div className="stat-card">
-              <div className="stat-label">Attempts 历史</div>
-              <div className="stat-value small">
-                {detail.attempts.length > 0 ? detail.attempts.join(" / ") : "—"}
-              </div>
-              <div className="stat-sub">
-                selected={detail.selected_attempt ?? "run 根目录"}
-              </div>
-            </div>
-            <div className="stat-card">
-              <div className="stat-label">Manifest SHA-256</div>
-              <div className="stat-value small">
-                <span
-                  className={`tag ${detail.manifest_valid ? "ok" : "warn"}`}
-                >
-                  {detail.manifest_valid ? "校验通过" : "未通过 / 未生成"}
-                </span>
-              </div>
-              <div className="stat-sub">
-                可下载产物 {detail.report_files.length} 个
-              </div>
-            </div>
-            <div className="stat-card">
-              <div className="stat-label">待审批门禁</div>
-              <div className="stat-value small">
-                {pendingInterrupt ? (
-                  <span className="tag warn">{pendingInterrupt.gate}</span>
-                ) : (
-                  <span className="tag">无</span>
-                )}
-              </div>
-              <div className="stat-sub">
-                事件 {events.length} 条 · 预算{" "}
-                {detail.budget ? detail.budget.execution_mode : "—"}
+                {pendingInterrupt
+                  ? `待审批：${pendingInterrupt.gate}`
+                  : `已记录 ${events.length} 条事件`}
               </div>
             </div>
           </div>

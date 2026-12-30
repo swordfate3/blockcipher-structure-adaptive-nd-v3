@@ -139,9 +139,17 @@ function accumulate(events: TraceEvent[]): TraceAccumulator {
       case "innovation1_reused":
         acc.done.add("run_innovation1");
         break;
+      case "innovation1_skipped":
+        acc.done.add("run_innovation1");
+        acc.skipped.add("run_innovation1");
+        break;
       case "innovation2_completed":
       case "innovation2_reused":
         acc.done.add("run_innovation2");
+        break;
+      case "innovation2_skipped":
+        acc.done.add("run_innovation2");
+        acc.skipped.add("run_innovation2");
         break;
       case "budget_stopped": {
         const target: PipelineNodeId = node ?? "run_innovation1";
@@ -242,7 +250,14 @@ export function computePipeline(
       note = "等待人工审批";
     } else if (acc.done.has(node.id)) {
       state = acc.skipped.has(node.id) ? "skipped" : "done";
-      note = acc.skipped.has(node.id) ? "无需审批，已跳过" : "已完成";
+      if (acc.skipped.has(node.id)) {
+        note =
+          node.id === "run_innovation1" || node.id === "run_innovation2"
+            ? "按所选范围跳过"
+            : "无需审批，已跳过";
+      } else {
+        note = "已完成";
+      }
     } else if (waitingIndex >= 0 && index < waitingIndex) {
       state = "done";
       note = "已完成";

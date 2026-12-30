@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import type {
+  AnalysisScope,
   BudgetPolicy,
   CheckResponse,
   HealthResponse,
@@ -59,10 +60,32 @@ const HEX_RE = /^(0[xX])?[0-9a-fA-F]+$/;
 
 const PRESET_ORDER = ["smoke", "screen", "formal"];
 const PRESET_LABELS: Record<string, { title: string; desc: string }> = {
-  smoke: { title: "快速冒烟", desc: "demo_fast 演示参数" },
-  screen: { title: "筛选扫描", desc: "screen 中等预算" },
-  formal: { title: "正式拟合", desc: "formal 完整预算" },
+  smoke: { title: "快速体验", desc: "轻量预算（1~2 分钟）" },
+  screen: { title: "中等筛选", desc: "平衡精度与耗时" },
+  formal: { title: "正式实验", desc: "完整高样本预算" },
 };
+
+const SCOPE_OPTIONS: ReadonlyArray<{
+  key: AnalysisScope;
+  title: string;
+  desc: string;
+}> = [
+  {
+    key: "both",
+    title: "创新 1 + 创新 2",
+    desc: "末轮结构表示对比 + 边界逆剥离全流程",
+  },
+  {
+    key: "innovation1",
+    title: "仅运行创新 1",
+    desc: "识别末轮结构、自动选表示、输出准确率曲线",
+  },
+  {
+    key: "innovation2",
+    title: "仅运行创新 2",
+    desc: "逐轮前沿扫描、定位近随机轮与逆剥离融合",
+  },
+];
 
 function makeDefaultRunId(): string {
   const d = new Date();
@@ -125,6 +148,7 @@ export default function NewRunView({
   const [epochs, setEpochs] = useState("2");
   const [rounds, setRounds] = useState("");
   const [inputDiff, setInputDiff] = useState("");
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const [checkLoading, setCheckLoading] = useState(false);
   const [checkResult, setCheckResult] = useState<CheckResponse | null>(null);
@@ -171,6 +195,7 @@ export default function NewRunView({
       }
       const next: BudgetPolicy = {
         ...raw,
+        analysis_scope: budget?.analysis_scope ?? raw.analysis_scope ?? "both",
         device: nextDevice,
       };
       setPresetName(name);
@@ -184,7 +209,7 @@ export default function NewRunView({
       setLaunchError(null);
       setFormError(null);
     },
-    [health],
+    [health, budget?.analysis_scope],
   );
 
   const presetNames = useMemo(() => {
@@ -591,17 +616,16 @@ export default function NewRunView({
           </div>
         </section>
 
-        {/* Budget & parameters */}
+        {/* Analysis scope, compute device & budget */}
         <section className="card">
           <div className="card-title-row">
             <div>
               <div className="card-title">
                 <ShieldCheck size={16} className="icon" />
-                预算预设与参数
+                运行范围、设备与预算
               </div>
               <div className="card-sub">
-                预设数值来自后端 <code>/api/v1/presets</code>
-                ，可在表单内微调后随请求提交。
+                选择要运行的创新模块与计算设备，详细参数默认折叠。
               </div>
             </div>
           </div>
@@ -620,7 +644,86 @@ export default function NewRunView({
           ) : (
             <div className="form-stack">
               <div className="field">
-                <label className="field-label">预算预设</label>
+                <label className="field-label">分析模块选择</label>
+                <div className="preset-grid">
+                  {SCOPE_OPTIONS.map((opt) => {
+                    const currentScope = budget.analysis_scope ?? "both";
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        className={`preset-card ${
+                          currentScope === opt.key ? "active" : ""
+                        }`}
+                        onClick={() => patchBudget({ analysis_scope: opt.key })}
+                      >
+                        <div className="preset-head">
+                          <span>{opt.title}</span>
+                        </div>
+                        <div className="preset-meta">{opt.desc}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="compute-banner">
+                <div className="compute-banner-info">
+                  <div className="compute-banner-title">
+                    <Cpu size={14} />
+                    <span>本机计算设备</span>
+                  </div>
+                  <div className="compute-banner-meta mono">
+                    CPU: {health?.cpu_name || "已检测"}
+                    {health?.cpu_count ? ` (${health.cpu_count} 核)` : ""}
+                    {" · "}
+                    GPU:{" "}
+                    {health?.gpu_hardware_detected
+                      ? `${health.gpu_name || "NVIDIA GPU"}${
+                          health.gpu_memory_mib
+                            ? ` (${health.gpu_memory_mib} MiB)`
+                            : ""
+                        }`
+                      : "未检测到"}
+                  </div>
+                  {health?.gpu_hardware_detected && !health.cuda_available && (
+                    <div className="compute-banner-hint">
+                      检测到 NVIDIA GPU，当前为
+                      {health.torch_installed ? " CPU 版 PyTorch" : "无 PyTorch 模式"}
+                      ；如需启用 GPU 请运行切换脚本（Windows 双击{" "}
+                      <code>switch-gpu-cpu.bat</code> / Linux{" "}
+                      <code>./start-web.sh --switch-device</code>）。
+                    </div>
+                  )}
+                </div>
+                {health?.cuda_available ? (
+                  <div className="compute-toggle" role="group" aria-label="选择 GPU 或 CPU">
+                    <button
+                      type="button"
+                      className={`compute-toggle-btn ${
+                        budget.device.startsWith("cuda") ? "active" : ""
+                      }`}
+                      onClick={() => patchBudget({ device: "cuda:0" })}
+                    >
+                      使用 GPU
+                    </button>
+                    <button
+                      type="button"
+                      className={`compute-toggle-btn ${
+                        budget.device === "cpu" ? "active" : ""
+                      }`}
+                      onClick={() => patchBudget({ device: "cpu" })}
+                    >
+                      仅使用 CPU
+                    </button>
+                  </div>
+                ) : (
+                  <span className="tag">仅 CPU</span>
+                )}
+              </div>
+
+              <div className="field">
+                <label className="field-label">预算档位</label>
                 <div className="preset-grid">
                   {presetNames.map((name) => {
                     const preset = presets?.[name];
@@ -642,10 +745,7 @@ export default function NewRunView({
                         <div className="preset-meta">
                           {label.desc}
                           <br />
-                          mode={preset?.execution_mode ?? "—"} · dev=
-                          {preset?.device ?? "—"}
-                          <br />
-                          epochs={preset?.epochs ?? "—"} · train=
+                          epochs={preset?.epochs ?? "—"} · samples=
                           {preset?.train_samples ?? "—"}
                         </div>
                       </button>
@@ -654,219 +754,179 @@ export default function NewRunView({
                 </div>
               </div>
 
-              <div className="compute-banner">
-                <div className="compute-banner-info">
-                  <div className="compute-banner-title">
-                    <Cpu size={14} />
-                    <span>本机硬件检测与计算设备选择</span>
-                  </div>
-                  <div className="compute-banner-meta mono">
-                    CPU: {health?.cpu_name || "已检测"}
-                    {health?.cpu_count ? ` (${health.cpu_count} 核)` : ""}
-                    {" · "}
-                    GPU:{" "}
-                    {health?.gpu_hardware_detected
-                      ? `${health.gpu_name || "NVIDIA GPU"}${
-                          health.gpu_memory_mib
-                            ? ` (${health.gpu_memory_mib} MiB)`
-                            : ""
-                        }`
-                      : "未检测到 NVIDIA GPU"}
-                  </div>
-                  {health?.gpu_hardware_detected && !health.cuda_available && (
-                    <div className="compute-banner-hint">
-                      检测到 NVIDIA GPU，但当前环境未启用 CUDA PyTorch（
-                      {health.torch_installed ? "当前为 CPU 版 PyTorch" : "未安装 PyTorch"}
-                      ）；如需使用 GPU，请在启动脚本中执行切换（Windows 双击{" "}
-                      <code>switch-gpu-cpu.bat</code> 或 Linux 运行{" "}
-                      <code>./start-web.sh --switch-device</code>）。
+              <div className="advanced-toggle-row">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setAdvancedOpen((prev) => !prev)}
+                >
+                  {advancedOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                  {advancedOpen ? "收起高级参数" : "高级参数微调（轮次 / 差分 / 样本 / 门禁）"}
+                </button>
+                <span className="field-hint mono">
+                  device={budget.device} · epochs={epochs} · train={trainSamples}
+                  {rounds ? ` · r=${rounds}` : ""}
+                </span>
+              </div>
+
+              {advancedOpen ? (
+                <div className="advanced-panel">
+                  <div className="input-row">
+                    <div className="field">
+                      <label className="field-label" htmlFor="device-select">
+                        设备 device
+                      </label>
+                      <select
+                        id="device-select"
+                        className="select mono"
+                        value={budget.device}
+                        onChange={(event) =>
+                          patchBudget({ device: event.target.value })
+                        }
+                      >
+                        <option value="cpu">cpu</option>
+                        <option
+                          value="cuda:0"
+                          disabled={health !== null && !health.cuda_available}
+                        >
+                          cuda:0
+                          {health !== null && !health.cuda_available
+                            ? "（当前不可用）"
+                            : ""}
+                        </option>
+                        <option
+                          value="cuda"
+                          disabled={health !== null && !health.cuda_available}
+                        >
+                          cuda
+                          {health !== null && !health.cuda_available
+                            ? "（当前不可用）"
+                            : ""}
+                        </option>
+                      </select>
                     </div>
-                  )}
-                </div>
-                {health?.cuda_available ? (
-                  <div className="compute-toggle" role="group" aria-label="选择 GPU 或 CPU">
-                    <button
-                      type="button"
-                      className={`compute-toggle-btn ${
-                        budget.device.startsWith("cuda") ? "active" : ""
-                      }`}
-                      onClick={() => patchBudget({ device: "cuda:0" })}
-                    >
-                      使用 GPU ({health.gpu_name ? "CUDA" : "cuda:0"})
-                    </button>
-                    <button
-                      type="button"
-                      className={`compute-toggle-btn ${
-                        budget.device === "cpu" ? "active" : ""
-                      }`}
-                      onClick={() => patchBudget({ device: "cpu" })}
-                    >
-                      仅使用 CPU
-                    </button>
+                    <div className="field">
+                      <label className="field-label" htmlFor="epochs-input">
+                        训练 epochs
+                      </label>
+                      <input
+                        id="epochs-input"
+                        className="input mono"
+                        type="number"
+                        min={1}
+                        value={epochs}
+                        onChange={(event) => setEpochs(event.target.value)}
+                      />
+                    </div>
                   </div>
-                ) : (
-                  <span className="tag">仅 CPU 可用</span>
-                )}
-              </div>
 
-              <div className="input-row">
-                <div className="field">
-                  <label className="field-label" htmlFor="device-select">
-                    设备 device
-                  </label>
-                  <select
-                    id="device-select"
-                    className="select mono"
-                    value={budget.device}
-                    onChange={(event) =>
-                      patchBudget({ device: event.target.value })
-                    }
-                  >
-                    <option value="cpu">cpu</option>
-                    <option
-                      value="cuda:0"
-                      disabled={health !== null && !health.cuda_available}
-                    >
-                      cuda:0
-                      {health !== null && !health.cuda_available
-                        ? "（当前不可用）"
-                        : ""}
-                    </option>
-                    <option
-                      value="cuda"
-                      disabled={health !== null && !health.cuda_available}
-                    >
-                      cuda
-                      {health !== null && !health.cuda_available
-                        ? "（当前不可用）"
-                        : ""}
-                    </option>
-                  </select>
-                </div>
-                <div className="field">
-                  <label className="field-label" htmlFor="epochs-input">
-                    训练 epochs
-                  </label>
-                  <input
-                    id="epochs-input"
-                    className="input mono"
-                    type="number"
-                    min={1}
-                    value={epochs}
-                    onChange={(event) => setEpochs(event.target.value)}
-                  />
-                </div>
-              </div>
+                  <div className="input-row">
+                    <div className="field">
+                      <label className="field-label" htmlFor="train-input">
+                        训练样本数
+                      </label>
+                      <input
+                        id="train-input"
+                        className="input mono"
+                        type="number"
+                        min={1}
+                        value={trainSamples}
+                        onChange={(event) => setTrainSamples(event.target.value)}
+                      />
+                    </div>
+                    <div className="field">
+                      <label className="field-label" htmlFor="dev-input">
+                        验证样本数
+                      </label>
+                      <input
+                        id="dev-input"
+                        className="input mono"
+                        type="number"
+                        min={1}
+                        value={devSamples}
+                        onChange={(event) => setDevSamples(event.target.value)}
+                      />
+                    </div>
+                    <div className="field">
+                      <label className="field-label" htmlFor="test-input">
+                        测试样本数
+                      </label>
+                      <input
+                        id="test-input"
+                        className="input mono"
+                        type="number"
+                        min={1}
+                        value={testSamples}
+                        onChange={(event) => setTestSamples(event.target.value)}
+                      />
+                    </div>
+                  </div>
 
-              <div className="input-row">
-                <div className="field">
-                  <label className="field-label" htmlFor="train-input">
-                    训练样本数
-                  </label>
-                  <input
-                    id="train-input"
-                    className="input mono"
-                    type="number"
-                    min={1}
-                    value={trainSamples}
-                    onChange={(event) => setTrainSamples(event.target.value)}
-                  />
-                </div>
-                <div className="field">
-                  <label className="field-label" htmlFor="dev-input">
-                    验证样本数
-                  </label>
-                  <input
-                    id="dev-input"
-                    className="input mono"
-                    type="number"
-                    min={1}
-                    value={devSamples}
-                    onChange={(event) => setDevSamples(event.target.value)}
-                  />
-                </div>
-                <div className="field">
-                  <label className="field-label" htmlFor="test-input">
-                    测试样本数
-                  </label>
-                  <input
-                    id="test-input"
-                    className="input mono"
-                    type="number"
-                    min={1}
-                    value={testSamples}
-                    onChange={(event) => setTestSamples(event.target.value)}
-                  />
-                </div>
-              </div>
+                  <div className="input-row">
+                    <div className="field">
+                      <label className="field-label" htmlFor="rounds-input">
+                        目标轮次 <span className="opt">--rounds 可选</span>
+                      </label>
+                      <input
+                        id="rounds-input"
+                        className="input mono"
+                        type="number"
+                        min={1}
+                        placeholder="自动检测"
+                        value={rounds}
+                        onChange={(event) => setRounds(event.target.value)}
+                      />
+                    </div>
+                    <div className="field">
+                      <label className="field-label" htmlFor="diff-input">
+                        输入差分 <span className="opt">--input-diff 可选</span>
+                      </label>
+                      <input
+                        id="diff-input"
+                        className="input mono"
+                        placeholder="留空自动探测"
+                        value={inputDiff}
+                        onChange={(event) => setInputDiff(event.target.value)}
+                        spellCheck={false}
+                      />
+                    </div>
+                  </div>
 
-              <div className="input-row">
-                <div className="field">
-                  <label className="field-label" htmlFor="rounds-input">
-                    目标轮次 <span className="opt">--rounds 可选</span>
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={budget.include_mlp_control}
+                      onChange={(event) =>
+                        patchBudget({ include_mlp_control: event.target.checked })
+                      }
+                    />
+                    <span>
+                      <span className="cb-title">包含 MLP 对照臂</span>
+                      <span className="cb-hint" style={{ display: "block" }}>
+                        在创新 1 中额外训练 MLP 对照臂。
+                      </span>
+                    </span>
                   </label>
-                  <input
-                    id="rounds-input"
-                    className="input mono"
-                    type="number"
-                    min={1}
-                    placeholder="自动检测"
-                    value={rounds}
-                    onChange={(event) => setRounds(event.target.value)}
-                  />
-                </div>
-                <div className="field">
-                  <label className="field-label" htmlFor="diff-input">
-                    输入差分 <span className="opt">--input-diff 可选</span>
+
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={budget.require_human_approval}
+                      onChange={(event) =>
+                        patchBudget({
+                          require_human_approval: event.target.checked,
+                        })
+                      }
+                    />
+                    <span>
+                      <span className="cb-title">开启双人工门禁审批</span>
+                      <span className="cb-hint" style={{ display: "block" }}>
+                        在抽取后与训练前暂停等待人工确认（不勾选则全自动运行）。
+                      </span>
+                    </span>
                   </label>
-                  <input
-                    id="diff-input"
-                    className="input mono"
-                    placeholder="例如 0000008080000000"
-                    value={inputDiff}
-                    onChange={(event) => setInputDiff(event.target.value)}
-                    spellCheck={false}
-                  />
                 </div>
-              </div>
-
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={budget.include_mlp_control}
-                  onChange={(event) =>
-                    patchBudget({ include_mlp_control: event.target.checked })
-                  }
-                />
-                <span>
-                  <span className="cb-title">包含 MLP 对照臂</span>
-                  <span className="cb-hint" style={{ display: "block" }}>
-                    include_mlp_control：在创新 1 中额外训练 MLP
-                    对照以比较表示增益是否来自骨干架构。
-                  </span>
-                </span>
-              </label>
-
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={budget.require_human_approval}
-                  onChange={(event) =>
-                    patchBudget({
-                      require_human_approval: event.target.checked,
-                    })
-                  }
-                />
-                <span>
-                  <span className="cb-title">开启双人工门禁审批</span>
-                  <span className="cb-hint" style={{ display: "block" }}>
-                    require_human_approval：在{" "}
-                    <code>approval_extraction</code> 与{" "}
-                    <code>approval_training</code>{" "}
-                    两个节点暂停等待人工放行（未勾选时自动放行）。
-                  </span>
-                </span>
-              </label>
+              ) : null}
             </div>
           )}
         </section>

@@ -452,6 +452,16 @@ def approval_training(state: AnalysisState, ctx: WorkflowContext) -> dict[str, A
 def run_innovation1(state: AnalysisState, ctx: WorkflowContext) -> dict[str, Any]:
     """Reuse or execute the Innovation 1 representation comparison experiment."""
 
+    if ctx.budget.analysis_scope == "innovation2":
+        event_skip: dict[str, Any] = {
+            "event": "innovation1_skipped",
+            "node": "run_innovation1",
+            "run_id": state.get("run_id", ""),
+            "reason": "analysis_scope=innovation2",
+        }
+        events = _append_event(state, ctx, event_skip)
+        return _guard_update({"events": events})
+
     if ctx.store.has_completed_step("innovation1_result.json"):
         payload = ctx.store.load_step_json("innovation1_result.json")
         if payload is not None:
@@ -567,6 +577,16 @@ def _select_best_representation(
 def run_innovation2(state: AnalysisState, ctx: WorkflowContext) -> dict[str, Any]:
     """Reuse or execute the Innovation 2 frontier scan, peeling and fusion."""
 
+    if ctx.budget.analysis_scope == "innovation1":
+        event_skip: dict[str, Any] = {
+            "event": "innovation2_skipped",
+            "node": "run_innovation2",
+            "run_id": state.get("run_id", ""),
+            "reason": "analysis_scope=innovation1",
+        }
+        events = _append_event(state, ctx, event_skip)
+        return _guard_update({"events": events})
+
     if ctx.store.has_completed_step("innovation2_result.json"):
         payload = ctx.store.load_step_json("innovation2_result.json")
         if payload is not None:
@@ -605,7 +625,16 @@ def run_innovation2(state: AnalysisState, ctx: WorkflowContext) -> dict[str, Any
             if i1_raw is not None:
                 input_diff = Innovation1Result.model_validate(i1_raw).input_diff_hex
         if input_diff is None:
-            raise RuntimeError("missing input difference for Innovation 2")
+            input_diff = artifact.spec.recommended_input_diff_hex
+        if input_diff is None:
+            from cipher_agent.innovation1.data import (
+                load_cipher_module_from_path,
+                probe_best_input_diff,
+            )
+
+            with _no_bytecode():
+                cipher_module = load_cipher_module_from_path(Path(artifact.module_path))
+                input_diff = probe_best_input_diff(cipher_module, artifact.spec)
         best_rep = _select_best_representation(diagnosis, state)
         with _no_bytecode():
             result = ctx.backend.run_innovation2(
@@ -655,6 +684,7 @@ def run_innovation2(state: AnalysisState, ctx: WorkflowContext) -> dict[str, Any
     return _guard_update(
         {
             "innovation2_result": payload,
+            "input_diff_hex": input_diff,
             "events": events,
         }
     )

@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from cipher_agent.schemas.cipher_spec import validate_hex_string
 
 ExecutionMode = Literal["demo_fast", "screen", "formal"]
+AnalysisScope = Literal["both", "innovation1", "innovation2"]
 PeelerKind = Literal["arx_carry_lstm", "spn_group_lstm", "generic_bit_bilstm"]
 
 
@@ -14,6 +15,7 @@ class BudgetPolicy(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     execution_mode: ExecutionMode = "demo_fast"
+    analysis_scope: AnalysisScope = "both"
     device: str = Field(default="cpu", min_length=1)
     max_llm_calls: int = Field(default=20, ge=0)
     max_kat_repair_attempts: int = Field(default=3, ge=0)

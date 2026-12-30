@@ -604,6 +604,14 @@ def _summarize_run(
     status = _derive_status(
         events, pending_interrupt=pending, active_process=active_process
     )
+    budget, _ = _load_tracked_json(run_dir, None, "budget.json")
+    raw_scope = budget.get("analysis_scope") if isinstance(budget, dict) else None
+    analysis_scope = (
+        raw_scope
+        if isinstance(raw_scope, str)
+        and raw_scope in {"both", "innovation1", "innovation2"}
+        else "both"
+    )
     verified, _ = _load_tracked_json(run_dir, None, "verified_cipher.json")
     innovation1, _ = _load_tracked_json(run_dir, None, "innovation1_result.json")
     innovation2, _ = _load_tracked_json(run_dir, None, "innovation2_result.json")
@@ -611,6 +619,7 @@ def _summarize_run(
         run_id=run_id,
         status=status,
         cipher_name=_cipher_name(verified),
+        analysis_scope=analysis_scope,
         attempts_count=len(attempts),
         has_innovation1=innovation1 is not None,
         has_innovation2=innovation2 is not None,

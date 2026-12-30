@@ -563,3 +563,91 @@ def test_e2e_budget_stop_routes_to_report_with_stopped_budget_status(
     assert (attempt_dir / "report" / "report.md").is_file()
     assert (attempt_dir / "report" / "report.html").is_file()
     assert store.verify_manifest() is True
+
+
+def test_e2e_analysis_scope_innovation1_only(tmp_path: Path) -> None:
+    from cipher_agent.web import reader as web_reader
+
+    torch.manual_seed(20261225)
+    input_path = _write_input(tmp_path)
+    budget = _tiny_budget().model_copy(update={"analysis_scope": "innovation1"})
+    _, good_bundle = _bundles()
+    fake = FakeStructuredLLM(structured_sequence=[good_bundle])
+    llm = GuardedLLMClient(fake, max_calls=budget.max_llm_calls)
+
+    root = tmp_path / "runs"
+    run_id = "scope-inn1-only"
+    store = RunStore.claim(root, run_id)
+    store.start_attempt()
+    store.write_json_atomic("budget.json", budget.model_dump(mode="json"))
+    config = {"configurable": {"thread_id": run_id}}
+    with open_sqlite_checkpointer(store.run_dir / "checkpoints.sqlite") as saver:
+        graph = build_analysis_graph(
+            llm=llm,
+            store=store,
+            backend=LocalExecutionBackend(),
+            budget=budget,
+            checkpointer=saver,
+            auto_approve=True,
+        )
+        result: dict[str, Any] = graph.invoke(
+            _initial_state(run_id, input_path, budget), config
+        )
+
+    assert result["status"] == "SUCCEEDED"
+    attempt_dir = store.current_attempt
+    assert attempt_dir is not None
+    assert (attempt_dir / "innovation1_result.json").is_file()
+    assert not (attempt_dir / "innovation2_result.json").exists()
+    assert (attempt_dir / "report" / "innovation1_accuracy.png").is_file()
+    events = _read_events(store)
+    assert any(e.get("event") == "innovation2_skipped" for e in events)
+    summaries = web_reader.list_runs(root)
+    assert len(summaries) == 1
+    assert summaries[0].analysis_scope == "innovation1"
+    assert summaries[0].has_innovation1 is True
+    assert summaries[0].has_innovation2 is False
+
+
+def test_e2e_analysis_scope_innovation2_only_auto_probes_diff(tmp_path: Path) -> None:
+    from cipher_agent.web import reader as web_reader
+
+    torch.manual_seed(20261225)
+    input_path = _write_input(tmp_path)
+    budget = _tiny_budget().model_copy(update={"analysis_scope": "innovation2"})
+    _, good_bundle = _bundles()
+    fake = FakeStructuredLLM(structured_sequence=[good_bundle])
+    llm = GuardedLLMClient(fake, max_calls=budget.max_llm_calls)
+
+    root = tmp_path / "runs"
+    run_id = "scope-inn2-only"
+    store = RunStore.claim(root, run_id)
+    store.start_attempt()
+    store.write_json_atomic("budget.json", budget.model_dump(mode="json"))
+    initial = _initial_state(run_id, input_path, budget)
+    initial["input_diff_hex"] = None
+    config = {"configurable": {"thread_id": run_id}}
+    with open_sqlite_checkpointer(store.run_dir / "checkpoints.sqlite") as saver:
+        graph = build_analysis_graph(
+            llm=llm,
+            store=store,
+            backend=LocalExecutionBackend(),
+            budget=budget,
+            checkpointer=saver,
+            auto_approve=True,
+        )
+        result: dict[str, Any] = graph.invoke(initial, config)
+
+    assert result["status"] == "SUCCEEDED"
+    attempt_dir = store.current_attempt
+    assert attempt_dir is not None
+    assert not (attempt_dir / "innovation1_result.json").exists()
+    assert (attempt_dir / "innovation2_result.json").is_file()
+    assert (attempt_dir / "report" / "innovation2_frontier.png").is_file()
+    events = _read_events(store)
+    assert any(e.get("event") == "innovation1_skipped" for e in events)
+    summaries = web_reader.list_runs(root)
+    assert len(summaries) == 1
+    assert summaries[0].analysis_scope == "innovation2"
+    assert summaries[0].has_innovation1 is False
+    assert summaries[0].has_innovation2 is True
