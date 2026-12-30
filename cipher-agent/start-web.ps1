@@ -10,6 +10,7 @@
     [switch]$Yes,
     [switch]$Reinstall,
     [switch]$NoTorch,
+    [switch]$NoPiExtractor,
     [switch]$CpuOnly,
     [switch]$Cuda,
     [string]$TorchIndexUrl = "",
@@ -39,6 +40,10 @@ if ([string]::IsNullOrWhiteSpace($Mirror) -and -not [string]::IsNullOrWhiteSpace
 
 $StaticIndex = Join-Path (Join-Path (Join-Path (Join-Path (Join-Path $ScriptDir "src") "cipher_agent") "web") "static") "index.html"
 $ToolsUvDir = Join-Path (Join-Path $ScriptDir ".tools") "uv"
+$ToolsNodeDir = Join-Path (Join-Path $ScriptDir ".tools") "node"
+$PiExtractorDir = Join-Path $ScriptDir "pi-extractor"
+$PiReadyStamp = Join-Path (Join-Path $ScriptDir ".tools") "pi-extractor.ready"
+$NodeVersion = if (-not [string]::IsNullOrWhiteSpace($env:CIPHER_AGENT_NODE_VERSION)) { $env:CIPHER_AGENT_NODE_VERSION } else { "22.24.0" }
 $WinVenv = Join-Path $ScriptDir ".venv-win"
 $WinPython = Join-Path (Join-Path $WinVenv "Scripts") "python.exe"
 $ReadyStamp = Join-Path $WinVenv ".cipher-agent-ready"
@@ -77,6 +82,7 @@ Cipher Agent Windows 免环境一键安装与启动脚本（自动下载 uv + Py
   -Yes                     非交互模式（检测到 GPU 时自动选用 GPU，无 GPU 自动用 CPU）
   -Reinstall               删除并重建 .venv-win 虚拟环境
   -NoTorch                 跳过安装 PyTorch（轻量模式，仅浏览结果与 LLM 抽取）
+  -NoPiExtractor           跳过自动安装 Node.js 22 与 Pi Agent SDK 提取引擎
   -CpuOnly                 强制安装 CPU 版 PyTorch（即使存在 GPU 也不使用 GPU）
   -Cuda                    强制安装 CUDA 版 PyTorch（默认 cu128）
   -TorchIndexUrl <url>     自定义 PyTorch wheel 源（例如 https://download.pytorch.org/whl/cu126）
@@ -467,6 +473,7 @@ function Setup-WinVenv {
         "langgraph-checkpoint-sqlite>=2.0",
         "langchain-openai>=0.2",
         "pypdf>=5.0",
+        "pypdfium2>=4.30",
         "matplotlib>=3.9",
         "fastapi>=0.115",
         "uvicorn>=0.32",
@@ -499,6 +506,169 @@ function Setup-WinVenv {
         $modeLabel = (Get-Content -LiteralPath $ComputeModeFile -ErrorAction SilentlyContinue | Select-Object -First 1)
     }
     Write-Host "Windows 独立免环境虚拟目录已就绪: $WinPython（计算模式: $modeLabel）"
+}
+
+function Resolve-NodeMirror {
+    if (-not [string]::IsNullOrWhiteSpace($env:CIPHER_AGENT_NODE_MIRROR)) {
+        return $env:CIPHER_AGENT_NODE_MIRROR.TrimEnd("/")
+    }
+    $lower = if ([string]::IsNullOrWhiteSpace($Mirror)) { "" } else { $Mirror.Trim().ToLowerInvariant() }
+    if ($lower -eq "tuna" -or $lower -eq "tsinghua" -or $lower -eq "aliyun") {
+        return "https://npmmirror.com/mirrors/node"
+    }
+    return "https://nodejs.org/dist"
+}
+
+function Resolve-NpmRegistry {
+    if (-not [string]::IsNullOrWhiteSpace($env:CIPHER_AGENT_NPM_REGISTRY)) {
+        return $env:CIPHER_AGENT_NPM_REGISTRY.TrimEnd("/")
+    }
+    $lower = if ([string]::IsNullOrWhiteSpace($Mirror)) { "" } else { $Mirror.Trim().ToLowerInvariant() }
+    if ($lower -eq "tuna" -or $lower -eq "tsinghua" -or $lower -eq "aliyun") {
+        return "https://registry.npmmirror.com"
+    }
+    return ""
+}
+
+function Test-NodeMinVersion {
+    param([string]$NodeExe)
+    if ([string]::IsNullOrWhiteSpace($NodeExe) -or (-not (Test-Path -LiteralPath $NodeExe))) {
+        return $false
+    }
+    try {
+        $raw = (& $NodeExe -v 2>$null | Select-Object -First 1)
+        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($raw)) {
+            return $false
+        }
+        $clean = ([string]$raw).Trim().TrimStart("v")
+        $parts = $clean.Split(".")
+        if ($parts.Length -lt 2) {
+            return $false
+        }
+        $major = [int]$parts[0]
+        $minor = [int]$parts[1]
+        return ($major -gt 22) -or (($major -eq 22) -and ($minor -ge 19))
+    } catch {
+        return $false
+    }
+}
+
+function Find-OrInstallNode {
+    if (-not [string]::IsNullOrWhiteSpace($env:CIPHER_AGENT_NODE) -and (Test-NodeMinVersion -NodeExe $env:CIPHER_AGENT_NODE)) {
+        return $env:CIPHER_AGENT_NODE
+    }
+    $localNode = Join-Path $ToolsNodeDir "node.exe"
+    if (Test-NodeMinVersion -NodeExe $localNode) {
+        return $localNode
+    }
+    $sysCmd = Get-Command node.exe -ErrorAction SilentlyContinue
+    if ($sysCmd -and (Test-NodeMinVersion -NodeExe $sysCmd.Source)) {
+        return $sysCmd.Source
+    }
+
+    Enable-Tls12
+    $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "x64" }
+    $baseUrl = Resolve-NodeMirror
+    $fileName = "node-v${NodeVersion}-win-${arch}.zip"
+    $url = "${baseUrl}/v${NodeVersion}/${fileName}"
+    $tmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("cipher-node-" + [System.Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Force -Path $tmpRoot | Out-Null
+    $zipPath = Join-Path $tmpRoot $fileName
+
+    try {
+        Write-Host "正在自动下载独立 Node.js v${NodeVersion} 到 $ToolsNodeDir ..."
+        Invoke-WebRequest -Uri $url -OutFile $zipPath -UseBasicParsing -TimeoutSec 300
+        Expand-Archive -LiteralPath $zipPath -DestinationPath $tmpRoot -Force
+        $extractedDir = Join-Path $tmpRoot "node-v${NodeVersion}-win-${arch}"
+        if (-not (Test-Path -LiteralPath (Join-Path $extractedDir "node.exe"))) {
+            Write-Warning "解压 Node.js 后未找到 node.exe。"
+            return ""
+        }
+        if (Test-Path -LiteralPath $ToolsNodeDir) {
+            Remove-Item -LiteralPath $ToolsNodeDir -Recurse -Force
+        }
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $ToolsNodeDir) | Out-Null
+        Move-Item -LiteralPath $extractedDir -Destination $ToolsNodeDir
+        return (Join-Path $ToolsNodeDir "node.exe")
+    } catch {
+        Write-Warning "自动下载 Node.js 失败（$url）：$($_.Exception.Message)"
+        return ""
+    } finally {
+        Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Ensure-PiExtractor {
+    if ($NoPiExtractor.IsPresent) {
+        return
+    }
+    $pkgJson = Join-Path $PiExtractorDir "package.json"
+    if (-not (Test-Path -LiteralPath $pkgJson)) {
+        return
+    }
+
+    $lockFile = Join-Path $PiExtractorDir "package-lock.json"
+    $lockHash = "nolock"
+    if (Test-Path -LiteralPath $lockFile) {
+        $lockHash = (Get-FileHash -LiteralPath $lockFile -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+
+    $nodeExe = Find-OrInstallNode
+    if ([string]::IsNullOrWhiteSpace($nodeExe)) {
+        Write-Warning "未能就绪 Node.js >= 22.19.0，Pi Agent SDK 提取引擎暂不可用（可在界面切换为 LangChain 提取器或传 -NoPiExtractor）。"
+        return
+    }
+
+    $sdkPkg = Join-Path (Join-Path (Join-Path (Join-Path $PiExtractorDir "node_modules") "@earendil-works") "pi-coding-agent") "package.json"
+    $distEntry = Join-Path (Join-Path $PiExtractorDir "dist") "index.js"
+    $currentStamp = ""
+    if (Test-Path -LiteralPath $PiReadyStamp) {
+        $currentStamp = ([string](Get-Content -LiteralPath $PiReadyStamp -ErrorAction SilentlyContinue | Select-Object -First 1)).Trim().ToLowerInvariant()
+    }
+    if ((-not $Reinstall.IsPresent) -and (Test-Path -LiteralPath $sdkPkg) -and (Test-Path -LiteralPath $distEntry) -and ($currentStamp -eq $lockHash)) {
+        return
+    }
+
+    $nodeDir = Split-Path -Parent $nodeExe
+    $npmCmd = Join-Path $nodeDir "npm.cmd"
+    if (-not (Test-Path -LiteralPath $npmCmd)) {
+        $sysNpm = Get-Command npm.cmd -ErrorAction SilentlyContinue
+        if ($sysNpm) { $npmCmd = $sysNpm.Source } else { $npmCmd = "" }
+    }
+    if ([string]::IsNullOrWhiteSpace($npmCmd)) {
+        Write-Warning "未找到 npm.cmd，无法自动安装 Pi Agent SDK 提取依赖。"
+        return
+    }
+
+    $npmArgs = if (Test-Path -LiteralPath $lockFile) {
+        @("ci", "--omit=dev", "--no-audit", "--no-fund")
+    } else {
+        @("install", "--omit=dev", "--no-audit", "--no-fund")
+    }
+    $registry = Resolve-NpmRegistry
+    if (-not [string]::IsNullOrWhiteSpace($registry)) {
+        Write-Host "使用 npm 镜像源: $registry"
+        $npmArgs += "--registry=$registry"
+    }
+
+    Write-Host "正在自动安装 Pi Agent SDK 论文提取引擎依赖（$PiExtractorDir）..."
+    $prevPath = $env:PATH
+    Push-Location -LiteralPath $PiExtractorDir
+    try {
+        $env:PATH = "${nodeDir};${prevPath}"
+        & $npmCmd @npmArgs
+        if ($LASTEXITCODE -eq 0) {
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $PiReadyStamp) | Out-Null
+            Set-Content -LiteralPath $PiReadyStamp -Value $lockHash -Encoding ASCII
+            $ver = (& $nodeExe -v 2>$null | Select-Object -First 1)
+            Write-Host "Pi Agent SDK 论文提取引擎已就绪（Node $ver）。"
+        } else {
+            Write-Warning "Pi Agent SDK 依赖安装失败；你仍可运行工作台并在高级参数中切换为 LangChain 提取器。"
+        }
+    } finally {
+        $env:PATH = $prevPath
+        Pop-Location
+    }
 }
 
 function Start-BrowserOpener {
@@ -594,6 +764,7 @@ if ($SwitchDevice.IsPresent) {
 # Explicit install / reinstall
 if ($InstallOnly.IsPresent -or $Reinstall.IsPresent) {
     Setup-WinVenv
+    Ensure-PiExtractor
     if ($InstallOnly.IsPresent) {
         Write-Host "免环境安装完成。可双击 start-web.bat 或执行 .\start-web.ps1 启动工作台。"
         exit 0
@@ -624,6 +795,8 @@ if (-not [string]::IsNullOrWhiteSpace($env:CIPHER_AGENT_PYTHON)) {
     Setup-WinVenv
     $SelectedPy = $WinPython
 }
+
+Ensure-PiExtractor
 
 if (-not (Test-Path -LiteralPath $StaticIndex)) {
     Write-Warning "未检测到前端构建产物 $StaticIndex，仅启动 API 服务。"

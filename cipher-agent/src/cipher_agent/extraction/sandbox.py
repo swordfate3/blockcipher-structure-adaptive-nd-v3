@@ -713,3 +713,128 @@ def verify_cipher_code(
         code_sha256=code_sha256,
         errors=errors,
     )
+
+
+_PROBE_RUNNER_SCRIPT = r"""
+from __future__ import annotations
+
+import math
+import sys
+from pathlib import Path
+
+_site_dir = sys.argv[4] if len(sys.argv) > 4 else ""
+if _site_dir and _site_dir not in sys.path:
+    sys.path.insert(0, _site_dir)
+
+try:
+    import resource as _resource
+except ImportError:  # pragma: no cover - Windows
+    _resource = None  # type: ignore[assignment]
+
+
+def _apply_limits(timeout_sec: float, memory_limit_mb: int) -> None:
+    if _resource is None:
+        return
+    cpu_limit = max(1, int(math.ceil(timeout_sec)))
+    try:
+        _resource.setrlimit(_resource.RLIMIT_CPU, (cpu_limit, cpu_limit))
+    except (ValueError, OSError):
+        pass
+    mem_bytes = max(128, int(memory_limit_mb)) * 1024 * 1024
+    for attr in ("RLIMIT_AS", "RLIMIT_DATA"):
+        res = getattr(_resource, attr, None)
+        if res is not None:
+            try:
+                _resource.setrlimit(res, (mem_bytes, mem_bytes))
+            except (ValueError, OSError):
+                pass
+
+
+def main() -> None:
+    probe_path = Path(sys.argv[1])
+    timeout_sec = float(sys.argv[2])
+    memory_limit_mb = int(sys.argv[3])
+    _apply_limits(timeout_sec, memory_limit_mb)
+    code = probe_path.read_text(encoding="utf-8")
+    ns: dict[str, object] = {"__name__": "__main__"}
+    exec(compile(code, str(probe_path), "exec"), ns, ns)
+
+
+if __name__ == "__main__":
+    main()
+"""
+
+
+def run_sandbox_probe(
+    source_code: str,
+    *,
+    timeout_sec: float = 8.0,
+    memory_limit_mb: int = 512,
+    max_output_chars: int = 8000,
+) -> tuple[bool, str]:
+    """Execute a short diagnostic Python snippet in the AST-checked sandbox.
+
+    Applies the same AST allowlist and isolated ``-I -B`` subprocess boundary
+    as :func:`verify_cipher_code`, returning ``(ok, output_or_error)``.
+    """
+
+    violations = check_ast_safety(source_code)
+    if violations:
+        return False, "AST sandbox violations:\n" + "\n".join(
+            f"- {item}" for item in violations[:16]
+        )
+
+    with tempfile.TemporaryDirectory(prefix="cipher-probe-") as tmp:
+        tmp_dir = Path(tmp)
+        probe_path = tmp_dir / "probe.py"
+        probe_path.write_text(source_code, encoding="utf-8")
+        runner_path = tmp_dir / "probe_runner.py"
+        runner_path.write_text(_PROBE_RUNNER_SCRIPT, encoding="utf-8")
+        env = _build_sandbox_env(tmp_dir)
+        numpy_site_dir = _resolve_numpy_site_dir()
+
+        try:
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    str(runner_path),
+                    str(probe_path),
+                    str(timeout_sec),
+                    str(memory_limit_mb),
+                    numpy_site_dir,
+                ],
+                cwd=str(tmp_dir),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout_sec,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return False, f"probe timeout after {timeout_sec}s"
+        except OSError as exc:
+            return False, f"probe subprocess launch failed: {exc}"
+
+        combined = ""
+        if proc.stdout:
+            combined += proc.stdout
+        if proc.stderr:
+            if combined and not combined.endswith("\n"):
+                combined += "\n"
+            combined += f"[stderr]\n{proc.stderr}"
+        combined = combined.strip()
+        if len(combined) > max_output_chars:
+            combined = (
+                combined[:max_output_chars]
+                + f"\n...[truncated {len(combined) - max_output_chars} chars]"
+            )
+        if proc.returncode != 0:
+            header = (
+                f"probe terminated by signal {-proc.returncode}"
+                if proc.returncode < 0
+                else f"probe exited with code {proc.returncode}"
+            )
+            return False, f"{header}\n{combined}".strip()
+        return True, combined or "(no output)"

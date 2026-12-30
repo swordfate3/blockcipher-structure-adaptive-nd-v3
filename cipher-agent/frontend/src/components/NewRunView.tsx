@@ -17,6 +17,7 @@ import type {
   AnalysisScope,
   BudgetPolicy,
   CheckResponse,
+  ExtractorBackend,
   HealthResponse,
 } from "../types/api";
 import {
@@ -764,13 +765,83 @@ export default function NewRunView({
                   {advancedOpen ? "收起高级参数" : "高级参数微调（轮次 / 差分 / 样本 / 门禁）"}
                 </button>
                 <span className="field-hint mono">
-                  device={budget.device} · epochs={epochs} · train={trainSamples}
+                  extractor={budget.extractor_backend ?? "pi_sdk"} · device=
+                  {budget.device} · epochs={epochs} · train={trainSamples}
                   {rounds ? ` · r=${rounds}` : ""}
                 </span>
               </div>
 
               {advancedOpen ? (
                 <div className="advanced-panel">
+                  <div className="input-row">
+                    <div className="field">
+                      <label className="field-label" htmlFor="extractor-select">
+                        论文提取引擎
+                      </label>
+                      <select
+                        id="extractor-select"
+                        className="select"
+                        value={budget.extractor_backend ?? "pi_sdk"}
+                        onChange={(event) =>
+                          patchBudget({
+                            extractor_backend: event.target
+                              .value as ExtractorBackend,
+                          })
+                        }
+                      >
+                        <option value="pi_sdk">
+                          Pi Agent SDK（默认 · 多步读页/看图/沙箱调试）
+                        </option>
+                        <option value="auto">
+                          自动（优先 Pi SDK，未就绪时回退 LangChain）
+                        </option>
+                        <option value="langchain">
+                          LangChain 单轮结构化重试
+                        </option>
+                      </select>
+                      <div className="field-hint">
+                        {health?.pi_extractor_ready ? (
+                          <>
+                            Pi SDK 已就绪（Node v
+                            {health.pi_extractor_node_version}
+                            {health.pdf_image_render_available
+                              ? " · 支持 PDF 表格/公式图像识别"
+                              : ""}
+                            ）
+                          </>
+                        ) : (
+                          <>
+                            Pi SDK 未就绪：
+                            {health?.pi_extractor_reason ||
+                              "请运行 start-web 脚本完成自动安装，或切换为 LangChain"}
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    <div className="field">
+                      <label className="field-label" htmlFor="max-tool-calls-input">
+                        Pi 提取最大工具步数
+                      </label>
+                      <input
+                        id="max-tool-calls-input"
+                        className="input mono"
+                        type="number"
+                        min={1}
+                        max={64}
+                        value={budget.max_extractor_tool_calls ?? 16}
+                        onChange={(event) => {
+                          const parsed = Number.parseInt(event.target.value, 10);
+                          if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 64) {
+                            patchBudget({ max_extractor_tool_calls: parsed });
+                          }
+                        }}
+                      />
+                      <div className="field-hint">
+                        限制搜索/读页/看图/沙箱调试与提交的总工具步数（默认 16）
+                      </div>
+                    </div>
+                  </div>
+
                   <div className="input-row">
                     <div className="field">
                       <label className="field-label" htmlFor="device-select">

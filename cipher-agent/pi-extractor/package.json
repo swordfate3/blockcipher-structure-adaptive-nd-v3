@@ -1,0 +1,23 @@
+{
+  "name": "cipher-agent-pi-extractor",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Pi Agent SDK powered paper-to-cipher extraction worker for cipher-agent",
+  "type": "module",
+  "main": "./dist/index.js",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.json"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "^1.11.0",
+    "typebox": "^1.3.27"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "typescript": "^5.8.0"
+  }
+}

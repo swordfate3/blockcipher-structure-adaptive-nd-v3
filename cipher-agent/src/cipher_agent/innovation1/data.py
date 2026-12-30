@@ -81,79 +81,33 @@ def _key_bytes_for_spec(spec: CipherSpecIR) -> int:
     return max(1, (spec.key_bits + 7) // 8)
 
 
-def _probe_candidates(spec: CipherSpecIR) -> list[np.ndarray]:
-    block_bits = spec.block_bits
-    candidates: list[np.ndarray] = []
-    for index in range(block_bits):
-        mask = np.zeros(block_bits, dtype=np.uint8)
-        mask[index] = 1
-        candidates.append(mask)
-    num_words = spec.word_layout.num_words
-    word_bits = spec.word_layout.word_bits
-    if num_words >= 1 and word_bits >= 1 and num_words * word_bits == block_bits:
-        for word_index in range(num_words):
-            mask = np.zeros(block_bits, dtype=np.uint8)
-            start = word_index * word_bits
-            mask[start : start + word_bits] = 1
-            candidates.append(mask)
-    return candidates
-
-
 def probe_best_input_diff(
     cipher_module: Any,
     spec: CipherSpecIR,
     *,
+    target_rounds: int | None = None,
     probe_pairs: int = 256,
     seed: int = 17,
 ) -> str:
-    """Select a high-bias low-round input difference when none is provided.
+    """Select a high-bias input difference when none is provided.
 
-    If the spec already carries ``recommended_input_diff_hex``, it is returned
-    directly. Otherwise single-bit and word-boundary differences are probed at
-    ``min(2, total_rounds)`` rounds under independent random synthetic keys,
-    ranking candidates by maximum output-difference bit bias (sum of biases as
-    a deterministic tie-breaker).
+    Delegates to :func:`cipher_agent.innovation1.diff_search.probe_diff_candidates`,
+    which combines single-bit, word-boundary, 1-round inverse pullback, and
+    multi-bit candidates evaluated at the adaptive critical round using both
+    marginal bit bias and truncated word/nibble zero-difference bias.
     """
 
-    if spec.recommended_input_diff_hex is not None:
-        validate_hex_string(spec.recommended_input_diff_hex)
-        return spec.recommended_input_diff_hex
-    if type(probe_pairs) is not int or probe_pairs < 1:
-        raise ValueError("probe_pairs must be a positive int")
-    if type(seed) is not int or seed < 0:
-        raise ValueError("seed must be a non-negative int")
+    from cipher_agent.innovation1.diff_search import probe_diff_candidates
 
-    block_bits = spec.block_bits
-    key_bytes = _key_bytes_for_spec(spec)
-    probe_rounds = min(2, spec.total_rounds)
-    rng = np.random.default_rng(seed)
-    keys = [
-        rng.integers(0, 256, size=key_bytes, dtype=np.uint8).tobytes()
-        for _ in range(probe_pairs)
-    ]
-    plaintexts = rng.integers(0, 2, size=(probe_pairs, block_bits), dtype=np.uint8)
-
-    best_score: tuple[float, float] | None = None
-    best_mask: np.ndarray | None = None
-    for mask in _probe_candidates(spec):
-        diff_counts = np.zeros(block_bits, dtype=np.int64)
-        for pair_index in range(probe_pairs):
-            base = plaintexts[pair_index]
-            paired = np.stack((base, base ^ mask), axis=0)
-            output = _coerce_encrypt_output(
-                cipher_module.encrypt_blocks(paired, keys[pair_index], probe_rounds),
-                2,
-                block_bits,
-            )
-            diff_counts += output[0] ^ output[1]
-        biases = np.abs(diff_counts.astype(np.float64) / float(probe_pairs) - 0.5)
-        score = (float(np.max(biases)), float(np.sum(biases)))
-        if best_score is None or score > best_score:
-            best_score = score
-            best_mask = mask
-    if best_mask is None:
-        raise RuntimeError("no input difference candidates were evaluated")
-    return _bits_to_hex(best_mask)
+    report = probe_diff_candidates(
+        cipher_module,
+        spec,
+        target_rounds=target_rounds,
+        probe_pairs=probe_pairs,
+        top_k=5,
+        seed=seed,
+    )
+    return report.selected_diff_hex
 
 
 def generate_random_key_pair_split(
@@ -163,14 +117,21 @@ def generate_random_key_pair_split(
     input_diff_hex: str,
     count: int,
     seed: int,
+    *,
+    pairs_per_key: int | None = None,
 ) -> tuple[Tensor, Tensor]:
     """Generate a random-key positive/negative ciphertext-pair split.
 
     Positive pairs (``label=1``) encrypt ``(P, P ^ delta)`` under one fresh
     synthetic key; negative pairs (``label=0``) encrypt two independent random
-    plaintexts under one fresh synthetic key. Every pair receives an
-    independent random key generated internally from ``seed``. Keys are never
-    returned, logged or attached to error messages.
+    plaintexts under one fresh synthetic key. Keys are generated internally from
+    ``seed`` and never returned, logged, or attached to error messages.
+
+    For small splits (``count <= 4096`` when ``pairs_per_key`` is omitted), each
+    pair uses a distinct random key (``pairs_per_key=1``). For large datasets
+    (e.g. ``1_000_000`` pairs), pairs are grouped across ``>= 1000`` distinct
+    independent synthetic keys and encrypted in vectorized batches so million-scale
+    splits generate in seconds instead of tens of minutes.
     """
 
     if type(rounds) is not int or rounds < 1:
@@ -179,6 +140,8 @@ def generate_random_key_pair_split(
         raise ValueError("count must be a positive int")
     if type(seed) is not int or seed < 0:
         raise ValueError("seed must be a non-negative int")
+    if pairs_per_key is not None and (type(pairs_per_key) is not int or pairs_per_key < 1):
+        raise ValueError("pairs_per_key must be a positive int")
     validate_hex_string(input_diff_hex)
 
     block_bits = spec.block_bits
@@ -190,23 +153,56 @@ def generate_random_key_pair_split(
     labels[: (count + 1) // 2] = 1.0
     rng.shuffle(labels)
 
-    ciphertexts = np.empty((count, 2, block_bits), dtype=np.uint8)
-    for index in range(count):
-        key = rng.integers(0, 256, size=key_bytes, dtype=np.uint8).tobytes()
-        if labels[index] == 1.0:
-            first = rng.integers(0, 2, size=block_bits, dtype=np.uint8)
-            second = first ^ delta
+    if pairs_per_key is None:
+        if count <= 4096:
+            batch_pairs = 1
         else:
-            first = rng.integers(0, 2, size=block_bits, dtype=np.uint8)
-            second = rng.integers(0, 2, size=block_bits, dtype=np.uint8)
-        plaintexts = np.stack((first, second), axis=0)
-        output = _coerce_encrypt_output(
-            cipher_module.encrypt_blocks(plaintexts, key, rounds), 2, block_bits
-        )
-        ciphertexts[index] = output
+            batch_pairs = max(1, (count + 1999) // 2000)
+    else:
+        batch_pairs = pairs_per_key
 
-    bits_tensor = torch.from_numpy(ciphertexts.astype(np.float32)).reshape(
-        count, 1, 2, block_bits
-    )
+    if batch_pairs == 1:
+        ciphertexts = np.empty((count, 2, block_bits), dtype=np.uint8)
+        for index in range(count):
+            key = rng.integers(0, 256, size=key_bytes, dtype=np.uint8).tobytes()
+            if labels[index] == 1.0:
+                first = rng.integers(0, 2, size=block_bits, dtype=np.uint8)
+                second = first ^ delta
+            else:
+                first = rng.integers(0, 2, size=block_bits, dtype=np.uint8)
+                second = rng.integers(0, 2, size=block_bits, dtype=np.uint8)
+            plaintexts = np.stack((first, second), axis=0)
+            output = _coerce_encrypt_output(
+                cipher_module.encrypt_blocks(plaintexts, key, rounds), 2, block_bits
+            )
+            ciphertexts[index] = output
+
+        bits_tensor = torch.from_numpy(ciphertexts.astype(np.float32)).reshape(
+            count, 1, 2, block_bits
+        )
+        labels_tensor = torch.from_numpy(labels.astype(np.float32)).reshape(count, 1)
+        return bits_tensor, labels_tensor
+
+    # Vectorized multi-key batched path for large (e.g. million-scale) datasets.
+    bits_tensor = torch.empty((count, 1, 2, block_bits), dtype=torch.float32)
+    delta_row = delta.reshape(1, block_bits)
+    for start in range(0, count, batch_pairs):
+        end = min(count, start + batch_pairs)
+        n = end - start
+        key = rng.integers(0, 256, size=key_bytes, dtype=np.uint8).tobytes()
+        first = rng.integers(0, 2, size=(n, block_bits), dtype=np.uint8)
+        second = rng.integers(0, 2, size=(n, block_bits), dtype=np.uint8)
+        pos_mask = labels[start:end] == 1.0
+        if bool(np.any(pos_mask)):
+            second[pos_mask] = first[pos_mask] ^ delta_row
+        stacked = np.concatenate((first, second), axis=0)
+        enc = _coerce_encrypt_output(
+            cipher_module.encrypt_blocks(stacked, key, rounds), 2 * n, block_bits
+        )
+        c0 = enc[:n]
+        c1 = enc[n:]
+        pair_arr = np.stack((c0, c1), axis=1).astype(np.float32)
+        bits_tensor[start:end, 0] = torch.from_numpy(pair_arr)
+
     labels_tensor = torch.from_numpy(labels.astype(np.float32)).reshape(count, 1)
     return bits_tensor, labels_tensor

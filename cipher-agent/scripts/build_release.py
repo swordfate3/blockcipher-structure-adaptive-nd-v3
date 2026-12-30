@@ -58,10 +58,11 @@ QUICKSTART_WINDOWS = """Cipher Agent Windows 免环境便携安装包 — 快速
        [2] 仅使用 CPU（轻量 CPU 版 PyTorch，不使用 GPU）
        [3] 轻量浏览模式（不安装 PyTorch，仅浏览结果与调用 LLM）
      * 若未检测到 NVIDIA GPU，自动配置为轻量 CPU 模式
-   - 自动拉取独立 Python 3.12 并创建 `.venv-win\\`
+   - 自动拉取独立 Python 3.12 并创建 `.venv-win\\`（含 PDF 图像渲染 `pypdfium2`）
+   - 自动下载独立 Node.js 22 到 `.tools\\node\\` 并安装默认论文提取引擎（Pi Agent SDK）
    - 启动本地工作台并自动在浏览器打开 http://127.0.0.1:8765
 
-2. 国内网络加速（可选）：
+2. 国内网络加速（可选，同时加速 PyPI / Node / npm）：
    在 PowerShell 或 CMD 中运行：
      .\\start-web.bat -Mirror tuna
 
@@ -93,10 +94,11 @@ QUICKSTART_LINUX = """Cipher Agent Linux 免环境便携安装包 — 快速开�
        [2] 仅使用 CPU（轻量 CPU 版 PyTorch，不使用 GPU）
        [3] 轻量浏览模式（不安装 PyTorch，仅浏览结果与调用 LLM）
      * 若未检测到 NVIDIA GPU，自动配置为轻量 CPU 模式
-   - 自动拉取独立 Python 3.12 并创建 `.venv-host/`
+   - 自动拉取独立 Python 3.12 并创建 `.venv-host/`（含 PDF 图像渲染 `pypdfium2`）
+   - 自动下载独立 Node.js 22 到 `.tools/node/` 并安装默认论文提取引擎（Pi Agent SDK）
    - 启动本地工作台 http://127.0.0.1:8765
 
-2. 国内网络加速（可选）：
+2. 国内网络加速（可选，同时加速 PyPI / Node / npm）：
    ./start-web.sh --mirror tuna
 
 3. 后续切换 GPU / CPU 模式：
@@ -124,13 +126,14 @@ def _iter_tree_files(base_dir: Path, rel_root: str) -> Iterable[tuple[Path, str]
     if not base_dir.exists():
         raise FileNotFoundError(f"required release directory missing: {base_dir}")
     for path in sorted(base_dir.rglob("*")):
-        if any(part in EXCLUDED_DIR_NAMES for part in path.parts):
+        rel_path = path.relative_to(base_dir)
+        if any(part in EXCLUDED_DIR_NAMES for part in rel_path.parts):
             continue
         if path.is_symlink() or not path.is_file():
             continue
         if path.suffix.lower() in EXCLUDED_SUFFIXES:
             continue
-        rel_posix = f"{rel_root}/{path.relative_to(base_dir).as_posix()}"
+        rel_posix = f"{rel_root}/{rel_path.as_posix()}"
         yield path, rel_posix
 
 
@@ -140,15 +143,26 @@ def _collect_common_files(project_root: Path) -> list[tuple[Path, str]]:
         raise FileNotFoundError(
             f"pre-built frontend bundle missing ({static_index}); run frontend build first"
         )
+    pi_entry = project_root / "pi-extractor" / "dist" / "index.js"
+    if not pi_entry.is_file():
+        raise FileNotFoundError(
+            f"pre-built pi-extractor worker missing ({pi_entry}); "
+            "run npm run build in pi-extractor/ first"
+        )
 
     files: list[tuple[Path, str]] = []
-    for single in ("pyproject.toml", "README.md"):
+    for single in (
+        "pyproject.toml",
+        "README.md",
+        "pi-extractor/package.json",
+        "pi-extractor/package-lock.json",
+    ):
         src = project_root / single
         if not src.is_file():
             raise FileNotFoundError(f"required file missing: {src}")
         files.append((src, single))
 
-    for dirname in ("configs", "examples", "src/cipher_agent"):
+    for dirname in ("configs", "examples", "src/cipher_agent", "pi-extractor/dist"):
         files.extend(_iter_tree_files(project_root / dirname, dirname))
     return files
 

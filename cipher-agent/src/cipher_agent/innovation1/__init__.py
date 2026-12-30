@@ -5,6 +5,12 @@ from cipher_agent.innovation1.data import (
     load_cipher_module_from_path,
     probe_best_input_diff,
 )
+from cipher_agent.innovation1.diff_search import (
+    DiffCandidateScore,
+    DiffSearchReport,
+    probe_diff_candidates,
+    select_best_input_diff_two_stage,
+)
 from cipher_agent.innovation1.encoder import encode_bits
 from cipher_agent.innovation1.models import (
     FlexibleUnifiedRepMLP,
@@ -19,6 +25,8 @@ from cipher_agent.innovation1.runner import (
 )
 
 __all__ = [
+    "DiffCandidateScore",
+    "DiffSearchReport",
     "FlexibleUnifiedRepMLP",
     "FlexibleUnifiedRepResNet",
     "ResidualBlock1D",
@@ -28,6 +36,8 @@ __all__ = [
     "load_cipher_module_from_path",
     "mcnemar_exact_or_cc",
     "probe_best_input_diff",
+    "probe_diff_candidates",
     "run_innovation1_experiment",
+    "select_best_input_diff_two_stage",
     "wilson_interval",
 ]

@@ -279,6 +279,8 @@ const EVENT_TITLES: Record<string, string> = {
   input_ingested: "输入摄取完成",
   input_ingest_failed: "输入摄取失败",
   cipher_extraction_started: "开始抽取密码实现",
+  pi_extraction_event: "Pi 提取器步骤",
+  extractor_backend_fallback: "提取引擎回退至 LangChain",
   cipher_verification_attempt: "沙箱核验尝试",
   cipher_verified: "密码核验通过",
   cipher_artifact_reused: "复用已有核验产物",
@@ -291,6 +293,7 @@ const EVENT_TITLES: Record<string, string> = {
   approval_training_not_required: "训练门禁无需审批",
   approval_training_granted: "训练门禁已放行",
   approval_training_rejected: "训练门禁被拒绝",
+  input_diff_selected: "输入差分两阶段择优完成",
   innovation1_completed: "创新 1 表示训练完成",
   innovation1_reused: "复用创新 1 结果",
   innovation2_completed: "创新 2 边界与剥离完成",
@@ -337,8 +340,15 @@ export function eventTone(event: TraceEvent): EventTone {
   ) {
     return "success";
   }
-  if (name === "cipher_extraction_started") {
+  if (
+    name === "cipher_extraction_started" ||
+    name === "pi_extraction_event" ||
+    name === "input_diff_selected"
+  ) {
     return "info";
+  }
+  if (name === "extractor_backend_fallback") {
+    return "warning";
   }
   return "neutral";
 }

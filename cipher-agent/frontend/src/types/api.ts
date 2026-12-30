@@ -9,6 +9,7 @@ export interface PendingInterrupt {
 }
 
 export type AnalysisScope = "both" | "innovation1" | "innovation2";
+export type ExtractorBackend = "pi_sdk" | "auto" | "langchain";
 
 export interface RunSummary {
   run_id: string;
@@ -27,6 +28,8 @@ export interface RunSummary {
 export interface BudgetPolicy {
   execution_mode: string;
   analysis_scope?: AnalysisScope;
+  extractor_backend?: ExtractorBackend;
+  max_extractor_tool_calls?: number;
   device: string;
   max_llm_calls: number;
   max_kat_repair_attempts: number;
@@ -334,6 +337,10 @@ export interface HealthResponse {
   llm_defaults?: Record<string, unknown>;
   pi_ds_flash_configured: boolean;
   pi_models?: PiModelInfo[];
+  pi_extractor_ready?: boolean;
+  pi_extractor_node_version?: string | null;
+  pi_extractor_reason?: string | null;
+  pdf_image_render_available?: boolean;
   cpu_count?: number;
   cpu_name?: string | null;
   gpu_hardware_detected?: boolean;

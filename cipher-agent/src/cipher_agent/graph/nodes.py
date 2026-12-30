@@ -160,6 +160,10 @@ def extract_and_verify(state: AnalysisState, ctx: WorkflowContext) -> dict[str, 
         extract_and_verify_cipher,
     )
     from cipher_agent.extraction.pdf_reader import read_source_document
+    from cipher_agent.extraction.pi_extractor import (
+        extract_and_verify_cipher_via_pi,
+        probe_pi_extractor_runtime,
+    )
 
     if ctx.store.has_completed_step("verified_cipher.json"):
         payload = ctx.store.load_step_json("verified_cipher.json")
@@ -207,14 +211,46 @@ def extract_and_verify(state: AnalysisState, ctx: WorkflowContext) -> dict[str, 
         external_kats.append(KatVector.model_validate(item))
 
     calls_before = ctx.llm.call_count
+    backend_pref = ctx.budget.extractor_backend
+    use_pi_sdk = False
+    if not ctx.llm.has_injected_backend:
+        if backend_pref == "pi_sdk":
+            use_pi_sdk = True
+        elif backend_pref == "auto":
+            probe = probe_pi_extractor_runtime()
+            if probe.ready:
+                use_pi_sdk = True
+            else:
+                _append_event(
+                    state,
+                    ctx,
+                    {
+                        "event": "extractor_backend_fallback",
+                        "node": "extract_and_verify",
+                        "requested": "auto",
+                        "selected": "langchain",
+                        "reason": (probe.reason or "Pi SDK runtime unavailable")[:300],
+                    },
+                )
+
     try:
-        artifact = extract_and_verify_cipher(
-            doc,
-            ctx.llm,
-            ctx.store,
-            max_repairs=ctx.budget.max_kat_repair_attempts,
-            external_kats=external_kats or None,
-        )
+        if use_pi_sdk:
+            artifact = extract_and_verify_cipher_via_pi(
+                doc,
+                ctx.llm,
+                ctx.store,
+                max_repairs=ctx.budget.max_kat_repair_attempts,
+                max_tool_calls=ctx.budget.max_extractor_tool_calls,
+                external_kats=external_kats or None,
+            )
+        else:
+            artifact = extract_and_verify_cipher(
+                doc,
+                ctx.llm,
+                ctx.store,
+                max_repairs=ctx.budget.max_kat_repair_attempts,
+                external_kats=external_kats or None,
+            )
     except (CipherExtractionError, LLMInvocationError, BudgetExceededError) as exc:
         if isinstance(exc, CipherExtractionError):
             attempts = int(exc.attempts)
@@ -626,16 +662,66 @@ def run_innovation2(state: AnalysisState, ctx: WorkflowContext) -> dict[str, Any
                 input_diff = Innovation1Result.model_validate(i1_raw).input_diff_hex
         if input_diff is None:
             input_diff = artifact.spec.recommended_input_diff_hex
+        best_rep = _select_best_representation(diagnosis, state)
         if input_diff is None:
-            from cipher_agent.innovation1.data import (
-                load_cipher_module_from_path,
-                probe_best_input_diff,
+            import torch
+
+            from cipher_agent.innovation1.data import load_cipher_module_from_path
+            from cipher_agent.innovation1.diff_search import (
+                select_best_input_diff_two_stage,
             )
 
+            probe_rep = best_rep
+            if probe_rep.kind == "R3_derived":
+                fallback_rep = next(
+                    (
+                        c
+                        for c in diagnosis.candidates
+                        if c.name == diagnosis.stage1_representation
+                        and c.kind != "R3_derived"
+                    ),
+                    None,
+                ) or next(
+                    (c for c in diagnosis.candidates if c.kind == "R0+"),
+                    best_rep,
+                )
+                probe_rep = fallback_rep
+            diff_device = (
+                torch.device(ctx.budget.device)
+                if ctx.budget.device == "cpu" or torch.cuda.is_available()
+                else torch.device("cpu")
+            )
             with _no_bytecode():
                 cipher_module = load_cipher_module_from_path(Path(artifact.module_path))
-                input_diff = probe_best_input_diff(cipher_module, artifact.spec)
-        best_rep = _select_best_representation(diagnosis, state)
+                diff_report = select_best_input_diff_two_stage(
+                    cipher_module,
+                    artifact.spec,
+                    probe_rep,
+                    ctx.budget,
+                    target_rounds=state.get("rounds_override"),
+                    device=diff_device,
+                    top_k=3,
+                )
+            input_diff = diff_report.selected_diff_hex
+            if ctx.store.current_attempt is None:
+                ctx.store.start_attempt()
+            if not ctx.store.has_completed_step("diff_search.json"):
+                ctx.store.write_json_atomic(
+                    "diff_search.json", diff_report.model_dump(mode="json")
+                )
+            _append_event(
+                state,
+                ctx,
+                {
+                    "event": "input_diff_selected",
+                    "node": "run_innovation2",
+                    "method": diff_report.method,
+                    "selected_diff_hex": input_diff,
+                    "probe_round": diff_report.probe_round,
+                    "neural_eval_round": diff_report.neural_eval_round,
+                    "candidates_evaluated": diff_report.total_candidates_evaluated,
+                },
+            )
         with _no_bytecode():
             result = ctx.backend.run_innovation2(
                 artifact,

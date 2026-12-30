@@ -10,6 +10,11 @@ from cipher_agent.extraction.pdf_reader import (
     SourceKind,
     read_source_document,
 )
+from cipher_agent.extraction.pi_extractor import (
+    PiExtractorStatus,
+    extract_and_verify_cipher_via_pi,
+    probe_pi_extractor_runtime,
+)
 from cipher_agent.extraction.prompts import (
     build_extraction_messages,
     build_repair_messages,
@@ -18,6 +23,7 @@ from cipher_agent.extraction.sandbox import (
     ALLOWED_IMPORTS,
     FORBIDDEN_CALLS,
     check_ast_safety,
+    run_sandbox_probe,
     verify_cipher_code,
 )
 
@@ -27,11 +33,15 @@ __all__ = [
     "CipherExtractionError",
     "GeneratedCipherBundle",
     "IngestedDocument",
+    "PiExtractorStatus",
     "SourceKind",
     "build_extraction_messages",
     "build_repair_messages",
     "check_ast_safety",
     "extract_and_verify_cipher",
+    "extract_and_verify_cipher_via_pi",
+    "probe_pi_extractor_runtime",
     "read_source_document",
+    "run_sandbox_probe",
     "verify_cipher_code",
 ]

@@ -144,6 +144,10 @@ class HealthResponse(BaseModel):
     llm_defaults: dict[str, Any] = Field(default_factory=dict)
     pi_ds_flash_configured: bool = False
     pi_models: list[PiModelInfo] = Field(default_factory=list)
+    pi_extractor_ready: bool = False
+    pi_extractor_node_version: str | None = None
+    pi_extractor_reason: str | None = None
+    pdf_image_render_available: bool = False
     cpu_count: int = 1
     cpu_name: str | None = None
     gpu_hardware_detected: bool = False

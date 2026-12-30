@@ -201,8 +201,29 @@ class GuardedLLMClient:
         self.call_log: list[dict[str, Any]] = []
 
     @property
+    def has_injected_backend(self) -> bool:
+        """Return True when an explicit backend (e.g. offline fake) was injected."""
+        return self._backend is not None
+
+    @property
     def remaining_calls(self) -> int:
         return max(0, self.max_calls - self.call_count)
+
+    def record_external_usage(self, *, calls: int, latency_sec: float) -> None:
+        """Record LLM calls executed by an external worker such as Pi SDK."""
+        count = max(0, int(calls))
+        latency = max(0.0, float(latency_sec))
+        self.call_count += count
+        self.total_latency_sec += latency
+        self.call_log.append(
+            {
+                "kind": "external_pi_sdk",
+                "schema": "VerifiedCipherArtifact",
+                "calls": count,
+                "latency_sec": latency,
+                "success": True,
+            }
+        )
 
     def _reserve_call(self) -> None:
         if self.call_count >= self.max_calls:

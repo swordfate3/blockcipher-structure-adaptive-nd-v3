@@ -63,6 +63,7 @@ _UPLOAD_CHUNK_BYTES = 1024 * 1024
 _GPU_CACHE_TTL_SEC = 45.0
 _gpu_cache: tuple[float, bool, str | None] | None = None
 _hw_cache: tuple[float, dict[str, Any]] | None = None
+_pi_ext_cache: tuple[float, dict[str, Any]] | None = None
 _TORCH_CUDA_RE = re.compile(r"""^cuda(?:\s*:\s*[^=]+)?\s*=\s*['"]([^'"]+)['"]""", re.MULTILINE)
 
 PRESET_FILES: dict[str, str] = {
@@ -97,6 +98,24 @@ _MEDIA_TYPES: dict[str, str] = {
     ".jsonl": "application/x-ndjson; charset=utf-8",
     ".py": "text/x-python; charset=utf-8",
 }
+
+
+def _detect_pi_extractor_summary() -> dict[str, Any]:
+    global _pi_ext_cache
+    now = time.monotonic()
+    if _pi_ext_cache is not None and (now - _pi_ext_cache[0]) < _GPU_CACHE_TTL_SEC:
+        return dict(_pi_ext_cache[1])
+    from cipher_agent.extraction.pi_extractor import probe_pi_extractor_runtime
+
+    status = probe_pi_extractor_runtime()
+    summary: dict[str, Any] = {
+        "ready": status.ready,
+        "node_version": status.node_version,
+        "reason": status.reason,
+        "pdf_image_render_available": status.pdf_image_render_available,
+    }
+    _pi_ext_cache = (now, summary)
+    return dict(summary)
 
 
 def _extract_model_int(
@@ -555,6 +574,7 @@ def create_app(
             llm_model = env_cfg.model
             llm_base_url = None
         hw = _detect_hardware_summary()
+        pi_ext = _detect_pi_extractor_summary()
         return HealthResponse(
             ok=True,
             runs_root=str(resolved_runs_root),
@@ -565,6 +585,10 @@ def create_app(
             llm_defaults=env_cfg.public_summary(),
             pi_ds_flash_configured=pi_ok or bool(pi_models),
             pi_models=pi_models,
+            pi_extractor_ready=bool(pi_ext["ready"]),
+            pi_extractor_node_version=pi_ext["node_version"],
+            pi_extractor_reason=pi_ext["reason"],
+            pdf_image_render_available=bool(pi_ext["pdf_image_render_available"]),
             cpu_count=int(hw["cpu_count"]),
             cpu_name=hw["cpu_name"],
             gpu_hardware_detected=bool(hw["gpu_hardware_detected"]),

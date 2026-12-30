@@ -12,6 +12,9 @@ STATIC_INDEX="$SCRIPT_DIR/src/cipher_agent/web/static/index.html"
 AGENT_SITE="$SCRIPT_DIR/.venv/lib/python3.12/site-packages"
 ROOT_SITE="$REPO_ROOT/.venv/lib/python3.12/site-packages"
 TOOLS_UV_DIR="$SCRIPT_DIR/.tools/uv"
+TOOLS_NODE_DIR="$SCRIPT_DIR/.tools/node"
+PI_EXTRACTOR_DIR="$SCRIPT_DIR/pi-extractor"
+PI_EXTRACTOR_READY_STAMP="$SCRIPT_DIR/.tools/pi-extractor.ready"
 HOST_VENV="$SCRIPT_DIR/.venv-host"
 HOST_READY_STAMP="$HOST_VENV/.cipher-agent-ready"
 COMPUTE_MODE_FILE="$HOST_VENV/.compute-mode"
@@ -28,12 +31,14 @@ SWITCH_DEVICE=0
 YES_NONINTERACTIVE=0
 EXPLICIT_COMPUTE_MODE=0
 WITH_TORCH=1
+WITH_PI_EXTRACTOR=1
 CPU_ONLY=0
 FORCE_CUDA=0
 REUSE_SITE=0
 OPEN_BROWSER=0
 TORCH_INDEX_URL="${CIPHER_AGENT_TORCH_INDEX_URL:-}"
 PYPI_MIRROR="${CIPHER_AGENT_PYPI_MIRROR:-}"
+NODE_VERSION="${CIPHER_AGENT_NODE_VERSION:-22.24.0}"
 
 if [[ -n "$TORCH_INDEX_URL" ]]; then
   EXPLICIT_COMPUTE_MODE=1
@@ -64,6 +69,7 @@ Cipher Agent Linux 免环境一键安装与启动脚本（自动下载 uv + Pyth
   --reinstall-host            重建宿主机 .venv-host 并重新安装依赖
   --with-torch                安装 PyTorch（默认开启，支持本地 CPU/GPU 训练）
   --no-torch                  跳过安装 PyTorch（轻量模式，仅浏览结果与调用 LLM）
+  --no-pi-extractor           跳过自动安装 Node.js 22 与 Pi Agent SDK 提取引擎
   --cpu-only                  强制安装 CPU 版 PyTorch（即使存在 GPU 也不使用 GPU）
   --cuda                      强制按 CUDA/默认 PyPI 源安装 PyTorch
   --torch-index-url URL       指定 PyTorch wheel 源（例如 https://download.pytorch.org/whl/cu128）
@@ -139,6 +145,10 @@ while [[ $# -gt 0 ]]; do
     --no-torch)
       WITH_TORCH=0
       EXPLICIT_COMPUTE_MODE=1
+      shift
+      ;;
+    --no-pi-extractor)
+      WITH_PI_EXTRACTOR=0
       shift
       ;;
     --cpu-only)
@@ -502,6 +512,7 @@ setup_host_venv() {
     "langgraph-checkpoint-sqlite>=2.0"
     "langchain-openai>=0.2"
     "pypdf>=5.0"
+    "pypdfium2>=4.30"
     "matplotlib>=3.9"
     "fastapi>=0.115"
     "uvicorn>=0.32"
@@ -553,6 +564,200 @@ setup_host_venv() {
 
   date -u +"%Y-%m-%dT%H:%M:%SZ" > "$HOST_READY_STAMP"
   echo "项目独立免环境虚拟目录已就绪: $HOST_VENV/bin/python（计算模式: $(cat "$COMPUTE_MODE_FILE" 2>/dev/null || echo unknown)）"
+}
+
+resolve_node_mirror() {
+  if [[ -n "${CIPHER_AGENT_NODE_MIRROR:-}" ]]; then
+    echo "${CIPHER_AGENT_NODE_MIRROR%/}"
+    return 0
+  fi
+  case "${PYPI_MIRROR}" in
+    tuna|tsinghua|aliyun)
+      echo "https://npmmirror.com/mirrors/node"
+      ;;
+    *)
+      echo "https://nodejs.org/dist"
+      ;;
+  esac
+}
+
+resolve_npm_registry() {
+  if [[ -n "${CIPHER_AGENT_NPM_REGISTRY:-}" ]]; then
+    echo "${CIPHER_AGENT_NPM_REGISTRY%/}"
+    return 0
+  fi
+  case "${PYPI_MIRROR}" in
+    tuna|tsinghua|aliyun)
+      echo "https://registry.npmmirror.com"
+      ;;
+    *)
+      echo ""
+      ;;
+  esac
+}
+
+node_meets_min_version() {
+  local node_bin="$1"
+  [[ -x "$node_bin" ]] || return 1
+  local raw
+  raw="$("$node_bin" -v 2>/dev/null || true)"
+  raw="${raw#v}"
+  local major="${raw%%.*}"
+  local rest="${raw#*.}"
+  local minor="${rest%%.*}"
+  [[ "$major" =~ ^[0-9]+$ && "$minor" =~ ^[0-9]+$ ]] || return 1
+  if (( major > 22 )) || (( major == 22 && minor >= 19 )); then
+    return 0
+  fi
+  return 1
+}
+
+find_or_install_node() {
+  if [[ -n "${CIPHER_AGENT_NODE:-}" ]] && node_meets_min_version "$CIPHER_AGENT_NODE"; then
+    echo "$CIPHER_AGENT_NODE"
+    return 0
+  fi
+  if node_meets_min_version "$TOOLS_NODE_DIR/bin/node"; then
+    echo "$TOOLS_NODE_DIR/bin/node"
+    return 0
+  fi
+  local sys_node=""
+  sys_node="$(command -v node 2>/dev/null || true)"
+  if [[ -n "$sys_node" ]] && node_meets_min_version "$sys_node"; then
+    echo "$sys_node"
+    return 0
+  fi
+
+  local uname_s uname_m node_os node_arch
+  uname_s="$(uname -s)"
+  uname_m="$(uname -m)"
+  case "$uname_s" in
+    Linux) node_os="linux" ;;
+    Darwin) node_os="darwin" ;;
+    *)
+      echo "警告：当前系统 ($uname_s) 不支持自动下载 Node.js，请手动安装 Node >= 22.19.0。" >&2
+      return 1
+      ;;
+  esac
+  case "$uname_m" in
+    x86_64|amd64) node_arch="x64" ;;
+    aarch64|arm64) node_arch="arm64" ;;
+    *)
+      echo "警告：当前架构 ($uname_m) 不支持自动下载 Node.js，请手动安装 Node >= 22.19.0。" >&2
+      return 1
+      ;;
+  esac
+
+  local ext="tar.gz"
+  if command -v xz >/dev/null 2>&1; then
+    ext="tar.xz"
+  fi
+  local base_url filename url tmp_dir archive extracted_dir
+  base_url="$(resolve_node_mirror)"
+  filename="node-v${NODE_VERSION}-${node_os}-${node_arch}.${ext}"
+  url="${base_url}/v${NODE_VERSION}/${filename}"
+  tmp_dir="$(mktemp -d)"
+  archive="$tmp_dir/$filename"
+
+  echo "正在自动下载独立 Node.js v${NODE_VERSION} 到 $TOOLS_NODE_DIR ..." >&2
+  local downloaded=0
+  if command -v curl >/dev/null 2>&1; then
+    if curl -fsSL "$url" -o "$archive"; then
+      downloaded=1
+    fi
+  elif command -v wget >/dev/null 2>&1; then
+    if wget -qO "$archive" "$url"; then
+      downloaded=1
+    fi
+  fi
+
+  if [[ "$downloaded" -ne 1 ]]; then
+    rm -rf "$tmp_dir"
+    echo "警告：下载 Node.js 失败（$url）。" >&2
+    return 1
+  fi
+
+  if [[ "$ext" == "tar.xz" ]]; then
+    tar -xJf "$archive" -C "$tmp_dir"
+  else
+    tar -xzf "$archive" -C "$tmp_dir"
+  fi
+  extracted_dir="$tmp_dir/node-v${NODE_VERSION}-${node_os}-${node_arch}"
+  if [[ ! -x "$extracted_dir/bin/node" ]]; then
+    rm -rf "$tmp_dir"
+    echo "警告：解压 Node.js 后未找到 bin/node。" >&2
+    return 1
+  fi
+
+  rm -rf "$TOOLS_NODE_DIR"
+  mkdir -p "$(dirname "$TOOLS_NODE_DIR")"
+  mv "$extracted_dir" "$TOOLS_NODE_DIR"
+  rm -rf "$tmp_dir"
+  echo "$TOOLS_NODE_DIR/bin/node"
+}
+
+ensure_pi_extractor() {
+  if [[ "$WITH_PI_EXTRACTOR" -eq 0 ]]; then
+    return 0
+  fi
+  if [[ ! -f "$PI_EXTRACTOR_DIR/package.json" ]]; then
+    return 0
+  fi
+
+  local lock_hash="nolock"
+  if [[ -f "$PI_EXTRACTOR_DIR/package-lock.json" ]]; then
+    if command -v sha256sum >/dev/null 2>&1; then
+      lock_hash="$(sha256sum "$PI_EXTRACTOR_DIR/package-lock.json" | awk '{print $1}')"
+    elif command -v shasum >/dev/null 2>&1; then
+      lock_hash="$(shasum -a 256 "$PI_EXTRACTOR_DIR/package-lock.json" | awk '{print $1}')"
+    fi
+  fi
+
+  local node_bin=""
+  node_bin="$(find_or_install_node || true)"
+  if [[ -z "$node_bin" ]]; then
+    echo "警告：未能就绪 Node.js >= 22.19.0，Pi Agent SDK 提取引擎暂不可用（可在界面切换为 LangChain 提取器或使用 --no-pi-extractor）。" >&2
+    return 0
+  fi
+
+  local sdk_pkg="$PI_EXTRACTOR_DIR/node_modules/@earendil-works/pi-coding-agent/package.json"
+  local current_stamp=""
+  if [[ -f "$PI_EXTRACTOR_READY_STAMP" ]]; then
+    current_stamp="$(tr -d '[:space:]' < "$PI_EXTRACTOR_READY_STAMP")"
+  fi
+  if [[ "$REINSTALL_HOST" -eq 0 ]] && [[ -f "$sdk_pkg" ]] && [[ -f "$PI_EXTRACTOR_DIR/dist/index.js" ]] && [[ "$current_stamp" == "$lock_hash" ]]; then
+    return 0
+  fi
+
+  local node_dir npm_bin npm_registry
+  node_dir="$(dirname "$node_bin")"
+  npm_bin="$node_dir/npm"
+  if [[ ! -x "$npm_bin" ]]; then
+    npm_bin="$(command -v npm 2>/dev/null || true)"
+  fi
+  if [[ -z "$npm_bin" ]]; then
+    echo "警告：未找到 npm，无法自动安装 Pi Agent SDK 提取依赖。" >&2
+    return 0
+  fi
+
+  npm_registry="$(resolve_npm_registry)"
+  local npm_args=(ci --omit=dev --no-audit --no-fund)
+  if [[ ! -f "$PI_EXTRACTOR_DIR/package-lock.json" ]]; then
+    npm_args=(install --omit=dev --no-audit --no-fund)
+  fi
+  if [[ -n "$npm_registry" ]]; then
+    echo "使用 npm 镜像源: $npm_registry"
+    npm_args+=(--registry="$npm_registry")
+  fi
+
+  echo "正在自动安装 Pi Agent SDK 论文提取引擎依赖（$PI_EXTRACTOR_DIR）..."
+  if (cd "$PI_EXTRACTOR_DIR" && PATH="$node_dir:$PATH" "$npm_bin" "${npm_args[@]}"); then
+    mkdir -p "$(dirname "$PI_EXTRACTOR_READY_STAMP")"
+    printf '%s\n' "$lock_hash" > "$PI_EXTRACTOR_READY_STAMP"
+    echo "Pi Agent SDK 论文提取引擎已就绪（Node $("$node_bin" -v)）。"
+  else
+    echo "警告：Pi Agent SDK 依赖安装失败；你仍可运行工作台并在高级参数中切换为 LangChain 提取器。" >&2
+  fi
 }
 
 SELECTED_PY=""
@@ -714,6 +919,7 @@ fi
 
 if [[ "$SETUP_HOST" -eq 1 ]]; then
   setup_host_venv
+  ensure_pi_extractor
   if [[ "$INSTALL_ONLY" -eq 1 ]]; then
     echo "免环境安装完成。可执行 ./start-web.sh 启动工作台。"
     exit 0
@@ -721,6 +927,7 @@ if [[ "$SETUP_HOST" -eq 1 ]]; then
 fi
 
 resolve_python
+ensure_pi_extractor
 
 if [[ ! -f "$STATIC_INDEX" ]]; then
   echo "提示：未检测到前端构建产物 $STATIC_INDEX，仅启动 API 服务。" >&2

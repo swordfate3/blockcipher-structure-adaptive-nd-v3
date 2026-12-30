@@ -7,9 +7,11 @@ import re
 import tempfile
 import threading
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, cast
+
+UTC = timezone.utc  # noqa: UP017 - keep Python 3.10 compatibility for GPU training hosts
 
 _RUN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 _ATTEMPT_DIR_RE = re.compile(r"[0-9]{3,}")

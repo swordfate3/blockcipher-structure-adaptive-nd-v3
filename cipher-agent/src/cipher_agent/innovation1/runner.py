@@ -20,8 +20,8 @@ from torch import Tensor, nn
 from cipher_agent.innovation1.data import (
     generate_random_key_pair_split,
     load_cipher_module_from_path,
-    probe_best_input_diff,
 )
+from cipher_agent.innovation1.diff_search import select_best_input_diff_two_stage
 from cipher_agent.innovation1.encoder import encode_bits
 from cipher_agent.innovation1.models import (
     FlexibleUnifiedRepMLP,
@@ -449,46 +449,11 @@ def run_innovation1_experiment(
     if selected_rounds > spec.total_rounds:
         raise ValueError("rounds cannot exceed cipher spec total_rounds")
 
-    if input_diff_hex is None:
-        resolved_diff = probe_best_input_diff(cipher_module, spec)
-    else:
-        validate_hex_string(input_diff_hex)
-        resolved_diff = input_diff_hex
-    validate_hex_string(resolved_diff)
-
     if store.current_attempt is None:
         store.start_attempt()
     attempt_dir = store.current_attempt
     if attempt_dir is None:
         raise RuntimeError("failed to create run attempt directory")
-
-    train_bits, train_labels = generate_random_key_pair_split(
-        cipher_module,
-        spec,
-        selected_rounds,
-        resolved_diff,
-        budget.train_samples,
-        _derive_seed(budget.seed, "innovation1", "data", "train"),
-    )
-    dev_bits, dev_labels = generate_random_key_pair_split(
-        cipher_module,
-        spec,
-        selected_rounds,
-        resolved_diff,
-        budget.dev_samples,
-        _derive_seed(budget.seed, "innovation1", "data", "dev"),
-    )
-    test_bits, test_labels = generate_random_key_pair_split(
-        cipher_module,
-        spec,
-        selected_rounds,
-        resolved_diff,
-        budget.test_samples,
-        _derive_seed(budget.seed, "innovation1", "data", "test"),
-    )
-    train_bits = train_bits.to(device)
-    dev_bits = dev_bits.to(device)
-    test_bits = test_bits.to(device)
 
     baseline = next(
         (
@@ -522,6 +487,86 @@ def run_innovation1_experiment(
         selected = selected_candidate
     if selected.block_bits != spec.block_bits:
         raise ValueError("selected representation block_bits mismatch")
+
+    if input_diff_hex is None:
+        probe_rep = selected
+        if probe_rep.kind == "R3_derived":
+            stage1_rep = next(
+                (
+                    candidate
+                    for candidate in diagnosis.candidates
+                    if candidate.name == diagnosis.stage1_representation
+                    and candidate.kind != "R3_derived"
+                ),
+                None,
+            )
+            probe_rep = stage1_rep if stage1_rep is not None else baseline
+        diff_report = select_best_input_diff_two_stage(
+            cipher_module,
+            spec,
+            probe_rep,
+            budget,
+            target_rounds=selected_rounds,
+            device=device,
+            top_k=3,
+        )
+        resolved_diff = diff_report.selected_diff_hex
+        if not store.has_completed_step("diff_search.json"):
+            store.write_json_atomic(
+                "diff_search.json", diff_report.model_dump(mode="json")
+            )
+        store.append_event(
+            {
+                "event": "input_diff_selected",
+                "node": "run_innovation1",
+                "method": diff_report.method,
+                "selected_diff_hex": resolved_diff,
+                "probe_round": diff_report.probe_round,
+                "neural_eval_round": diff_report.neural_eval_round,
+                "candidates_evaluated": diff_report.total_candidates_evaluated,
+                "top_candidates": [
+                    {
+                        "diff_hex": c.diff_hex,
+                        "source": c.source,
+                        "static_score": c.static_score,
+                        "neural_dev_acc": c.neural_dev_acc,
+                    }
+                    for c in diff_report.top_candidates[:3]
+                ],
+            }
+        )
+    else:
+        validate_hex_string(input_diff_hex)
+        resolved_diff = input_diff_hex
+    validate_hex_string(resolved_diff)
+
+    train_bits, train_labels = generate_random_key_pair_split(
+        cipher_module,
+        spec,
+        selected_rounds,
+        resolved_diff,
+        budget.train_samples,
+        _derive_seed(budget.seed, "innovation1", "data", "train"),
+    )
+    dev_bits, dev_labels = generate_random_key_pair_split(
+        cipher_module,
+        spec,
+        selected_rounds,
+        resolved_diff,
+        budget.dev_samples,
+        _derive_seed(budget.seed, "innovation1", "data", "dev"),
+    )
+    test_bits, test_labels = generate_random_key_pair_split(
+        cipher_module,
+        spec,
+        selected_rounds,
+        resolved_diff,
+        budget.test_samples,
+        _derive_seed(budget.seed, "innovation1", "data", "test"),
+    )
+    train_bits = train_bits.to(device)
+    dev_bits = dev_bits.to(device)
+    test_bits = test_bits.to(device)
 
     representations: list[RepresentationSpec] = [baseline]
     # When Stage-2 GPD is selected and a distinct Stage-1 geometric alignment

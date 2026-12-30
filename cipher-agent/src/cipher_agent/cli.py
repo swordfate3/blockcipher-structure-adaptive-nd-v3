@@ -104,6 +104,18 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Optional analysis scope override (both, innovation1, or innovation2)",
     )
     analyze_parser.add_argument(
+        "--extractor",
+        choices=("pi_sdk", "auto", "langchain"),
+        default=None,
+        help="Optional cipher extractor backend override (default from budget: pi_sdk)",
+    )
+    analyze_parser.add_argument(
+        "--max-extractor-tool-calls",
+        type=int,
+        default=None,
+        help="Optional max tool calls for Pi SDK paper extraction",
+    )
+    analyze_parser.add_argument(
         "--thinking-level",
         choices=("off", "minimal", "low", "medium", "high", "xhigh", "max"),
         default=None,
@@ -269,11 +281,20 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
     from cipher_agent.storage.run_store import RunStore
 
     budget = _load_budget(Path(str(args.budget)))
+    budget_overrides: dict[str, Any] = {}
     if args.scope is not None:
+        budget_overrides["analysis_scope"] = str(args.scope)
+    if args.extractor is not None:
+        budget_overrides["extractor_backend"] = str(args.extractor)
+    if args.max_extractor_tool_calls is not None:
+        budget_overrides["max_extractor_tool_calls"] = int(
+            args.max_extractor_tool_calls
+        )
+    if budget_overrides:
         from cipher_agent.schemas.experiment import BudgetPolicy
 
         budget = BudgetPolicy.model_validate(
-            {**budget.model_dump(), "analysis_scope": str(args.scope)}
+            {**budget.model_dump(), **budget_overrides}
         )
     input_path = Path(str(args.input))
     if not input_path.is_file():
