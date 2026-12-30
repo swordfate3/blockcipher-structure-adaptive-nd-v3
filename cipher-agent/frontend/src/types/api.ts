@@ -200,6 +200,7 @@ export interface PeelProbeResult {
   peel_rounds: number;
   peeler_kind: string;
   bit_acc: number;
+  active_bit_acc?: number | null;
   exact_block_acc: number;
   feasible: boolean;
   checkpoint_path: string;

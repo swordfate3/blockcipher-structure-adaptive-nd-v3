@@ -9,7 +9,12 @@ from cipher_agent.schemas.cipher_spec import validate_hex_string
 ExecutionMode = Literal["demo_fast", "screen", "formal"]
 AnalysisScope = Literal["both", "innovation1", "innovation2"]
 ExtractorBackend = Literal["pi_sdk", "auto", "langchain"]
-PeelerKind = Literal["arx_carry_lstm", "spn_group_lstm", "generic_bit_bilstm"]
+PeelerKind = Literal[
+    "arx_carry_lstm",
+    "spn_group_lstm",
+    "generic_bit_bilstm",
+    "feistel_branch_peeler",
+]
 
 
 class BudgetPolicy(BaseModel):
@@ -108,6 +113,7 @@ class PeelProbeResult(BaseModel):
     peel_rounds: int = Field(ge=1)
     peeler_kind: PeelerKind
     bit_acc: float = Field(ge=0.0, le=1.0)
+    active_bit_acc: float | None = Field(default=None, ge=0.0, le=1.0)
     exact_block_acc: float = Field(ge=0.0, le=1.0)
     feasible: bool
     checkpoint_path: str

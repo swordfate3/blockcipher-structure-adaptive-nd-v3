@@ -85,6 +85,8 @@ function peelerLabel(kind: string | null | undefined): string {
       return "SPNGroupLSTM（S 盒分组对齐）";
     case "generic_bit_bilstm":
       return "GenericBitBiLSTM（通用双向位级）";
+    case "feistel_branch_peeler":
+      return "FeistelBranchPeeler（Feistel 左右分支分离）";
     default:
       return kind ?? "—";
   }
@@ -871,7 +873,15 @@ export default function ResultsDashboardView({
                             <tr key={`${probe.peel_rounds}-${probe.peeler_kind}`}>
                               <td className="num mono">k={probe.peel_rounds}</td>
                               <td className="mono">{probe.peeler_kind}</td>
-                              <td className="num mono">{fmtPct(probe.bit_acc, 2)}</td>
+                              <td className="num mono">
+                                {fmtPct(probe.bit_acc, 2)}
+                                {probe.active_bit_acc != null ? (
+                                  <span className="muted">
+                                    {" "}
+                                    (F支 {fmtPct(probe.active_bit_acc, 2)})
+                                  </span>
+                                ) : null}
+                              </td>
                               <td className="num mono">
                                 {fmtPct(probe.exact_block_acc, 2)}
                               </td>

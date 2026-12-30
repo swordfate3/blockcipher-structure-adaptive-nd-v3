@@ -232,9 +232,11 @@ def test_probe_pi_extractor_runtime_reports_ready_and_missing(tmp_path: Path) ->
 
 def _start_mock_openai_server(
     kat: KatVector,
+    *,
+    scenario: str = "default",
 ) -> tuple[ThreadingHTTPServer, str, dict[str, Any]]:
     spec_dict = _good_spec_dict(kat)
-    state: dict[str, Any] = {"step": 0, "requests": []}
+    state: dict[str, Any] = {"step": 0, "requests": [], "payloads": []}
 
     def _sse_tool_call(call_id: str, name: str, arguments: dict[str, Any]) -> bytes:
         args_str = json.dumps(arguments, ensure_ascii=False)
@@ -320,10 +322,78 @@ def _start_mock_openai_server(
                     ],
                 }
             )
+            state["payloads"].append(payload)
             step = state["step"]
             state["step"] = step + 1
 
-            if step == 0:
+            if scenario == "probe_cap":
+                if step in (0, 1, 2):
+                    body = _sse_tool_call(
+                        f"call_probe_{step + 1}",
+                        "probe_cipher_python",
+                        {"code": f"print('probe-check-{step + 1}')"},
+                    )
+                elif step == 3:
+                    body = _sse_tool_call(
+                        "call_submit_after_probe_cap",
+                        "submit_and_verify_cipher",
+                        {
+                            "spec": spec_dict,
+                            "python_source": _GOOD_TOY_ARX_CODE,
+                            "extraction_notes": "submit after probe guard",
+                        },
+                    )
+                else:
+                    body = _sse_text("ToyARX32 extracted and verified.")
+            elif scenario == "quick_submit":
+                if step == 0:
+                    body = _sse_tool_call(
+                        "call_submit_quick",
+                        "submit_and_verify_cipher",
+                        {
+                            "spec": spec_dict,
+                            "python_source": _GOOD_TOY_ARX_CODE,
+                            "extraction_notes": "immediate submit",
+                        },
+                    )
+                else:
+                    body = _sse_text("ToyARX32 extracted and verified.")
+            elif scenario == "post_submit_probe":
+                if step in (0, 1):
+                    body = _sse_tool_call(
+                        f"call_pre_probe_{step + 1}",
+                        "probe_cipher_python",
+                        {"code": f"print('pre-probe-{step + 1}')"},
+                    )
+                elif step == 2:
+                    body = _sse_tool_call(
+                        "call_submit_bad_post_probe",
+                        "submit_and_verify_cipher",
+                        {
+                            "spec": spec_dict,
+                            "python_source": _BAD_TOY_ARX_CODE,
+                            "extraction_notes": "first draft with xor bug",
+                        },
+                    )
+                elif step == 3:
+                    body = _sse_tool_call(
+                        "call_post_probe_3",
+                        "probe_cipher_python",
+                        {"code": "print('post-submit-probe')"},
+                    )
+                elif step == 4:
+                    body = _sse_tool_call(
+                        "call_submit_good_post_probe",
+                        "submit_and_verify_cipher",
+                        {
+                            "spec": spec_dict,
+                            "python_source": _GOOD_TOY_ARX_CODE,
+                            "extraction_notes": "fixed after failed submission",
+                        },
+                    )
+                else:
+                    body = _sse_text("ToyARX32 extracted and verified.")
+            elif step == 0:
                 body = _sse_tool_call(
                     "call_search_1",
                     "search_document",
@@ -439,6 +509,7 @@ def test_extract_and_verify_cipher_via_real_pi_sdk_e2e(tmp_path: Path) -> None:
         # Verify trace log contains multi-step events and ZERO secret leakage
         trace_text = store.events_path.read_text(encoding="utf-8")
         assert "pi_extraction_event" in trace_text
+        assert "agent_end_diagnostics" in trace_text
         assert '"extractor": "pi_sdk"' in trace_text
         assert canary_secret not in trace_text
         assert canary_secret not in Path(artifact.module_path).read_text(encoding="utf-8")
@@ -447,3 +518,614 @@ def test_extract_and_verify_cipher_via_real_pi_sdk_e2e(tmp_path: Path) -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_small_model_coercion_fences_hints_and_vision_gating(tmp_path: Path) -> None:
+    from cipher_agent.extraction.pi_extractor import _model_likely_supports_vision
+    from cipher_agent.extraction.tools import (
+        build_repair_hints,
+        coerce_spec_for_validation,
+        strip_markdown_code_fences,
+    )
+    from cipher_agent.schemas.cipher_spec import SandboxVerificationReport
+
+    # 1. Markdown fence stripping
+    fenced = "```python\nx = 1\n```\n"
+    assert strip_markdown_code_fences(fenced) == "x = 1\n"
+
+    # 2. Messy small-model JSON string spec coercion
+    messy_json = json.dumps(
+        {
+            "name": "ToyARX32",
+            "family": "arx",
+            "block_bits": "32",
+            "key_bits": "64",
+            "total_rounds": "4",
+            "extra_unused_field": "ignored",
+            "recommended_input_diff_hex": "0x0000 0001",
+            "final_round": {"operations": "mod_add", "unknown_flag": True},
+            "kat_vectors": [
+                {
+                    "plaintext": "0x0102 0304",
+                    "key": "0x0001_0203-04050607",
+                    "ciphertext": "deadbeef",
+                }
+            ],
+        }
+    )
+    coerced = coerce_spec_for_validation(messy_json)
+    assert coerced["family"] == "ARX"
+    assert coerced["block_bits"] == 32
+    assert coerced["bit_order"] == "MSB0"
+    assert coerced["word_layout"] == {"num_words": 2, "word_bits": 16}
+    assert coerced["recommended_input_diff_hex"] == "00000001"
+    assert coerced["kat_vectors"][0]["plaintext_hex"] == "01020304"
+    assert coerced["kat_vectors"][0]["key_hex"] == "0001020304050607"
+    assert coerced["kat_vectors"][0]["rounds"] == 4
+    assert "extra_unused_field" not in coerced
+
+    # 3. End-to-end submit_and_verify_cipher accepts JSON-string spec + fenced code
+    doc = IngestedDocument(
+        source_path=str(tmp_path / "toy.txt"),
+        source_kind="text",
+        source_sha256="b" * 64,
+        text="--- PAGE 1 ---\nSpecification of ToyARX32\n--- PAGE 2 ---\nTest vector\n",
+        page_count=2,
+        ocr_used=False,
+    )
+    store = RunStore.claim(tmp_path / "runs", "small-model-coerce")
+    store.start_attempt()
+    kat = _compute_reference_kat()
+    toolbox = DocumentToolbox(
+        doc=doc,
+        store=store,
+        external_kats=[kat],
+        context_window=16384,
+    )
+    assert toolbox._max_read_chars == 6000
+    assert toolbox._max_pages_per_read == 3
+    meta = toolbox.build_document_meta()
+    assert meta["has_test_vectors_hint"] is True
+    pipe_resp = toolbox.search_document(query="nonexistent|ToyARX32|also_missing", regex=False)
+    assert pipe_resp["ok"] is True
+    assert pipe_resp["details"]["hit_count"] >= 1
+
+    resp = toolbox.dispatch(
+        "submit_and_verify_cipher",
+        {
+            "spec": json.dumps(
+                {
+                    "name": "ToyARX32",
+                    "family": "arx",
+                    "block_bits": "32",
+                    "key_bits": "64",
+                    "total_rounds": "4",
+                    "final_round": {"operations": ["modular_add"]},
+                    "extra_note": "drop-me",
+                }
+            ),
+            "python_source": f"```python\n{_GOOD_TOY_ARX_CODE}\n```",
+        },
+    )
+    assert resp["ok"] is True
+    assert resp["details"]["passed"] is True
+
+    # 4. Actionable repair hints for AST struct & KAT mismatch
+    ast_rep = SandboxVerificationReport(
+        passed=False,
+        ast_safe=False,
+        roundtrip_ok=False,
+        kat_status="FAIL",
+        avalanche_ok=False,
+        code_sha256="",
+        errors=["AST violation: disallowed import 'struct'"],
+    )
+    hints_ast = build_repair_hints(ast_rep)
+    assert any("int.from_bytes" in h for h in hints_ast)
+
+    kat_rep = SandboxVerificationReport(
+        passed=False,
+        ast_safe=True,
+        roundtrip_ok=True,
+        kat_status="FAIL",
+        avalanche_ok=True,
+        code_sha256="c" * 64,
+        errors=["KAT[0] mismatch at rounds=4"],
+    )
+    hints_kat = build_repair_hints(kat_rep)
+    assert any("endianness" in h.lower() for h in hints_kat)
+
+    # 5. Vision gating disables image tool for text-only / small-context models
+    assert _model_likely_supports_vision("qwen2.5-coder:14b", 32768) is False
+    assert _model_likely_supports_vision("llama3.1:8b", 128000) is False
+    assert _model_likely_supports_vision("deepseek-chat", 65536) is False
+    assert _model_likely_supports_vision("custom-small-model", 16384) is False
+    assert _model_likely_supports_vision("gpt-4o-mini", 128000) is True
+    assert _model_likely_supports_vision("qwen2.5-vl-7b", 32768) is True
+    assert _model_likely_supports_vision("deepseek-flash", 131072) is True
+
+
+def test_local_endpoint_helpers_default_low_thinking_and_disable_images() -> None:
+    from cipher_agent.extraction.pi_extractor import (
+        _is_local_or_private_llm_endpoint,
+        _resolve_effective_supports_vision,
+        _resolve_effective_thinking_level,
+    )
+
+    local_urls = (
+        "http://127.0.0.1:8080/v1",
+        "http://localhost:8080/v1",
+        "http://localhost.:8080/v1",
+        "localhost:8080/v1",
+        "http://[::1]:8080/v1",
+        "http://[::ffff:127.0.0.1]:8080/v1",
+        "http://[fe80::1]:8080/v1",
+        "http://[fc00::1]:8080/v1",
+        "http://[::]:8080/v1",
+        "http://foo.local/v1",
+        "http://172.20.16.1:8080/v1",
+        "http://10.1.2.3:8000/v1",
+        "http://192.168.1.50:8080/v1",
+    )
+    for url in local_urls:
+        assert _is_local_or_private_llm_endpoint(url, "custom-model") is True
+
+    remote_urls = (
+        "https://10.evil.com/v1",
+        "https://172.example.net/v1",
+        "https://192.168.foo.example/v1",
+        "https://api.openai.com/v1",
+        "http://example.test/v1",
+    )
+    for url in remote_urls:
+        assert _is_local_or_private_llm_endpoint(url, "custom-model") is False
+    assert (
+        _is_local_or_private_llm_endpoint(
+            "https://10.evil.com/v1",
+            "qwen4-35b-a3b-custom-qwen4-abliterated-ultra",
+        )
+        is False
+    )
+
+    assert _resolve_effective_thinking_level(
+        None,
+        base_url="http://172.20.16.1:8080/v1",
+        model_name="qwen4-35b-a3b-custom-qwen4-abliterated-ultra",
+    ) == ("low", True)
+    assert _resolve_effective_thinking_level(
+        "high",
+        base_url="http://127.0.0.1:8080/v1",
+        model_name="qwen4-35b-a3b-custom-qwen4-abliterated-ultra",
+    ) == ("high", False)
+    assert _resolve_effective_thinking_level(
+        None,
+        base_url="https://10.evil.com/v1",
+        model_name="qwen4-35b-a3b-custom-qwen4-abliterated-ultra",
+    ) == (None, False)
+    assert _resolve_effective_thinking_level(
+        None,
+        base_url="https://api.openai.com/v1",
+        model_name="gpt-4o-mini",
+    ) == (None, False)
+
+    assert (
+        _resolve_effective_supports_vision(
+            model_name="qwen4-35b-a3b-custom-qwen4-abliterated-ultra",
+            context_window=None,
+            base_url="http://172.20.16.1:8080/v1",
+        )
+        is False
+    )
+    assert (
+        _resolve_effective_supports_vision(
+            model_name="gpt-4o-mini",
+            context_window=128000,
+            base_url="https://api.openai.com/v1",
+        )
+        is True
+    )
+
+
+def test_redaction_helpers_cover_nested_depth_case_and_boundaries() -> None:
+    from cipher_agent.extraction.pi_extractor import (
+        _redact_text,
+        _sanitize_diag_value,
+        _sanitize_event_payload,
+    )
+
+    secret = "CANARY-SECRET-BOUNDARY-0123456789"
+    boundary = "a" * 990 + secret + " tail"
+    redacted_boundary = _redact_text(boundary, secret, max_len=1000)
+    assert secret not in redacted_boundary
+    assert secret[:12] not in redacted_boundary
+    assert len(redacted_boundary) <= 1000
+
+    padded = "b" * 490 + secret + " trailing"
+    sanitized_boundary = _sanitize_diag_value(padded, secret=secret)
+    assert secret[:12] not in sanitized_boundary
+    assert len(sanitized_boundary) <= 500
+
+    generic = (
+        "Authorization: Bearer super-secret-token-123456 "
+        "key=sk-abcdefgh12345678 "
+        "url=https://alice:supersecretpass@example.com/path"
+    )
+    redacted_generic = _redact_text(generic, None)
+    assert "super-secret-token-123456" not in redacted_generic
+    assert "sk-abcdefgh12345678" not in redacted_generic
+    assert "supersecretpass" not in redacted_generic
+    assert "https://[REDACTED]@example.com/path" in redacted_generic
+
+    clean = _sanitize_event_payload(
+        {
+            "kind": "agent_end_diagnostics",
+            "Authorization": f"Bearer {secret}",
+            "API_KEY": "sk-topkey-1234567890",
+            "X-API-Key": "x-api-key-top-secret",
+            "Password": "password-case-secret",
+            "Secret": "secret-case-secret",
+            "token": "token-case-secret",
+            "roles": {"assistant": 2, "toolResult": 1},
+            f"name-{secret}": "safe value",
+            "nested_key": {
+                f"inner-name-{secret}": {"note": "ok", "leak": secret},
+            },
+            "depth_list": [[[secret, f"Bearer {secret}"]]],
+            "depth_dict": {
+                "a": {
+                    "b": {
+                        secret: f"url https://u:{secret}@host.example/x",
+                        "normal": "ok",
+                    }
+                }
+            },
+            "tool_names": ["probe_cipher_python", "submit_and_verify_cipher"],
+        },
+        secret=secret,
+    )
+    dumped = json.dumps(clean)
+    assert secret not in dumped
+    assert "sk-topkey-1234567890" not in dumped
+    assert "x-api-key-top-secret" not in dumped
+    assert "password-case-secret" not in dumped
+    assert "secret-case-secret" not in dumped
+    assert "token-case-secret" not in dumped
+    assert clean["roles"] == {"assistant": 2, "toolResult": 1}
+    assert clean["tool_names"] == [
+        "probe_cipher_python",
+        "submit_and_verify_cipher",
+    ]
+    for sensitive in (
+        "Authorization",
+        "API_KEY",
+        "X-API-Key",
+        "Password",
+        "Secret",
+        "token",
+    ):
+        assert sensitive not in clean
+
+
+def test_coerce_spec_preserves_kat_vector_aliases() -> None:
+    from cipher_agent.extraction.tools import coerce_spec_for_validation
+
+    base_spec: dict[str, Any] = {
+        "name": "ToyARX32",
+        "family": "ARX",
+        "block_bits": 32,
+        "key_bits": 64,
+        "total_rounds": 4,
+        "final_round": {"operations": ["xor"]},
+    }
+    kat_item = {
+        "plaintext": "01234567",
+        "key": "0011223344556677",
+        "ciphertext": "deadbeef",
+        "rounds": 4,
+    }
+    for alias in ("kat_vector", "kats", "test_vectors", "KAT_VECTOR"):
+        coerced = coerce_spec_for_validation({**base_spec, alias: [kat_item]})
+        assert len(coerced["kat_vectors"]) == 1
+        assert coerced["kat_vectors"][0]["plaintext_hex"] == "01234567"
+        assert coerced["kat_vectors"][0]["key_hex"] == "0011223344556677"
+        assert coerced["kat_vectors"][0]["ciphertext_hex"] == "deadbeef"
+
+
+def test_real_pi_sdk_probe_cap_blocks_third_pre_submit_probe(tmp_path: Path) -> None:
+    status = probe_pi_extractor_runtime()
+    if not status.ready:
+        pytest.skip(f"Pi SDK worker not built: {status.reason}")
+
+    kat = _compute_reference_kat()
+    server, base_url, mock_state = _start_mock_openai_server(
+        kat, scenario="probe_cap"
+    )
+    canary_secret = "sk-probe-cap-canary-secret-998877"
+    try:
+        src_path = tmp_path / "toy_arx_probe_cap.txt"
+        src_path.write_text(
+            "ToyARX32 32-bit block, 64-bit key, 4 rounds.\n"
+            f"Test Vector: PT={kat.plaintext_hex} KEY={kat.key_hex} CT={kat.ciphertext_hex}\n",
+            encoding="utf-8",
+        )
+        doc = IngestedDocument(
+            source_path=str(src_path),
+            source_kind="text",
+            source_sha256="c" * 64,
+            text=src_path.read_text(encoding="utf-8"),
+            page_count=1,
+            ocr_used=False,
+        )
+        store = RunStore.claim(tmp_path / "runs", "pi-probe-cap")
+        store.start_attempt()
+        llm = GuardedLLMClient(
+            max_calls=20,
+            config=LLMConfig(
+                api_key=canary_secret,
+                base_url=base_url,
+                api_type="openai-completions",
+                model="mock-pi-model",
+                temperature=0.0,
+                timeout_sec=30.0,
+            ),
+        )
+        artifact = extract_and_verify_cipher_via_pi(
+            doc,
+            llm,
+            store,
+            max_repairs=3,
+            max_tool_calls=12,
+            external_kats=[kat],
+        )
+        assert artifact.verification.passed is True
+
+        events = [
+            json.loads(line)
+            for line in store.events_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        probe_calls = [
+            ev
+            for ev in events
+            if ev.get("kind") == "tool_call"
+            and ev.get("tool") == "probe_cipher_python"
+        ]
+        assert len(probe_calls) == 2
+        guard_events = [
+            ev for ev in events if ev.get("kind") == "tool_guard"
+        ]
+        assert guard_events
+        assert guard_events[0]["reason"] == "probe_limit_before_submit"
+        assert any(
+            "PROBE_LIMIT_REACHED" in json.dumps(payload)
+            for payload in mock_state["payloads"][3:]
+        )
+        assert any(ev.get("kind") == "agent_end_diagnostics" for ev in events)
+        assert canary_secret not in store.events_path.read_text(encoding="utf-8")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_real_pi_sdk_local_endpoint_defaults_low_thinking_and_no_images(
+    tmp_path: Path,
+) -> None:
+    status = probe_pi_extractor_runtime()
+    if not status.ready:
+        pytest.skip(f"Pi SDK worker not built: {status.reason}")
+
+    kat = _compute_reference_kat()
+    server, base_url, mock_state = _start_mock_openai_server(
+        kat, scenario="quick_submit"
+    )
+    canary_secret = "sk-local-endpoint-canary-secret-998877"
+    try:
+        doc = IngestedDocument(
+            source_path=str(tmp_path / "toy_arx_paper.pdf"),
+            source_kind="pdf",
+            source_sha256="d" * 64,
+            text=(
+                "--- PAGE 1 ---\nToyARX32 32-bit block, 64-bit key, 4 rounds.\n"
+                f"Test Vector: PT={kat.plaintext_hex} KEY={kat.key_hex} "
+                f"CT={kat.ciphertext_hex}\n"
+            ),
+            page_count=1,
+            ocr_used=False,
+        )
+        store = RunStore.claim(tmp_path / "runs", "pi-local-defaults")
+        store.start_attempt()
+        llm = GuardedLLMClient(
+            max_calls=20,
+            config=LLMConfig(
+                api_key=canary_secret,
+                base_url=base_url,
+                api_type="openai-completions",
+                model="qwen4-35b-a3b-custom-qwen4-abliterated-ultra",
+                temperature=0.0,
+                timeout_sec=30.0,
+                thinking_level=None,
+            ),
+        )
+        artifact = extract_and_verify_cipher_via_pi(
+            doc,
+            llm,
+            store,
+            max_repairs=1,
+            max_tool_calls=8,
+            external_kats=[kat],
+        )
+        assert artifact.verification.passed is True
+
+        first_req = mock_state["requests"][0]
+        assert "render_pdf_page_image" not in first_req["tool_names"]
+        assert set(first_req["tool_names"]) == {
+            "search_document",
+            "read_document_pages",
+            "probe_cipher_python",
+            "submit_and_verify_cipher",
+        }
+        first_payload = mock_state["payloads"][0]
+        assert first_payload.get("reasoning_effort") == "low"
+
+        events = [
+            json.loads(line)
+            for line in store.events_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        started = next(
+            ev for ev in events if ev.get("event") == "cipher_extraction_started"
+        )
+        assert started["local_endpoint"] is True
+        assert started["supports_vision"] is False
+        assert started["llm_thinking_level"] is None
+        assert started["llm_thinking_level_effective"] == "low"
+        assert started["llm_thinking_level_default_applied"] is True
+        session_started = next(
+            ev for ev in events if ev.get("kind") == "session_started"
+        )
+        assert session_started["thinking_level"] == "low"
+        assert session_started["can_render_images"] is False
+        assert canary_secret not in store.events_path.read_text(encoding="utf-8")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+def test_real_pi_sdk_allows_probe_after_first_failed_submission(
+    tmp_path: Path,
+) -> None:
+    status = probe_pi_extractor_runtime()
+    if not status.ready:
+        pytest.skip(f"Pi SDK worker not built: {status.reason}")
+
+    kat = _compute_reference_kat()
+    server, base_url, mock_state = _start_mock_openai_server(
+        kat, scenario="post_submit_probe"
+    )
+    canary_secret = "sk-post-submit-probe-canary-998877"
+    try:
+        src_path = tmp_path / "toy_arx_post_probe.txt"
+        src_path.write_text(
+            "ToyARX32 32-bit block, 64-bit key, 4 rounds.\n"
+            f"Test Vector: PT={kat.plaintext_hex} KEY={kat.key_hex} CT={kat.ciphertext_hex}\n",
+            encoding="utf-8",
+        )
+        doc = IngestedDocument(
+            source_path=str(src_path),
+            source_kind="text",
+            source_sha256="e" * 64,
+            text=src_path.read_text(encoding="utf-8"),
+            page_count=1,
+            ocr_used=False,
+        )
+        store = RunStore.claim(tmp_path / "runs", "pi-post-probe")
+        store.start_attempt()
+        llm = GuardedLLMClient(
+            max_calls=20,
+            config=LLMConfig(
+                api_key=canary_secret,
+                base_url=base_url,
+                api_type="openai-completions",
+                model="mock-pi-model",
+                temperature=0.0,
+                timeout_sec=30.0,
+            ),
+        )
+        artifact = extract_and_verify_cipher_via_pi(
+            doc,
+            llm,
+            store,
+            max_repairs=3,
+            max_tool_calls=12,
+            external_kats=[kat],
+        )
+        assert artifact.verification.passed is True
+
+        events = [
+            json.loads(line)
+            for line in store.events_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        probe_calls = [
+            ev
+            for ev in events
+            if ev.get("kind") == "tool_call"
+            and ev.get("tool") == "probe_cipher_python"
+        ]
+        assert len(probe_calls) == 3
+        assert not any(ev.get("kind") == "tool_guard" for ev in events)
+        assert canary_secret not in store.events_path.read_text(encoding="utf-8")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("level", ["xhigh", "max"])
+def test_real_pi_sdk_preserves_explicit_high_thinking_levels(
+    tmp_path: Path,
+    level: str,
+) -> None:
+    status = probe_pi_extractor_runtime()
+    if not status.ready:
+        pytest.skip(f"Pi SDK worker not built: {status.reason}")
+
+    kat = _compute_reference_kat()
+    server, base_url, mock_state = _start_mock_openai_server(
+        kat, scenario="quick_submit"
+    )
+    canary_secret = "sk-thinking-level-canary-998877"
+    try:
+        src_path = tmp_path / f"toy_arx_{level}.txt"
+        src_path.write_text(
+            "ToyARX32 32-bit block, 64-bit key, 4 rounds.\n"
+            f"Test Vector: PT={kat.plaintext_hex} KEY={kat.key_hex} CT={kat.ciphertext_hex}\n",
+            encoding="utf-8",
+        )
+        doc = IngestedDocument(
+            source_path=str(src_path),
+            source_kind="text",
+            source_sha256="f" * 64,
+            text=src_path.read_text(encoding="utf-8"),
+            page_count=1,
+            ocr_used=False,
+        )
+        store = RunStore.claim(tmp_path / "runs", f"pi-thinking-{level}")
+        store.start_attempt()
+        llm = GuardedLLMClient(
+            max_calls=20,
+            config=LLMConfig(
+                api_key=canary_secret,
+                base_url=base_url,
+                api_type="openai-completions",
+                model="mock-pi-model",
+                temperature=0.0,
+                timeout_sec=30.0,
+                thinking_level=level,  # type: ignore[arg-type]
+            ),
+        )
+        artifact = extract_and_verify_cipher_via_pi(
+            doc,
+            llm,
+            store,
+            max_repairs=1,
+            max_tool_calls=8,
+            external_kats=[kat],
+        )
+        assert artifact.verification.passed is True
+
+        first_payload = mock_state["payloads"][0]
+        assert first_payload.get("reasoning_effort") == level
+        events = [
+            json.loads(line)
+            for line in store.events_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        session_started = next(
+            ev for ev in events if ev.get("kind") == "session_started"
+        )
+        assert session_started["thinking_level"] == level
+        assert session_started["requested_thinking_level"] == level
+        assert session_started["thinking_level_clamped"] is False
+    finally:
+        server.shutdown()
+        server.server_close()
+

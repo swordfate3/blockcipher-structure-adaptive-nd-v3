@@ -42,76 +42,60 @@ EXCLUDED_DIR_NAMES: frozenset[str] = frozenset(
 )
 EXCLUDED_SUFFIXES: frozenset[str] = frozenset({".pyc", ".pyo", ".pyd"})
 
-QUICKSTART_WINDOWS = """Cipher Agent Windows 免环境便携安装包 — 快速开始
-============================================================
+QUICKSTART_WINDOWS = """Cipher Agent 一键使用指南（Windows 免环境版）
+================================================
 
-无需预先安装 Python、pip、Conda 或 Node.js，无需管理员权限。
+无需安装 Python / Conda / Node.js，3 步直接出结果（只需填一次模型 API）：
 
-1. 首次安装并启动：
-   直接双击 `start-web.bat`
+第 1 步：一键启动
+  直接双击 `start-web.bat`
+  - 首次运行会自动把环境装到当前目录（有 NVIDIA 显卡直接按回车默认用 GPU）
+  - 完成后自动打开浏览器：http://127.0.0.1:8765
+  - 国内下载慢可在终端运行：.\\start-web.bat -Mirror tuna
 
-   首次运行将自动完成以下步骤：
-   - 自动下载独立版 uv 到本目录 `.tools\\uv\\`（不修改系统环境变量）
-   - 自动检测本机 CPU 与 NVIDIA GPU：
-     * 若检测到 NVIDIA GPU，会提示你选择：
-       [1] 使用 GPU 加速（CUDA 版 PyTorch，默认）
-       [2] 仅使用 CPU（轻量 CPU 版 PyTorch，不使用 GPU）
-       [3] 轻量浏览模式（不安装 PyTorch，仅浏览结果与调用 LLM）
-     * 若未检测到 NVIDIA GPU，自动配置为轻量 CPU 模式
-   - 自动拉取独立 Python 3.12 并创建 `.venv-win\\`（含 PDF 图像渲染 `pypdfium2`）
-   - 自动下载独立 Node.js 22 到 `.tools\\node\\` 并安装默认论文提取引擎（Pi Agent SDK）
-   - 启动本地工作台并自动在浏览器打开 http://127.0.0.1:8765
+第 2 步：填一次模型 API（自动记住）
+  在页面「模型与推理配置」填入：接口地址（Base URL）、API Key、模型名，
+  点「测试接口连接」通过即可。
 
-2. 国内网络加速（可选，同时加速 PyPI / Node / npm）：
-   在 PowerShell 或 CMD 中运行：
-     .\\start-web.bat -Mirror tuna
+第 3 步：拖入文件，点启动
+  把论文 .pdf 或算法代码 .py/.c 拖进上传框，其余参数全部保持默认，
+  直接点「启动自动化分析」即可等待出图。
 
-3. 后续切换 GPU / CPU 模式：
-   - 安装级切换（CUDA PyTorch <-> CPU PyTorch）：双击 `switch-gpu-cpu.bat`
-   - 单次任务级切换（已装 CUDA PyTorch 时）：直接在 Web「新建分析」页面点击
-     「使用 GPU」或「仅使用 CPU」按钮即可自由切换。
+首次快速试跑可直接上传目录内自带的：
+  examples\\speck64\\speck64_128.py（可选同时上传 speck64_kat.json）
 
-4. 常用命令：
-   .\\start-web.ps1 -Bg       # 后台启动
-   .\\start-web.ps1 -Status   # 查看后台服务状态
-   .\\start-web.ps1 -Stop     # 停止后台服务
-   .\\start-web.ps1 -Reinstall # 重建虚拟环境
+其他常用操作（按需）：
+  - 切换 GPU / CPU 模式：双击 `switch-gpu-cpu.bat`
+  - 停止后台服务：.\\start-web.ps1 -Stop
+  - 详细进阶说明见同目录 README.md
 """
 
-QUICKSTART_LINUX = """Cipher Agent Linux 免环境便携安装包 — 快速开始
-============================================================
+QUICKSTART_LINUX = """Cipher Agent 一键使用指南（Linux 免环境版）
+================================================
 
-无需预先安装 Python、pip、Conda 或 Node.js，无需 root 权限。
+无需安装 Python / Conda / Node.js，3 步直接出结果（只需填一次模型 API）：
 
-1. 解压后进入目录并运行：
-   ./start-web.sh
+第 1 步：一键启动
+  ./start-web.sh --open
+  - 国内下载慢请用镜像加速：./start-web.sh --mirror tuna --open
+  - 首次运行会自动把环境装到当前目录（有 NVIDIA 显卡直接按回车默认用 GPU）
+  - 启动后打开浏览器：http://127.0.0.1:8765
 
-   首次运行将自动完成以下步骤：
-   - 自动下载独立版 uv 到本目录 `.tools/uv/`（不修改 ~/.bashrc）
-   - 自动检测本机 CPU 与 NVIDIA GPU：
-     * 若检测到 NVIDIA GPU，会提示你选择：
-       [1] 使用 GPU 加速（CUDA 版 PyTorch，默认）
-       [2] 仅使用 CPU（轻量 CPU 版 PyTorch，不使用 GPU）
-       [3] 轻量浏览模式（不安装 PyTorch，仅浏览结果与调用 LLM）
-     * 若未检测到 NVIDIA GPU，自动配置为轻量 CPU 模式
-   - 自动拉取独立 Python 3.12 并创建 `.venv-host/`（含 PDF 图像渲染 `pypdfium2`）
-   - 自动下载独立 Node.js 22 到 `.tools/node/` 并安装默认论文提取引擎（Pi Agent SDK）
-   - 启动本地工作台 http://127.0.0.1:8765
+第 2 步：填一次模型 API（自动记住）
+  在页面「模型与推理配置」填入：接口地址（Base URL）、API Key、模型名，
+  点「测试接口连接」通过即可。
 
-2. 国内网络加速（可选，同时加速 PyPI / Node / npm）：
-   ./start-web.sh --mirror tuna
+第 3 步：拖入文件，点启动
+  把论文 .pdf 或算法代码 .py/.c 拖进上传框，其余参数全部保持默认，
+  直接点「启动自动化分析」即可等待出图。
 
-3. 后续切换 GPU / CPU 模式：
-   - 安装级切换（CUDA PyTorch <-> CPU PyTorch）：./start-web.sh --switch-device
-   - 单次任务级切换（已装 CUDA PyTorch 时）：直接在 Web「新建分析」页面点击
-     「使用 GPU」或「仅使用 CPU」按钮即可自由切换。
+首次快速试跑可直接上传目录内自带的：
+  examples/speck64/speck64_128.py（可选同时上传 speck64_kat.json）
 
-4. 常用命令：
-   ./start-web.sh --bg --open     # 后台启动并打开浏览器
-   ./start-web.sh --status        # 查看后台服务状态
-   ./start-web.sh --stop          # 停止后台服务
-   ./start-web.sh --install-only  # 仅完成免环境安装与自检
-   ./start-web.sh --yes           # 非交互自动安装（有 GPU 默认用 GPU）
+其他常用操作（按需）：
+  - 切换 GPU / CPU 模式：./start-web.sh --switch-device
+  - 后台运行 / 停止：./start-web.sh --bg --open  |  ./start-web.sh --stop
+  - 详细进阶说明见同目录 README.md
 """
 
 

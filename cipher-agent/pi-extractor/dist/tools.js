@@ -19,9 +19,35 @@ function toPiContent(blocks) {
     return out;
 }
 export function createExtractionTools(options) {
-    const { bridge, maxToolCalls, maxVerifyAttempts, canRenderImages, state, onVerified, } = options;
+    const { bridge, maxToolCalls, maxVerifyAttempts, maxProbesBeforeSubmit = 2, canRenderImages, state, onVerified, } = options;
     async function invokeHostTool(toolName, args, signal) {
         const isSubmit = toolName === "submit_and_verify_cipher";
+        const isProbe = toolName === "probe_cipher_python";
+        if (isProbe &&
+            state.verifyAttempts === 0 &&
+            state.probesBeforeSubmit >= maxProbesBeforeSubmit) {
+            bridge.emitEvent("tool_guard", {
+                tool: toolName,
+                reason: "probe_limit_before_submit",
+                probes_before_submit: state.probesBeforeSubmit,
+                max_probes_before_submit: maxProbesBeforeSubmit,
+                tool_calls: state.toolCalls,
+            });
+            return {
+                content: [
+                    {
+                        type: "text",
+                        text: `PROBE_LIMIT_REACHED: you have already used ${state.probesBeforeSubmit}/${maxProbesBeforeSubmit} probe_cipher_python calls before your first submission. Do NOT call probe_cipher_python again now; call submit_and_verify_cipher immediately with your best complete spec and python_source. Verification diagnostics will tell you exactly what to fix, and you may run targeted probes after a failed verification.`,
+                    },
+                ],
+                details: {
+                    ok: false,
+                    probe_limit_reached: true,
+                    probes_before_submit: state.probesBeforeSubmit,
+                    max_probes_before_submit: maxProbesBeforeSubmit,
+                },
+            };
+        }
         if (isSubmit) {
             if (state.verifyAttempts >= maxVerifyAttempts) {
                 return {
@@ -49,6 +75,8 @@ export function createExtractionTools(options) {
                 };
             }
             state.explorationCalls += 1;
+            if (isProbe)
+                state.probesBeforeSubmit += 1;
         }
         state.toolCalls += 1;
         const eventDetail = {
@@ -69,6 +97,10 @@ export function createExtractionTools(options) {
         }
         else if (toolName === "render_pdf_page_image") {
             eventDetail.page = args.page;
+        }
+        if (isProbe) {
+            eventDetail.probes_before_submit = state.probesBeforeSubmit;
+            eventDetail.max_probes_before_submit = maxProbesBeforeSubmit;
         }
         bridge.emitEvent("tool_call", eventDetail);
         const resp = await bridge.requestTool(toolName, args, signal);
@@ -95,6 +127,23 @@ export function createExtractionTools(options) {
         if (!isSubmit) {
             const remaining = Math.max(0, maxToolCalls - state.explorationCalls);
             const remainingVerify = Math.max(0, maxVerifyAttempts - state.verifyAttempts);
+            if (state.verifyAttempts === 0) {
+                if (isProbe) {
+                    const remainingProbes = Math.max(0, maxProbesBeforeSubmit - state.probesBeforeSubmit);
+                    content.push({
+                        type: "text",
+                        text: remainingProbes <= 0
+                            ? " [ACTION REQUIRED: pre-submission probe limit reached (0 left). STOP probing and call submit_and_verify_cipher immediately with your best complete spec and python_source.]"
+                            : ` [ACTION REQUIRED: pre-submission probe used (${state.probesBeforeSubmit}/${maxProbesBeforeSubmit}). Prefer calling submit_and_verify_cipher now with your best complete draft; at most ${remainingProbes} further pre-submission probe(s) allowed.]`,
+                    });
+                }
+                else if (state.explorationCalls >= 2) {
+                    content.push({
+                        type: "text",
+                        text: " [ACTION REQUIRED: enough exploration. STOP calling read_document_pages, search_document, or probe_cipher_python now. Immediately call submit_and_verify_cipher with your best complete spec and python_source; iterative verification diagnostics will guide any fix.]",
+                    });
+                }
+            }
             const nudge = remaining <= 3
                 ? ` [Budget warning: only ${remaining} exploration call(s) left; call submit_and_verify_cipher soon (remaining submissions: ${remainingVerify}).]`
                 : ` [Budget: exploration ${state.explorationCalls}/${maxToolCalls}, remaining submissions: ${remainingVerify}]`;

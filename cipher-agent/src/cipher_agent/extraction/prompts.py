@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
 from cipher_agent.extraction.pdf_reader import IngestedDocument
+from cipher_agent.extraction.tools import build_repair_hints
 from cipher_agent.schemas.cipher_spec import (
     CipherSpecIR,
     KatVector,
@@ -118,6 +119,28 @@ outputs must not be constant.
 encrypt_blocks and decrypt_blocks.
 - If the document uses a different bit order or word order, translate it in \
 python_source so that the public protocol remains MSB0.
+- Before bit-shifting uint8/uint16 arrays in NumPy, cast to np.uint32/np.int64 \
+and mask with & 0xFF / & 0xFFFF / & 0xFFFFFFFF to prevent integer overflow.
+- Never import struct; use int.from_bytes(...) / int.to_bytes(...) or NumPy shifts.
+- Return raw Python source in python_source (without markdown code fences).
+
+MINIMAL MSB0 SKELETON (ADAPT THIS PATTERN):
+```python
+from __future__ import annotations
+from typing import Any
+import numpy as np
+
+def _bits_to_bytes(bits: np.ndarray) -> np.ndarray:
+    b = np.asarray(bits, dtype=np.uint8).reshape(bits.shape[0], -1, 8)
+    shifts = np.arange(7, -1, -1, dtype=np.uint32)
+    return (b.astype(np.uint32) << shifts[None, None, :]).sum(axis=2).astype(np.uint8)
+
+def _bytes_to_bits(bs: np.ndarray) -> np.ndarray:
+    arr = np.asarray(bs, dtype=np.uint8)
+    shifts = np.arange(7, -1, -1, dtype=np.uint32)
+    out = ((arr.astype(np.uint32)[:, :, None] >> shifts[None, None, :]) & 1).astype(np.uint8)
+    return out.reshape(arr.shape[0], -1)
+```
 """
 
 _REPAIR_SYSTEM_PROMPT = (
@@ -241,6 +264,14 @@ def build_repair_messages(
     error_lines = "\n".join(f"- {err}" for err in verification.errors[:20])
     if not error_lines:
         error_lines = "- (no detailed error message was reported)"
+    hints = build_repair_hints(verification)
+    hint_section = (
+        "ACTIONABLE REPAIR CHECKLIST\n"
+        + "\n".join(f"- {hint}" for hint in hints)
+        + "\n\n"
+        if hints
+        else ""
+    )
     spec_json = previous_spec.model_dump_json(indent=2)
     human = (
         _document_metadata(doc)
@@ -257,6 +288,7 @@ def build_repair_messages(
         + f"- code_sha256: {verification.code_sha256}\n\n"
         + "EXACT VERIFICATION ERRORS\n"
         + f"{error_lines}\n\n"
+        + hint_section
         + "PREVIOUS SPEC (JSON)\n"
         + f"{spec_json}\n\n"
         + "PREVIOUS PYTHON SOURCE (to fix)\n"

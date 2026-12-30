@@ -13,6 +13,7 @@ from cipher_agent.extraction.prompts import (
     build_repair_messages,
 )
 from cipher_agent.extraction.sandbox import verify_cipher_code
+from cipher_agent.extraction.tools import strip_markdown_code_fences
 from cipher_agent.llm.client import GuardedLLMClient
 from cipher_agent.schemas.cipher_spec import (
     CipherSpecIR,
@@ -151,6 +152,7 @@ def extract_and_verify_cipher(
             )
 
         bundle = llm.invoke_structured(messages, GeneratedCipherBundle)
+        clean_source = strip_markdown_code_fences(bundle.python_source)
         spec = _normalize_spec(
             bundle.spec,
             doc,
@@ -160,7 +162,7 @@ def extract_and_verify_cipher(
         if pinned_kats is None and not external and spec.kat_vectors:
             pinned_kats = list(spec.kat_vectors)
 
-        report = verify_cipher_code(bundle.python_source, spec)
+        report = verify_cipher_code(clean_source, spec)
         last_report = report
         last_errors = list(report.errors)
 
@@ -181,7 +183,7 @@ def extract_and_verify_cipher(
 
         if report.passed:
             source_path, _ = store.write_text_atomic(
-                "verified_cipher.py", bundle.python_source
+                "verified_cipher.py", clean_source
             )
             artifact = VerifiedCipherArtifact(
                 spec=spec,

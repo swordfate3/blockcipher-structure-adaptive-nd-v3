@@ -38,7 +38,11 @@ from cipher_agent.innovation2.fusion import (
     GeneralizedPeelPairNet,
     build_differential_optimizer,
 )
-from cipher_agent.innovation2.peelers import build_peeler, select_peeler_kind
+from cipher_agent.innovation2.peelers import (
+    build_peeler,
+    detect_feistel_branch_mapping,
+    select_peeler_kind,
+)
 from cipher_agent.innovation2.public_unmix import probe_public_unmix
 from cipher_agent.schemas.cipher_spec import (
     CipherSpecIR,
@@ -215,13 +219,84 @@ def _build_differential_split(
     return _DifferentialSplit(pair_bits=pair_tensor, labels=label_tensor)
 
 
+def _step_intermediate_bits(
+    cipher_module: Any,
+    plaintexts: np.ndarray,
+    key: bytes,
+    target_rounds: int,
+    total_round: int,
+    block_bits: int,
+) -> np.ndarray | None:
+    """Capture true intermediate state S_{target_rounds} inside a total_round run.
+
+    Uses ``expand_key(key, total_round)`` + ``encrypt_round`` whenever consistent
+    with ``encrypt_blocks(plaintexts, key, total_round)``, preventing mismatch on
+    ciphers whose round constants depend on total rounds or whose final round
+    omits a swap/linear layer (e.g., RoadRunneR, AES).
+    """
+    expand_fn = getattr(cipher_module, "expand_key", None)
+    round_fn = getattr(cipher_module, "encrypt_round", None)
+    if not callable(expand_fn) or not callable(round_fn):
+        return None
+    if total_round < 1 or target_rounds < 0 or target_rounds > total_round:
+        return None
+    if target_rounds == 0:
+        return plaintexts.copy()
+    try:
+        round_keys = expand_fn(key, total_round)
+        if not isinstance(round_keys, (list, tuple)) or len(round_keys) < total_round:
+            return None
+        probe_n = min(2, int(plaintexts.shape[0]))
+        if probe_n > 0:
+            probe_pt = plaintexts[:probe_n].astype(np.uint8, copy=True)
+            probe_state = probe_pt
+            for r_idx in range(total_round):
+                probe_state = np.asarray(
+                    round_fn(probe_state, round_keys[r_idx], r_idx),
+                    dtype=np.uint8,
+                )
+            expected = _encrypt_bits(
+                cipher_module, probe_pt, key, total_round, block_bits
+            )
+            if probe_state.shape != expected.shape or not bool(
+                np.array_equal(probe_state, expected)
+            ):
+                return None
+        state = plaintexts.astype(np.uint8, copy=True)
+        for r_idx in range(target_rounds):
+            state = np.asarray(
+                round_fn(state, round_keys[r_idx], r_idx),
+                dtype=np.uint8,
+            )
+        if state.shape != plaintexts.shape:
+            return None
+        if not bool(np.all((state == 0) | (state == 1))):
+            return None
+        return state
+    except Exception:
+        return None
+
+
 def _build_peel_target(
     cipher_module: Any,
     spec: CipherSpecIR,
     key: bytes,
     first_pt: np.ndarray,
     rounds_before_peel: int,
+    *,
+    total_round: int | None = None,
 ) -> Tensor:
+    if total_round is not None and rounds_before_peel < total_round:
+        stepped = _step_intermediate_bits(
+            cipher_module,
+            first_pt,
+            key,
+            rounds_before_peel,
+            total_round,
+            spec.block_bits,
+        )
+        if stepped is not None:
+            return torch.from_numpy(stepped.astype(np.float32))
     target = _encrypt_bits(
         cipher_module, first_pt, key, rounds_before_peel, spec.block_bits
     )
@@ -234,7 +309,9 @@ def _evaluate_peeler(
     targets: Tensor,
     device: torch.device,
     batch_size: int,
-) -> tuple[float, float, float]:
+    *,
+    active_slice: tuple[int, int] | None = None,
+) -> tuple[float, float, float, float | None]:
     module.eval()
     total = int(inputs.shape[0])
     if total < 1:
@@ -242,6 +319,8 @@ def _evaluate_peeler(
     loss_fn = nn.BCEWithLogitsLoss(reduction="none")
     bit_correct = 0
     bit_total = 0
+    active_bit_correct = 0
+    active_bit_total = 0
     exact_correct = 0
     loss_sum = 0.0
     with torch.no_grad():
@@ -258,11 +337,21 @@ def _evaluate_peeler(
             correct_bits = (logits >= 0.0) == (batch_targets >= 0.5)
             bit_correct += int(correct_bits.sum().item())
             bit_total += int(correct_bits.numel())
+            if active_slice is not None:
+                a_start, a_end = active_slice
+                active_bits = correct_bits[:, a_start:a_end]
+                active_bit_correct += int(active_bits.sum().item())
+                active_bit_total += int(active_bits.numel())
             exact_correct += int(correct_bits.all(dim=1).sum().item())
     bit_acc = float(bit_correct / max(1, bit_total))
     exact_acc = float(exact_correct / max(1, total))
     bce = float(loss_sum / max(1, bit_total))
-    return bit_acc, exact_acc, bce
+    active_acc = (
+        float(active_bit_correct / max(1, active_bit_total))
+        if active_slice is not None
+        else None
+    )
+    return bit_acc, exact_acc, bce, active_acc
 
 
 @dataclass(frozen=True)
@@ -270,6 +359,7 @@ class _PeelFit:
     bit_acc: float
     exact_block_acc: float
     best_state: dict[str, Tensor]
+    active_bit_acc: float | None = None
 
 
 def _train_peeler(
@@ -285,6 +375,7 @@ def _train_peeler(
     batch_size: int,
     seed: int,
     device: torch.device,
+    active_slice: tuple[int, int] | None = None,
 ) -> _PeelFit:
     peeler = peeler.to(device)
     optimizer = torch.optim.Adam(peeler.parameters(), lr=1e-3)
@@ -296,7 +387,7 @@ def _train_peeler(
         .astype(np.int64)
         for epoch in range(epochs)
     ]
-    best_dev_bit_acc = -1.0
+    best_dev_score = -1.0
     best_dev_bce = float("inf")
     best_state: dict[str, Tensor] | None = None
 
@@ -312,27 +403,39 @@ def _train_peeler(
             loss = loss_fn(logits, targets)
             loss.backward()
             optimizer.step()
-        dev_bit_acc, _, dev_bce = _evaluate_peeler(
-            peeler, dev_inputs, dev_targets, device, batch_size
+        dev_bit_acc, _, dev_bce, dev_active_acc = _evaluate_peeler(
+            peeler,
+            dev_inputs,
+            dev_targets,
+            device,
+            batch_size,
+            active_slice=active_slice,
         )
-        better = dev_bit_acc > best_dev_bit_acc + 1e-12 or (
-            abs(dev_bit_acc - best_dev_bit_acc) <= 1e-12 and dev_bce < best_dev_bce
+        dev_score = dev_active_acc if dev_active_acc is not None else dev_bit_acc
+        better = dev_score > best_dev_score + 1e-12 or (
+            abs(dev_score - best_dev_score) <= 1e-12 and dev_bce < best_dev_bce
         )
         if better:
-            best_dev_bit_acc = dev_bit_acc
+            best_dev_score = dev_score
             best_dev_bce = dev_bce
             best_state = _copy_state_dict(peeler)
 
     if best_state is None:
         raise RuntimeError("peeler training did not produce a best checkpoint")
     peeler.load_state_dict(best_state, strict=True)
-    test_bit_acc, test_exact_acc, _ = _evaluate_peeler(
-        peeler, test_inputs, test_targets, device, batch_size
+    test_bit_acc, test_exact_acc, _, test_active_acc = _evaluate_peeler(
+        peeler,
+        test_inputs,
+        test_targets,
+        device,
+        batch_size,
+        active_slice=active_slice,
     )
     return _PeelFit(
         bit_acc=test_bit_acc,
         exact_block_acc=test_exact_acc,
         best_state=best_state,
+        active_bit_acc=test_active_acc,
     )
 
 
@@ -715,7 +818,10 @@ def run_innovation2_experiment(
         budget,
     )
 
-    peeler_kind = select_peeler_kind(spec, diagnosis)
+    base_peeler_kind = select_peeler_kind(spec, diagnosis)
+    is_feistel_cipher = (
+        spec.family == "Feistel" or spec.final_round.feistel_like
+    )
     delta_bits = _hex_to_bits(input_diff_hex, spec.block_bits)
     key = _generate_master_key(
         spec, _derive_seed(budget.seed, "innovation2", "fixed_key")
@@ -764,19 +870,56 @@ def run_innovation2_experiment(
     max_peel = min(budget.max_peel_rounds, max(1, near_random_round - 1))
     peel_probes: list[PeelProbeResult] = []
     peeler_states: dict[int, dict[str, Tensor]] = {}
+    peeler_kinds: dict[int, PeelerKind] = {}
     feasible_rounds: list[int] = []
     for peel_rounds in range(1, max_peel + 1):
         rounds_before_peel = near_random_round - peel_rounds
         train_target = _build_peel_target(
-            cipher_module, spec, key, panels.train_first, rounds_before_peel
+            cipher_module,
+            spec,
+            key,
+            panels.train_first,
+            rounds_before_peel,
+            total_round=near_random_round,
         )
         dev_target = _build_peel_target(
-            cipher_module, spec, key, panels.dev_first, rounds_before_peel
+            cipher_module,
+            spec,
+            key,
+            panels.dev_first,
+            rounds_before_peel,
+            total_round=near_random_round,
         )
         test_target = _build_peel_target(
-            cipher_module, spec, key, panels.test_first, rounds_before_peel
+            cipher_module,
+            spec,
+            key,
+            panels.test_first,
+            rounds_before_peel,
+            total_round=near_random_round,
         )
-        peeler = build_peeler(peeler_kind, spec.block_bits, spec.word_layout)
+        round_peeler_kind: PeelerKind = base_peeler_kind
+        active_slice: tuple[int, int] | None = None
+        copy_src = 0
+        copy_dst = 0
+        if peel_rounds == 1 and is_feistel_cipher:
+            branch_map = detect_feistel_branch_mapping(
+                train_peel_inputs, train_target
+            )
+            if branch_map is not None:
+                copy_src, copy_dst = branch_map
+                round_peeler_kind = "feistel_branch_peeler"
+                half = spec.block_bits // 2
+                active_slice = (
+                    (half, spec.block_bits) if copy_dst == 0 else (0, half)
+                )
+        peeler = build_peeler(
+            round_peeler_kind,
+            spec.block_bits,
+            spec.word_layout,
+            copy_src=copy_src,
+            copy_dst=copy_dst,
+        )
         peel_fit = _train_peeler(
             peeler,
             train_inputs=train_peel_inputs,
@@ -789,19 +932,27 @@ def run_innovation2_experiment(
             batch_size=budget.batch_size,
             seed=_derive_seed(budget.seed, "innovation2", "peel_fit", peel_rounds),
             device=device,
+            active_slice=active_slice,
         )
         checkpoint_path, checkpoint_sha = _save_peeler_checkpoint(
-            store, attempt_dir, peel_rounds, peeler_kind, peel_fit.best_state
+            store, attempt_dir, peel_rounds, round_peeler_kind, peel_fit.best_state
         )
-        feasible = (
-            peel_fit.bit_acc >= PEEL_BIT_ACC_THRESHOLD
-            or peel_fit.exact_block_acc > 0.0
-        )
+        if peel_fit.active_bit_acc is not None:
+            # Feistel active-half gate: do not short-circuit on exact_block_acc > 0
+            # because copying the unchanged half leaves only block_bits/2 random bits,
+            # which can yield a single lucky exact block on small blocks/panels.
+            feasible = peel_fit.active_bit_acc >= PEEL_BIT_ACC_THRESHOLD
+        else:
+            feasible = (
+                peel_fit.bit_acc >= PEEL_BIT_ACC_THRESHOLD
+                or peel_fit.exact_block_acc > 0.0
+            )
         peel_probes.append(
             PeelProbeResult(
                 peel_rounds=peel_rounds,
-                peeler_kind=peeler_kind,
+                peeler_kind=round_peeler_kind,
                 bit_acc=peel_fit.bit_acc,
+                active_bit_acc=peel_fit.active_bit_acc,
                 exact_block_acc=peel_fit.exact_block_acc,
                 feasible=feasible,
                 checkpoint_path=str(checkpoint_path.resolve()),
@@ -811,24 +962,37 @@ def run_innovation2_experiment(
         if feasible:
             feasible_rounds.append(peel_rounds)
             peeler_states[peel_rounds] = peel_fit.best_state
+            peeler_kinds[peel_rounds] = round_peeler_kind
         if peel_rounds == 1 and not feasible:
             break
 
     if feasible_rounds:
         selected_peel_rounds = max(feasible_rounds)
-        selected_peeler_kind: str | None = peeler_kind
+        selected_peeler_kind_typed: PeelerKind = peeler_kinds[selected_peel_rounds]
+        selected_peeler_kind: str | None = selected_peeler_kind_typed
     else:
         selected_peel_rounds = 0
         selected_peeler_kind = None
 
     arms: list[Innovation2ArmResult] = []
     if selected_peel_rounds > 0:
+        selected_kind = peeler_kinds[selected_peel_rounds]
         rounds_before_peel = near_random_round - selected_peel_rounds
         dev_target = _build_peel_target(
-            cipher_module, spec, key, panels.dev_first, rounds_before_peel
+            cipher_module,
+            spec,
+            key,
+            panels.dev_first,
+            rounds_before_peel,
+            total_round=near_random_round,
         )
         test_target = _build_peel_target(
-            cipher_module, spec, key, panels.test_first, rounds_before_peel
+            cipher_module,
+            spec,
+            key,
+            panels.test_first,
+            rounds_before_peel,
+            total_round=near_random_round,
         )
 
         direct_fit = fit_direct_classifier(
@@ -865,7 +1029,7 @@ def run_innovation2_experiment(
 
         frozen_arm, classifier_state = _train_frozen_peel_arm(
             peeler_state=peeler_states[selected_peel_rounds],
-            peeler_kind=peeler_kind,
+            peeler_kind=selected_kind,
             rep=best_rep,
             block_bits=spec.block_bits,
             word_layout=spec.word_layout,
@@ -891,7 +1055,7 @@ def run_innovation2_experiment(
         e2e_arm = _train_e2e_arm(
             peeler_state=peeler_states[selected_peel_rounds],
             classifier_state=classifier_state,
-            peeler_kind=peeler_kind,
+            peeler_kind=selected_kind,
             rep=best_rep,
             block_bits=spec.block_bits,
             word_layout=spec.word_layout,
