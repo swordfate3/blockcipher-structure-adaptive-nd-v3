@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Literal, Self
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -75,7 +75,7 @@ class RepresentationSpec(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def _validate_cross_fields(self) -> Self:
+    def _validate_cross_fields(self) -> RepresentationSpec:
         if self.bit_permutation is not None:
             expected = list(range(self.block_bits))
             if sorted(self.bit_permutation) != expected:
