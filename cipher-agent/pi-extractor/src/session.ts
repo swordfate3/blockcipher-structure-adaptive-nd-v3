@@ -259,6 +259,16 @@ export async function runPiExtractionSession(
     let stallRecoveries = 0;
     let lastTerminalStopReason: string | null = null;
     let lastTerminalErrorMessage: string | null = null;
+    let lastStopReason: string | null = null;
+    let lengthRecoveries = 0;
+    const maxLengthRecoveries = 2;
+    const thinkingDowngrade: Record<string, WireThinkingLevel> = {
+      max: "xhigh",
+      xhigh: "high",
+      high: "medium",
+      medium: "low",
+      low: "minimal",
+    };
     const maxStallRecoveries = 2;
     const idleStallMs = Math.min(
       120_000,
@@ -308,6 +318,9 @@ export async function runPiExtractionSession(
         bridge.emitEvent("turn_start", { turn: turns });
       } else if (event.type === "agent_end") {
         const summary = summarizeAgentEnd(event.messages ?? [], llm.api_key);
+        if (typeof summary.last_stop_reason === "string" && summary.last_stop_reason) {
+          lastStopReason = summary.last_stop_reason;
+        }
         bridge.emitEvent("agent_end_diagnostics", {
           turn: turns,
           will_retry: event.willRetry,
@@ -317,6 +330,9 @@ export async function runPiExtractionSession(
         });
       } else if (event.type === "message_end") {
         const summary = summarizeAgentEnd([event.message], llm.api_key);
+        if (typeof summary.last_stop_reason === "string" && summary.last_stop_reason) {
+          lastStopReason = summary.last_stop_reason;
+        }
         if (
           typeof summary.last_stop_reason === "string" &&
           summary.last_stop_reason !== "stop"
@@ -344,11 +360,12 @@ export async function runPiExtractionSession(
       }
     });
 
-    const runPromptWithStallRecovery = async (text: string): Promise<void> => {
+    const runPromptOnce = async (text: string): Promise<void> => {
       let currentPrompt = text;
       while (!abortedReason && !toolState.verifiedSubmission) {
         stallAborted = false;
         lastActivityAt = Date.now();
+        lastStopReason = null;
         inPrompt = true;
         try {
           await session.prompt(currentPrompt);
@@ -370,6 +387,37 @@ export async function runPiExtractionSession(
           continue;
         }
         break;
+      }
+    };
+
+    const runPromptWithStallRecovery = async (text: string): Promise<void> => {
+      let currentPrompt = text;
+      while (true) {
+        await runPromptOnce(currentPrompt);
+        if (
+          toolState.verifiedSubmission ||
+          abortedReason ||
+          lastStopReason !== "length" ||
+          lengthRecoveries >= maxLengthRecoveries
+        ) {
+          break;
+        }
+        lengthRecoveries += 1;
+        const previousLevel = String(session.thinkingLevel ?? "off");
+        const nextLevel = thinkingDowngrade[previousLevel] ?? "minimal";
+        try {
+          session.setThinkingLevel(nextLevel);
+        } catch {
+          // Ignore thinking level transition errors and keep recovering.
+        }
+        bridge.emitEvent("length_recovery", {
+          turn: turns,
+          recovery: lengthRecoveries,
+          previous_thinking_level: previousLevel,
+          next_thinking_level: String(session.thinkingLevel ?? nextLevel),
+        });
+        currentPrompt =
+          "Your previous response stopped at the output length limit (stopReason=length). Keep ALL internal reasoning under 150 words from now on. Immediately call `read_document_pages` (to read candidate test-vector/spec pages) or `submit_and_verify_cipher` right now with your complete spec and python_source.";
       }
     };
 

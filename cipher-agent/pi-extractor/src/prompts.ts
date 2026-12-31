@@ -172,6 +172,11 @@ export function buildInitialUserPrompt(
       JSON.stringify(externalKats, null, 2),
       "```",
     );
+  } else if (doc.test_vector_pages && doc.test_vector_pages.length > 0) {
+    lines.push(
+      ``,
+      `MANDATORY KAT PAGE CHECK: Pre-scan detected candidate official test-vector pages: ${doc.test_vector_pages.join(", ")}. You MUST call read_document_pages on these pages FIRST and copy any official KAT vectors verbatim (plaintext_hex, key_hex, ciphertext_hex, rounds) into spec.kat_vectors. Submitting empty kat_vectors=[] without first checking these pages will be REJECTED by the host KAT gate (KAT_CHECK_REQUIRED). Only if you read them and confirm they contain NO applicable KAT (state this explicitly in extraction_notes) may you submit kat_vectors: [].`,
+    );
   } else if (doc.has_test_vectors_hint === false) {
     lines.push(
       ``,

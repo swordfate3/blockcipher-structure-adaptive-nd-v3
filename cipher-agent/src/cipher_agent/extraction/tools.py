@@ -32,6 +32,15 @@ _FENCE_BLOCK_RE = re.compile(
     r"^\s*```(?:python|py)?\s*\n(.*?)\n```\s*$",
     re.DOTALL | re.IGNORECASE,
 )
+_HEX_LONG_RE = re.compile(r"\b[0-9a-fA-F]{16,}\b")
+_HEX_SPACED_RE = re.compile(r"(?:[0-9a-fA-F]{2}[ \t]+){7,}[0-9a-fA-F]{2}")
+_HEX_GROUPED_RE = re.compile(
+    r"\b(?:[0-9a-fA-F]{2,4}[_ \t]+){3,}[0-9a-fA-F]{2,4}\b"
+)
+_TEST_VECTOR_KEYWORD_RE = re.compile(
+    r"test[\s-]*vector|known[\s-]*answer|(?<![a-z0-9])kat(?:s)?(?![a-z0-9])",
+    re.IGNORECASE,
+)
 _MAX_READ_CHARS = 24_000
 _MAX_PREVIEW_CHARS = 4_000
 _MAX_IMAGE_EDGE = 1024
@@ -411,6 +420,71 @@ def _normalize_spec(
     return spec.model_copy(update=update)
 
 
+def _hex_byte_length(value: str) -> int | None:
+    cleaned = value.strip()
+    if cleaned.lower().startswith("0x"):
+        cleaned = cleaned[2:]
+    if not cleaned or not re.fullmatch(r"[0-9a-fA-F]+", cleaned):
+        return None
+    if len(cleaned) % 2 == 1:
+        cleaned = "0" + cleaned
+    return len(cleaned) // 2
+
+
+def kats_match_spec_lengths(spec: CipherSpecIR) -> bool:
+    """Return True iff every KAT matches the spec block/key byte lengths and rounds."""
+    if not spec.kat_vectors:
+        return False
+    if spec.block_bits % 8 != 0 or spec.key_bits % 8 != 0:
+        return False
+    block_bytes = spec.block_bits // 8
+    key_bytes = spec.key_bits // 8
+    for kat in spec.kat_vectors:
+        pt_len = _hex_byte_length(kat.plaintext_hex)
+        key_len = _hex_byte_length(kat.key_hex)
+        ct_len = _hex_byte_length(kat.ciphertext_hex)
+        if pt_len != block_bytes or ct_len != block_bytes or key_len != key_bytes:
+            return False
+        if not (1 <= kat.rounds <= spec.total_rounds):
+            return False
+    return True
+
+
+def _notes_confirm_no_applicable_kat(notes: str) -> bool:
+    """Detect explicit extraction notes stating checked pages had no applicable KAT."""
+    low = (notes or "").lower()
+    if not low:
+        return False
+    if not any(
+        token in low
+        for token in (
+            "kat",
+            "test vector",
+            "test-vector",
+            "known answer",
+            "known-answer",
+            "测试向量",
+        )
+    ):
+        return False
+    negative = (
+        "no ",
+        "none",
+        "not found",
+        "not present",
+        "absent",
+        "without",
+        "only a github",
+        "only github",
+        "无",
+        "没有",
+        "未找到",
+        "未提供",
+        "仅",
+        "只有",
+    )
+    return any(neg in low for neg in negative)
+
 @dataclass
 class VerifiedCandidate:
     """Candidate cipher submission that passed deterministic sandbox verification."""
@@ -436,6 +510,9 @@ class DocumentToolbox:
     _max_pages_per_read: int = field(init=False, default=6)
     pinned_kats: list[KatVector] | None = field(init=False, default=None)
     verify_attempts: int = field(init=False, default=0)
+    empty_kat_challenges: int = field(init=False, default=0)
+    read_pages: set[int] = field(init=False, default_factory=set)
+    _test_vector_pages: list[int] = field(init=False, default_factory=list)
     image_renders_used: int = field(init=False, default=0)
     last_report: SandboxVerificationReport | None = field(init=False, default=None)
     verified: VerifiedCandidate | None = field(init=False, default=None)
@@ -443,6 +520,7 @@ class DocumentToolbox:
     def __post_init__(self) -> None:
         self._pages = _split_pdf_pages(self.doc)
         self._lines = self.doc.text.splitlines()
+        self._test_vector_pages = self._find_test_vector_pages()
         cw = self.context_window
         if cw is not None and cw <= 16_384:
             self._max_read_chars = 6_000
@@ -473,6 +551,7 @@ class DocumentToolbox:
             "table": 2,
         }
         scored: list[tuple[int, int]] = []
+        tv_pages = set(self._test_vector_pages)
         for page_num in sorted(self._pages):
             low = self._pages[page_num].lower()
             score = 0
@@ -483,10 +562,66 @@ class DocumentToolbox:
                     score += weights.get(label, 1)
             if "references" in low and score < 8:
                 score -= 6
+            if page_num in tv_pages:
+                score += 20
             if score > 0:
                 scored.append((score, page_num))
         scored.sort(key=lambda item: (-item[0], item[1]))
-        return sorted(page_num for _, page_num in scored[:6])
+        selected = [page_num for _, page_num in scored[:6]]
+        if tv_pages:
+            ranked_tv = sorted(
+                ((score, page) for score, page in scored if page in tv_pages),
+                key=lambda item: (-item[0], -item[1]),
+            )
+            for _, tv_page in ranked_tv[:2]:
+                if tv_page in selected:
+                    continue
+                if len(selected) >= 6:
+                    for cand in reversed(selected):
+                        if cand not in tv_pages:
+                            selected.remove(cand)
+                            break
+                selected.append(tv_page)
+        return sorted(selected[:6])
+
+    def _find_test_vector_pages(self) -> list[int]:
+        """Locate likely test-vector / appendix KAT pages (max 6, later/high-hit first)."""
+        if self.doc.source_kind != "pdf" or not self._pages:
+            return []
+        candidates: list[tuple[int, int]] = []
+        for page_num, text in sorted(self._pages.items()):
+            low = text.lower()
+            long_hex = _HEX_LONG_RE.findall(text)
+            grouped_hex = _HEX_GROUPED_RE.findall(text)
+            spaced_hex = _HEX_SPACED_RE.findall(text)
+            hex_count = len(long_hex) + len(grouped_hex)
+            has_hex = hex_count > 0 or bool(spaced_hex)
+            keyword_hit = bool(_TEST_VECTOR_KEYWORD_RE.search(text))
+            appendix_hit = "appendix" in low
+            plain_ct_hit = (
+                "plaintext" in low and "ciphertext" in low and has_hex
+            )
+            if not (
+                keyword_hit
+                or (appendix_hit and (hex_count >= 2 or bool(spaced_hex)))
+                or plain_ct_hit
+            ):
+                continue
+            score = 0
+            if keyword_hit:
+                score += 10
+            if appendix_hit:
+                score += 6
+            if "test vector" in low or "test-vector" in low or "test vectors" in low:
+                score += 5
+            if has_hex:
+                score += min(hex_count + len(spaced_hex), 8) * 2
+            if plain_ct_hit:
+                score += 4
+            candidates.append((score, page_num))
+        candidates.sort(key=lambda item: (-item[0], -item[1]))
+        chosen = sorted(page_num for _, page_num in candidates[:6])
+        return chosen
 
     def _build_page_index(self) -> str:
         if self.doc.source_kind != "pdf" or not self._pages:
@@ -510,6 +645,8 @@ class DocumentToolbox:
         return "\n".join(rows[:60])
 
     def _has_test_vectors_hint(self) -> bool:
+        if self.doc.source_kind == "pdf":
+            return bool(self._test_vector_pages)
         low = self.doc.text.lower()
         return any(
             kw in low
@@ -543,6 +680,7 @@ class DocumentToolbox:
             "can_render_images": can_render_pdf_images(self.doc.source_kind),
             "page_index": self._build_page_index(),
             "recommended_pages": self._recommended_pdf_pages(),
+            "test_vector_pages": list(self._test_vector_pages),
             "has_test_vectors_hint": self._has_test_vectors_hint(),
             "preview_text": preview,
         }
@@ -639,6 +777,7 @@ class DocumentToolbox:
                     text[: self._max_read_chars]
                     + f"\n...[truncated {len(text) - self._max_read_chars} chars; read fewer pages]"
                 )
+            self.read_pages.update(range(start, end + 1))
             return {
                 "ok": True,
                 "content": [
@@ -667,6 +806,7 @@ class DocumentToolbox:
                 chunk[: self._max_read_chars]
                 + f"\n...[truncated {len(chunk) - self._max_read_chars} chars]"
             )
+        self.read_pages.update(range(start, end + 1))
         return {
             "ok": True,
             "content": [
@@ -843,7 +983,66 @@ class DocumentToolbox:
             external_kats=self.external_kats,
             pinned_kats=self.pinned_kats,
         )
-        if self.pinned_kats is None and not self.external_kats and normalized.kat_vectors:
+        if (
+            not self.external_kats
+            and not normalized.kat_vectors
+            and self._test_vector_pages
+            and self.empty_kat_challenges == 0
+        ):
+            unread = [
+                p for p in self._test_vector_pages if p not in self.read_pages
+            ]
+            if unread or not _notes_confirm_no_applicable_kat(extraction_notes):
+                self.empty_kat_challenges += 1
+                pages_str = ", ".join(str(p) for p in self._test_vector_pages)
+                unread_str = (
+                    ", ".join(str(p) for p in unread) if unread else "none"
+                )
+                kat_msg = (
+                    "KAT_CHECK_REQUIRED: this document has candidate test-vector "
+                    f"pages ({pages_str}), but spec.kat_vectors is empty. Before "
+                    "submitting again, call read_document_pages to inspect those "
+                    "pages, then copy any official KAT vectors (plaintext_hex, "
+                    "key_hex, ciphertext_hex, rounds) verbatim into spec.kat_vectors. "
+                    f"Unread candidate pages: {unread_str}. If the checked pages truly "
+                    "contain no applicable KAT (e.g. only a GitHub link), state that "
+                    "explicitly in extraction_notes and resubmit with kat_vectors: []; "
+                    "the next empty-KAT submission will be accepted as "
+                    "UNVERIFIED_NO_KAT."
+                )
+                self.store.append_event(
+                    {
+                        "event": "cipher_verification_attempt",
+                        "extractor": "pi_sdk",
+                        "attempt": attempt,
+                        "passed": False,
+                        "ast_safe": False,
+                        "roundtrip_ok": False,
+                        "kat_status": "KAT_CHECK_REQUIRED",
+                        "avalanche_ok": False,
+                        "code_sha256": "",
+                        "error_count": 1,
+                        "errors": [kat_msg],
+                        "kat_gate": True,
+                    }
+                )
+                return {
+                    "ok": True,
+                    "content": [{"type": "text", "text": kat_msg}],
+                    "details": {
+                        "passed": False,
+                        "errors": [kat_msg],
+                        "kat_check_required": True,
+                        "test_vector_pages": list(self._test_vector_pages),
+                        "unread_test_vector_pages": unread,
+                    },
+                }
+        if (
+            self.pinned_kats is None
+            and not self.external_kats
+            and normalized.kat_vectors
+            and kats_match_spec_lengths(normalized)
+        ):
             self.pinned_kats = list(normalized.kat_vectors)
 
         report = verify_cipher_code(clean_source, normalized)

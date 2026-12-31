@@ -9,6 +9,7 @@ construction and the CLI ``check`` path never import PyTorch.
 from __future__ import annotations
 
 import hashlib
+import json
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -211,6 +212,11 @@ def extract_and_verify(state: AnalysisState, ctx: WorkflowContext) -> dict[str, 
         external_kats.append(KatVector.model_validate(item))
 
     calls_before = ctx.llm.call_count
+    events_path = ctx.store.events_path
+    events_before = 0
+    if events_path.is_file():
+        with events_path.open("r", encoding="utf-8") as fh:
+            events_before = sum(1 for _ in fh)
     backend_pref = ctx.budget.extractor_backend
     use_pi_sdk = False
     if not ctx.llm.has_injected_backend:
@@ -280,7 +286,26 @@ def extract_and_verify(state: AnalysisState, ctx: WorkflowContext) -> dict[str, 
 
     payload = artifact.model_dump(mode="json")
     calls_used = max(0, ctx.llm.call_count - calls_before)
-    repairs_used = max(0, calls_used - 1)
+    verify_attempts = 0
+    if events_path.is_file():
+        with events_path.open("r", encoding="utf-8") as fh:
+            new_lines = fh.readlines()[events_before:]
+        for raw_line in new_lines:
+            stripped = raw_line.strip()
+            if not stripped:
+                continue
+            try:
+                parsed_ev = json.loads(stripped)
+            except json.JSONDecodeError:
+                continue
+            if (
+                isinstance(parsed_ev, dict)
+                and parsed_ev.get("event") == "cipher_verification_attempt"
+            ):
+                verify_attempts += 1
+    if verify_attempts == 0:
+        verify_attempts = max(1, calls_used)
+    repairs_used = max(0, verify_attempts - 1)
     event = {
         "event": "cipher_verified_node",
         "node": "extract_and_verify",
@@ -288,6 +313,7 @@ def extract_and_verify(state: AnalysisState, ctx: WorkflowContext) -> dict[str, 
         "cipher_name": artifact.spec.name,
         "code_sha256": artifact.code_sha256,
         "kat_status": artifact.verification.kat_status,
+        "verify_attempts": verify_attempts,
         "repairs_used": repairs_used,
         "llm_call_count": ctx.llm.call_count,
     }

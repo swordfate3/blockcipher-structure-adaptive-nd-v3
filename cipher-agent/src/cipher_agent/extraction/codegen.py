@@ -13,7 +13,10 @@ from cipher_agent.extraction.prompts import (
     build_repair_messages,
 )
 from cipher_agent.extraction.sandbox import verify_cipher_code
-from cipher_agent.extraction.tools import strip_markdown_code_fences
+from cipher_agent.extraction.tools import (
+    kats_match_spec_lengths,
+    strip_markdown_code_fences,
+)
 from cipher_agent.llm.client import GuardedLLMClient
 from cipher_agent.schemas.cipher_spec import (
     CipherSpecIR,
@@ -159,7 +162,12 @@ def extract_and_verify_cipher(
             external_kats=external,
             pinned_kats=pinned_kats,
         )
-        if pinned_kats is None and not external and spec.kat_vectors:
+        if (
+            pinned_kats is None
+            and not external
+            and spec.kat_vectors
+            and kats_match_spec_lengths(spec)
+        ):
             pinned_kats = list(spec.kat_vectors)
 
         report = verify_cipher_code(clean_source, spec)

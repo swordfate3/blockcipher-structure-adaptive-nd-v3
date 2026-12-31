@@ -31,6 +31,7 @@ export interface DocumentMeta {
   can_render_images: boolean;
   page_index?: string;
   recommended_pages?: number[];
+  test_vector_pages?: number[];
   has_test_vectors_hint?: boolean;
   preview_text: string;
 }

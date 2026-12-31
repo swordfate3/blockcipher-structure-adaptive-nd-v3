@@ -303,6 +303,33 @@ def _start_mock_openai_server(
         body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
         return body.encode("utf-8")
 
+    def _sse_length(text: str) -> bytes:
+        chunks = [
+            {
+                "id": "chatcmpl-len",
+                "object": "chat.completion.chunk",
+                "created": 1700000000,
+                "model": "mock-pi-model",
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {"role": "assistant", "content": text},
+                        "finish_reason": None,
+                    }
+                ],
+            },
+            {
+                "id": "chatcmpl-len",
+                "object": "chat.completion.chunk",
+                "created": 1700000000,
+                "model": "mock-pi-model",
+                "choices": [{"index": 0, "delta": {}, "finish_reason": "length"}],
+                "usage": {"prompt_tokens": 20, "completion_tokens": 10, "total_tokens": 30},
+            },
+        ]
+        body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+        return body.encode("utf-8")
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
@@ -345,6 +372,23 @@ def _start_mock_openai_server(
                     )
                 else:
                     body = _sse_text("ToyARX32 extracted and verified.")
+            elif scenario == "length_recovery":
+                if step == 0:
+                    body = _sse_length("Partial long reasoning that hit the token limit...")
+                elif step == 1:
+                    body = _sse_tool_call(
+                        "call_submit_after_length",
+                        "submit_and_verify_cipher",
+                        {
+                            "spec": spec_dict,
+                            "python_source": _GOOD_TOY_ARX_CODE,
+                            "extraction_notes": "submitted after length recovery",
+                        },
+                    )
+                else:
+                    body = _sse_text("ToyARX32 extracted and verified.")
+            elif scenario == "never_submit":
+                body = _sse_text("I finished reading the paper without tool submission.")
             elif scenario == "quick_submit":
                 if step == 0:
                     body = _sse_tool_call(
@@ -1128,4 +1172,453 @@ def test_real_pi_sdk_preserves_explicit_high_thinking_levels(
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_test_vector_pages_kat_gate_and_unverified_no_kat(tmp_path: Path) -> None:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.backends.backend_pdf import PdfPages
+
+    pdf_path = tmp_path / "kat_gate_paper.pdf"
+    with PdfPages(pdf_path) as pdf:
+        fig1 = plt.figure(figsize=(6, 4))
+        fig1.text(0.05, 0.8, "ToyARX32 Block Cipher Specification")
+        fig1.text(0.05, 0.6, "Block size 32 bits, key size 64 bits, 4 rounds ARX network.")
+        pdf.savefig(fig1)
+        plt.close(fig1)
+
+        fig2 = plt.figure(figsize=(6, 4))
+        fig2.text(0.05, 0.85, "Appendix A: Official Test Vectors")
+        fig2.text(0.05, 0.70, "PT=01234567 KEY=0011223344556677 CT=deadbeef")
+        fig2.text(0.05, 0.55, "Plaintext 89abcdef01234567 Ciphertext fedcba9876543210")
+        pdf.savefig(fig2)
+        plt.close(fig2)
+
+    doc = read_source_document(pdf_path)
+    store = RunStore.claim(tmp_path / "runs", "kat-gate-pages")
+    store.start_attempt()
+    toolbox = DocumentToolbox(doc=doc, store=store, external_kats=None)
+
+    meta = toolbox.build_document_meta()
+    tv_pages = meta["test_vector_pages"]
+    assert tv_pages == [2]
+    assert meta["has_test_vectors_hint"] is True
+
+    kat = _compute_reference_kat()
+    empty_spec = _good_spec_dict(kat)
+    empty_spec["kat_vectors"] = []
+
+    first = toolbox.submit_and_verify_cipher(
+        spec=empty_spec,
+        python_source=_GOOD_TOY_ARX_CODE,
+        extraction_notes="skipping appendix",
+    )
+    assert first["ok"] is True
+    assert first["details"]["passed"] is False
+    assert first["details"]["kat_check_required"] is True
+    assert first["details"]["test_vector_pages"] == [2]
+    assert "KAT_CHECK_REQUIRED" in first["content"][0]["text"]
+    assert "2" in first["content"][0]["text"]
+    assert "KAT_CHECK_REQUIRED" in first["details"]["errors"][0]
+
+    read_res = toolbox.read_document_pages(start_page=2, end_page=2)
+    assert read_res["ok"] is True
+    assert 2 in toolbox.read_pages
+
+    second = toolbox.submit_and_verify_cipher(
+        spec=empty_spec,
+        python_source=_GOOD_TOY_ARX_CODE,
+        extraction_notes="Checked pages: no applicable KAT found for this variant.",
+    )
+    assert second["ok"] is True
+    assert second["details"]["passed"] is True
+    assert toolbox.verified is not None
+    assert toolbox.verified.report.kat_status == "UNVERIFIED_NO_KAT"
+
+    events = [
+        json.loads(line)
+        for line in store.events_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    attempts_ev = [ev for ev in events if ev.get("event") == "cipher_verification_attempt"]
+    assert len(attempts_ev) == 2
+    assert attempts_ev[0]["kat_status"] == "KAT_CHECK_REQUIRED"
+    assert attempts_ev[1]["kat_status"] == "UNVERIFIED_NO_KAT"
+
+    # When candidate pages have already been read, an explicit no-KAT note without
+    # a hardcoded "checked" verb must NOT trigger a false KAT_CHECK_REQUIRED rejection.
+    store_read_first = RunStore.claim(tmp_path / "runs", "kat-gate-read-first")
+    store_read_first.start_attempt()
+    tb_read_first = DocumentToolbox(doc=doc, store=store_read_first, external_kats=None)
+    assert tb_read_first.read_document_pages(start_page=2, end_page=2)["ok"] is True
+    direct = tb_read_first.submit_and_verify_cipher(
+        spec=empty_spec,
+        python_source=_GOOD_TOY_ARX_CODE,
+        extraction_notes="No KAT found; only a GitHub link.",
+    )
+    assert direct["ok"] is True
+    assert direct["details"]["passed"] is True
+    assert tb_read_first.empty_kat_challenges == 0
+    assert tb_read_first.verified is not None
+    assert tb_read_first.verified.report.kat_status == "UNVERIFIED_NO_KAT"
+
+
+def test_kats_match_spec_lengths_and_pinned_kats_recovery(tmp_path: Path) -> None:
+    from cipher_agent.extraction.tools import kats_match_spec_lengths
+    from cipher_agent.schemas.cipher_spec import CipherSpecIR
+
+    kat = _compute_reference_kat()
+
+    def _spec_with_kats(kats: list[KatVector]) -> CipherSpecIR:
+        data = _good_spec_dict(kat)
+        data["kat_vectors"] = [k.model_dump(mode="json") for k in kats]
+        return CipherSpecIR.model_validate(data)
+
+    assert kats_match_spec_lengths(_spec_with_kats([kat])) is True
+    assert kats_match_spec_lengths(_spec_with_kats([])) is False
+
+    prefixed_kat = KatVector(
+        plaintext_hex=f"0x{kat.plaintext_hex}",
+        key_hex=f"0X{kat.key_hex}",
+        ciphertext_hex=f"0x{kat.ciphertext_hex}",
+        rounds=4,
+    )
+    assert kats_match_spec_lengths(_spec_with_kats([prefixed_kat])) is True
+
+    odd_hex_kat = KatVector(
+        plaintext_hex="1234567",  # 7 hex chars -> 4 bytes with leading 0
+        key_hex="112233445566778",  # 15 hex chars -> 8 bytes with leading 0
+        ciphertext_hex="0xabcdef1",  # 7 hex chars with 0x -> 4 bytes
+        rounds=4,
+    )
+    assert kats_match_spec_lengths(_spec_with_kats([odd_hex_kat])) is True
+
+    bad_odd_hex_kat = KatVector(
+        plaintext_hex="12345",  # 5 hex chars -> 3 bytes != 4-byte block
+        key_hex=kat.key_hex,
+        ciphertext_hex=kat.ciphertext_hex,
+        rounds=4,
+    )
+    assert kats_match_spec_lengths(_spec_with_kats([bad_odd_hex_kat])) is False
+
+    bad_ct = KatVector(
+        plaintext_hex=kat.plaintext_hex,
+        key_hex=kat.key_hex,
+        ciphertext_hex="0123456789abcdef",  # 8-byte ct for 32-bit (4-byte) block
+        rounds=4,
+    )
+    assert kats_match_spec_lengths(_spec_with_kats([bad_ct])) is False
+
+    bad_key = KatVector(
+        plaintext_hex=kat.plaintext_hex,
+        key_hex="00112233445566778899",  # 10-byte key for 64-bit (8-byte) key
+        ciphertext_hex=kat.ciphertext_hex,
+        rounds=4,
+    )
+    assert kats_match_spec_lengths(_spec_with_kats([bad_key])) is False
+
+    bad_rounds = KatVector(
+        plaintext_hex=kat.plaintext_hex,
+        key_hex=kat.key_hex,
+        ciphertext_hex=kat.ciphertext_hex,
+        rounds=5,  # > total_rounds=4
+    )
+    assert kats_match_spec_lengths(_spec_with_kats([bad_rounds])) is False
+
+    # Pinned-KAT recovery: invalid-length KAT on round 1 must NOT be pinned.
+    doc = IngestedDocument(
+        source_path=str(tmp_path / "toy_pin.txt"),
+        source_kind="text",
+        source_sha256="e" * 64,
+        text="ToyARX32 32-bit block, 64-bit key, 4 rounds.",
+        page_count=1,
+        ocr_used=False,
+    )
+    store = RunStore.claim(tmp_path / "runs", "pinned-kat-recovery")
+    store.start_attempt()
+    toolbox = DocumentToolbox(doc=doc, store=store, external_kats=None)
+
+    round1_spec = _good_spec_dict(bad_ct)
+    r1 = toolbox.submit_and_verify_cipher(
+        spec=round1_spec,
+        python_source=_GOOD_TOY_ARX_CODE,
+        extraction_notes="wrong byte-length KAT",
+    )
+    assert r1["details"]["passed"] is False
+    assert toolbox.pinned_kats is None
+
+    round2_spec = _good_spec_dict(kat)
+    r2 = toolbox.submit_and_verify_cipher(
+        spec=round2_spec,
+        python_source=_GOOD_TOY_ARX_CODE,
+        extraction_notes="corrected KAT",
+    )
+    assert r2["details"]["passed"] is True
+    assert toolbox.pinned_kats is not None
+    assert len(toolbox.pinned_kats) == 1
+    assert toolbox.pinned_kats[0].ciphertext_hex == kat.ciphertext_hex
+
+    # Round 3 stays pinned to the verified round-2 KAT even if model resends bad KAT.
+    r3 = toolbox.submit_and_verify_cipher(
+        spec=round1_spec,
+        python_source=_GOOD_TOY_ARX_CODE,
+        extraction_notes="resend bad KAT after pin",
+    )
+    assert r3["details"]["passed"] is True
+
+
+def test_real_pi_sdk_length_stop_reason_triggers_thinking_downgrade_recovery(
+    tmp_path: Path,
+) -> None:
+    status = probe_pi_extractor_runtime()
+    if not status.ready:
+        pytest.skip(f"Pi SDK worker not built: {status.reason}")
+
+    kat = _compute_reference_kat()
+    server, base_url, mock_state = _start_mock_openai_server(
+        kat, scenario="length_recovery"
+    )
+    canary_secret = "sk-length-recovery-canary-998877"
+    try:
+        doc = IngestedDocument(
+            source_path=str(tmp_path / "toy_length.txt"),
+            source_kind="text",
+            source_sha256="f" * 64,
+            text="ToyARX32 32-bit block, 64-bit key, 4 rounds.",
+            page_count=1,
+            ocr_used=False,
+        )
+        store = RunStore.claim(tmp_path / "runs", "pi-length-recovery")
+        store.start_attempt()
+        llm = GuardedLLMClient(
+            max_calls=20,
+            config=LLMConfig(
+                api_key=canary_secret,
+                base_url=base_url,
+                api_type="openai-completions",
+                model="mock-pi-model",
+                temperature=0.0,
+                timeout_sec=30.0,
+                thinking_level="high",
+            ),
+        )
+        artifact = extract_and_verify_cipher_via_pi(
+            doc,
+            llm,
+            store,
+            max_repairs=3,
+            max_tool_calls=12,
+            external_kats=[kat],
+        )
+        assert artifact.verification.passed is True
+
+        events = [
+            json.loads(line)
+            for line in store.events_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        length_events = [ev for ev in events if ev.get("kind") == "length_recovery"]
+        assert len(length_events) == 1
+        assert length_events[0]["previous_thinking_level"] == "high"
+        assert length_events[0]["next_thinking_level"] == "medium"
+        assert length_events[0]["recovery"] == 1
+
+        assert len(mock_state["payloads"]) >= 2
+        assert mock_state["payloads"][0].get("reasoning_effort") == "high"
+        assert mock_state["payloads"][1].get("reasoning_effort") == "medium"
+        assert canary_secret not in store.events_path.read_text(encoding="utf-8")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_pi_extractor_attempts_zero_and_node_repairs_from_verify_events(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from cipher_agent.execution.backend import LocalExecutionBackend
+    from cipher_agent.execution.budget import BudgetMeter
+    from cipher_agent.graph import nodes as graph_nodes
+    from cipher_agent.llm import FakeStructuredLLM
+    from cipher_agent.schemas.cipher_spec import (
+        CipherSpecIR,
+        FinalRoundSpec,
+        SandboxVerificationReport,
+        VerifiedCipherArtifact,
+        WordLayout,
+    )
+
+    # 1) Pi worker finishes without any submit call -> attempts == 0, repairs_used == 0.
+    status = probe_pi_extractor_runtime()
+    if status.ready:
+        kat = _compute_reference_kat()
+        server, base_url, _ = _start_mock_openai_server(kat, scenario="never_submit")
+        try:
+            doc = IngestedDocument(
+                source_path=str(tmp_path / "toy_never.txt"),
+                source_kind="text",
+                source_sha256="1" * 64,
+                text="ToyARX32 32-bit block specification.",
+                page_count=1,
+                ocr_used=False,
+            )
+            store = RunStore.claim(tmp_path / "runs", "pi-never-submit")
+            store.start_attempt()
+            llm = GuardedLLMClient(
+                max_calls=20,
+                config=LLMConfig(
+                    api_key="mock-key",
+                    base_url=base_url,
+                    api_type="openai-completions",
+                    model="mock-pi-model",
+                    temperature=0.0,
+                    timeout_sec=30.0,
+                ),
+            )
+            from cipher_agent.extraction.codegen import CipherExtractionError
+
+            with pytest.raises(CipherExtractionError) as exc_info:
+                extract_and_verify_cipher_via_pi(
+                    doc,
+                    llm,
+                    store,
+                    max_repairs=1,
+                    max_tool_calls=6,
+                    external_kats=[kat],
+                )
+            assert exc_info.value.attempts == 0
+            failed_ev = next(
+                json.loads(line)
+                for line in reversed(
+                    store.events_path.read_text(encoding="utf-8").splitlines()
+                )
+                if json.loads(line).get("event") == "cipher_extraction_failed"
+            )
+            assert failed_ev["attempts"] == 0
+            assert failed_ev["repairs_used"] == 0
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    # 2) Graph node counts cipher_verification_attempt events rather than LLM turns.
+    spec = CipherSpecIR(
+        name="ToyARX32",
+        family="ARX",
+        block_bits=32,
+        key_bits=64,
+        total_rounds=4,
+        bit_order="MSB0",
+        word_layout=WordLayout(num_words=2, word_bits=16),
+        final_round=FinalRoundSpec(
+            operations=["xor"],
+            has_bit_permutation=False,
+            has_word_rotations=False,
+            word_rotations=[],
+            has_modular_addition=False,
+            has_linear_mix=False,
+            feistel_like=True,
+            notes="",
+        ),
+    )
+    report = SandboxVerificationReport(
+        passed=True,
+        ast_safe=True,
+        roundtrip_ok=True,
+        kat_status="UNVERIFIED_NO_KAT",
+        avalanche_ok=True,
+        code_sha256="a" * 64,
+        errors=[],
+    )
+    artifact = VerifiedCipherArtifact(
+        spec=spec,
+        module_path=str(tmp_path / "verified_cipher.py"),
+        code_sha256="a" * 64,
+        verification=report,
+    )
+
+    input_path = tmp_path / "toy_node.txt"
+    input_path.write_text("ToyARX32 spec text", encoding="utf-8")
+    budget = BudgetPolicy(extractor_backend="langchain", max_kat_repair_attempts=4)
+
+    def _fake_extract(
+        doc: Any,
+        llm: Any,
+        store: Any,
+        **kwargs: Any,
+    ) -> VerifiedCipherArtifact:
+        llm.record_external_usage(calls=9, latency_sec=0.1)
+        for idx in range(3):
+            store.append_event(
+                {
+                    "event": "cipher_verification_attempt",
+                    "attempt": idx,
+                    "passed": idx == 2,
+                }
+            )
+        return artifact
+
+    monkeypatch.setattr(
+        "cipher_agent.extraction.codegen.extract_and_verify_cipher",
+        _fake_extract,
+    )
+
+    fake_llm = GuardedLLMClient(FakeStructuredLLM(), max_calls=50)
+    store = RunStore.claim(tmp_path / "runs", "node-repairs-count")
+    store.start_attempt()
+    store.append_event({"event": "cipher_verification_attempt", "passed": False})
+    ctx = graph_nodes.WorkflowContext(
+        llm=fake_llm,
+        store=store,
+        backend=LocalExecutionBackend(),
+        budget=budget,
+        meter=BudgetMeter(budget),
+    )
+    state: Any = {
+        "run_id": "node-repairs-count",
+        "input_path": str(input_path),
+        "kat_vectors": [],
+        "events": [],
+    }
+    result = graph_nodes.extract_and_verify(state, ctx)
+    assert result["extraction_repair_count"] == 2
+    node_ev = next(
+        ev for ev in result["events"] if ev.get("event") == "cipher_verified_node"
+    )
+    assert node_ev["verify_attempts"] == 3
+    assert node_ev["repairs_used"] == 2
+
+    # Fallback when no verification events were written: max(1, calls_used).
+    def _fake_extract_no_events(
+        doc: Any,
+        llm: Any,
+        store: Any,
+        **kwargs: Any,
+    ) -> VerifiedCipherArtifact:
+        llm.record_external_usage(calls=4, latency_sec=0.1)
+        return artifact
+
+    monkeypatch.setattr(
+        "cipher_agent.extraction.codegen.extract_and_verify_cipher",
+        _fake_extract_no_events,
+    )
+    store2 = RunStore.claim(tmp_path / "runs", "node-repairs-fallback")
+    store2.start_attempt()
+    ctx2 = graph_nodes.WorkflowContext(
+        llm=GuardedLLMClient(FakeStructuredLLM(), max_calls=50),
+        store=store2,
+        backend=LocalExecutionBackend(),
+        budget=budget,
+        meter=BudgetMeter(budget),
+    )
+    result2 = graph_nodes.extract_and_verify(
+        {"run_id": "node-repairs-fallback", "input_path": str(input_path), "events": []},
+        ctx2,
+    )
+    node_ev2 = next(
+        ev for ev in result2["events"] if ev.get("event") == "cipher_verified_node"
+    )
+    assert node_ev2["verify_attempts"] == 4
+    assert node_ev2["repairs_used"] == 3
 

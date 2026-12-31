@@ -160,6 +160,9 @@ export function buildInitialUserPrompt(doc, externalKats) {
     if (externalKats.length > 0) {
         lines.push(``, `Authoritative external KAT vectors (MUST be preserved verbatim in spec.kat_vectors and matched bit-for-bit):`, "```json", JSON.stringify(externalKats, null, 2), "```");
     }
+    else if (doc.test_vector_pages && doc.test_vector_pages.length > 0) {
+        lines.push(``, `MANDATORY KAT PAGE CHECK: Pre-scan detected candidate official test-vector pages: ${doc.test_vector_pages.join(", ")}. You MUST call read_document_pages on these pages FIRST and copy any official KAT vectors verbatim (plaintext_hex, key_hex, ciphertext_hex, rounds) into spec.kat_vectors. Submitting empty kat_vectors=[] without first checking these pages will be REJECTED by the host KAT gate (KAT_CHECK_REQUIRED). Only if you read them and confirm they contain NO applicable KAT (state this explicitly in extraction_notes) may you submit kat_vectors: [].`);
+    }
     else if (doc.has_test_vectors_hint === false) {
         lines.push(``, `No external KAT vectors were supplied, and automated pre-scan found NO obvious test-vector section in this document. Do NOT waste turns searching repeatedly for test vectors — if none appear on the specification/appendix pages you read, set kat_vectors: [] and call submit_and_verify_cipher directly.`);
     }

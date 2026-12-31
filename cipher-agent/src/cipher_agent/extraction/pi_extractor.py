@@ -496,7 +496,7 @@ def extract_and_verify_cipher_via_pi(
         context_window=llm.config.context_window,
     )
 
-    max_verify_attempts = max(4, max_repairs + 2)
+    max_verify_attempts = max(5, max_repairs + 2)
     local_endpoint = _is_local_or_private_llm_endpoint(base_url, llm.config.model)
     configured_thinking_level = llm.config.thinking_level
     effective_thinking_level, thinking_default_applied = (
@@ -705,12 +705,13 @@ def extract_and_verify_cipher_via_pi(
             if toolbox.last_report and toolbox.last_report.errors
             else (stderr_tail or f"Pi worker exited with code {proc.returncode}")
         )
-        attempts = max(1, toolbox.verify_attempts)
+        attempts = max(0, toolbox.verify_attempts)
         store.append_event(
             {
                 "event": "cipher_extraction_failed",
                 "extractor": "pi_sdk",
                 "attempts": attempts,
+                "repairs_used": max(0, attempts - 1),
                 "last_errors": (
                     list(toolbox.last_report.errors[:8])
                     if toolbox.last_report
@@ -733,7 +734,7 @@ def extract_and_verify_cipher_via_pi(
         summary = "; ".join(final_report.errors[:5]) or "independent re-verification failed"
         raise CipherExtractionError(
             f"Pi SDK candidate failed host re-verification: {summary}",
-            attempts=max(1, toolbox.verify_attempts),
+            attempts=max(0, toolbox.verify_attempts),
             last_report=final_report,
         )
 
