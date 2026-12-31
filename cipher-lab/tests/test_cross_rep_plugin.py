@@ -1690,3 +1690,208 @@ def test_prospective_cham_rot_end_to_end_and_report(
         'R2_rot4x16_minus_R2_4x16',
     }
 
+
+PROSPECTIVE_DBITNET_CONFIG_DIR = ROOT / 'configs' / 'cross-rep-dbitnet'
+
+
+def test_prospective_dbitnet_models_and_configs() -> None:
+    from cipher_lab_plugins.cross_rep import config, model, representations, training
+
+    specs: tuple[
+        tuple[
+            str,
+            str,
+            str,
+            int,
+            tuple[config.RepMode, ...],
+            dict[config.RepMode, int],
+            dict[config.RepMode, tuple[int, ...]],
+        ],
+        ...,
+    ] = (
+        (
+            'skinny-r7.json',
+            config.PROSPECTIVE_DBITNET_SKINNY_METHOD,
+            'SKINNY',
+            7,
+            ('R0', 'R0+', 'R2_4x16', 'R3_skinny_gpd'),
+            {'R0': 387_777, 'R0+': 296_193, 'R2_4x16': 168_417, 'R3_skinny_gpd': 168_417},
+            {
+                'R0': (63, 31, 15, 7, 3),
+                'R0+': (31, 15, 7, 3),
+                'R2_4x16': (7, 3),
+                'R3_skinny_gpd': (7, 3),
+            },
+        ),
+        (
+            'speck-r7.json',
+            config.PROSPECTIVE_DBITNET_SPECK_METHOD,
+            'SPECK',
+            7,
+            ('R0', 'R0+', 'R2', 'R3_speck_gpd'),
+            {'R0': 387_777, 'R0+': 296_193, 'R2': 223_713, 'R3_speck_gpd': 223_713},
+            {
+                'R0': (63, 31, 15, 7, 3),
+                'R0+': (31, 15, 7, 3),
+                'R2': (15, 7, 3),
+                'R3_speck_gpd': (15, 7, 3),
+            },
+        ),
+    )
+    for fname, method, cipher, rounds, modes, exp_params, exp_rates in specs:
+        raw = json.loads((PROSPECTIVE_DBITNET_CONFIG_DIR / fname).read_text(encoding='utf-8'))
+        parsed = config.parse(raw)
+        assert parsed.method == method
+        assert parsed.cipher == cipher
+        assert parsed.rounds == rounds
+        assert parsed.modes == modes
+        with pytest.raises(ValueError, match='INVALID_CROSS_REP_OFFICIAL_BUDGET'):
+            config.parse(raw | {'cipher': 'CHAM', 'rounds': 25})
+
+        readout_hashes: set[str] = set()
+        for idx, mode in enumerate(modes):
+            ch, length = representations.REPRESENTATION_SHAPES[mode]
+            inst = training._construct_model(ch, length, method)
+            assert isinstance(inst, model.UnifiedRepDBitNet)
+            inst.initialize_paired(shared_seed=26123161, adapter_seed=26123161 + 1000 + idx)
+            assert inst.dilation_rates == exp_rates[mode]
+            assert inst.parameter_count() == exp_params[mode]
+            assert inst.parameter_count() == training.expected_parameter_count(mode, method)
+            readout_hashes.add(inst.trunk_readout_sha256())
+        assert len(readout_hashes) == 1
+
+
+def test_device_gate_standing_pid_coexistence_on_gpu0_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from cipher_lab_plugins.cross_rep import device_gate
+
+    gpu0_uuid = 'GPU-171dfbbe-c1a7-d93b-549d-8824cb8a18c7'
+    gpu1_uuid = 'GPU-f80e8056-5b1a-a0c7-9b34-fb86b20206d5'
+    monkeypatch.setenv('CUDA_VISIBLE_DEVICES', gpu0_uuid)
+    monkeypatch.setenv('CROSS_REP_ALLOW_STANDING_PID', '10924')
+
+    def fake_run(cmd: list[str], **_kw: Any) -> Any:
+        if '--query-gpu=' in cmd[3]:
+            return Mock(returncode=0, stderr='', stdout=f'0, {gpu0_uuid}, 30071, 4\n')
+        return Mock(
+            returncode=0,
+            stderr='',
+            stdout=(
+                f'{gpu0_uuid}, 3384, C:\\Windows\\System32\\dwm.exe\n'
+                f'{gpu0_uuid}, 10924, C:\\Python313\\python.exe\n'
+            ),
+        )
+
+    monkeypatch.setattr(device_gate.subprocess, 'run', fake_run)
+    rec = device_gate.check_device()
+    assert rec == {'physical_index': 0, 'uuid': gpu0_uuid, 'free_mib': 30071, 'utilization_pct': 4}
+
+    # Unrelated python PID must still be rejected even when 10924 is allowed.
+    def fake_run_other_pid(cmd: list[str], **_kw: Any) -> Any:
+        if '--query-gpu=' in cmd[3]:
+            return Mock(returncode=0, stderr='', stdout=f'0, {gpu0_uuid}, 30071, 4\n')
+        return Mock(
+            returncode=0,
+            stderr='',
+            stdout=f'{gpu0_uuid}, 99999, C:\\Python313\\python.exe\n',
+        )
+
+    monkeypatch.setattr(device_gate.subprocess, 'run', fake_run_other_pid)
+    with pytest.raises(RuntimeError, match='CROSS_REP_DEVICE_DENIED'):
+        device_gate.check_device()
+
+    # Standing PID allowance must NOT apply to physical GPU 1.
+    monkeypatch.setenv('CUDA_VISIBLE_DEVICES', gpu1_uuid)
+
+    def fake_run_gpu1(cmd: list[str], **_kw: Any) -> Any:
+        if '--query-gpu=' in cmd[3]:
+            return Mock(returncode=0, stderr='', stdout=f'1, {gpu1_uuid}, 30071, 0\n')
+        return Mock(
+            returncode=0,
+            stderr='',
+            stdout=f'{gpu1_uuid}, 10924, C:\\Python313\\python.exe\n',
+        )
+
+    monkeypatch.setattr(device_gate.subprocess, 'run', fake_run_gpu1)
+    with pytest.raises(RuntimeError, match='CROSS_REP_DEVICE_DENIED'):
+        device_gate.check_device()
+
+
+def test_prospective_dbitnet_end_to_end_and_report(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import secrets
+
+    import torch
+    from cipher_lab_plugins.cross_rep import application, config, report
+    from cipher_lab_plugins.innovation1 import resources
+
+    from cipher_lab.artifacts import read_saved
+
+    monkeypatch.setattr(resources, 'production_rss_bytes', lambda: 1024)
+    e2e_cases: tuple[tuple[str, str, str, config.RepMode, int], ...] = (
+        ('skinny-r7.json', 'dbitnet-skinny-e2e', 'SKINNY', 'R3_skinny_gpd', 168_417),
+        ('speck-r7.json', 'dbitnet-speck-e2e', 'SPECK', 'R3_speck_gpd', 223_713),
+    )
+    for fname, run_id, cipher, stage2_mode, exp_s2_params in e2e_cases:
+        raw = json.loads((PROSPECTIVE_DBITNET_CONFIG_DIR / fname).read_text(encoding='utf-8'))
+        parsed = config.parse(raw)
+        cfg = replace(
+            parsed,
+            device='cuda:0',
+            train=4,
+            dev=4,
+            test=4,
+            batch=2,
+            eval_batch=2,
+            epochs=2,
+        )
+        monkeypatch.setattr(application, 'load_config', lambda _p, _cfg=cfg: _cfg)
+        monkeypatch.setattr(secrets, 'token_bytes', lambda n: bytes(range(n)))
+        monkeypatch.setattr(application, 'validate_output_root', lambda p, **_kw: p)
+        monkeypatch.setattr(torch.cuda, 'is_available', lambda: False)
+        monkeypatch.setattr(
+            torch.cuda, 'get_device_properties', lambda _d: Mock(total_memory=48 * 1024**3)
+        )
+        monkeypatch.setattr(torch.cuda, 'set_per_process_memory_fraction', lambda _f, _d: None)
+        monkeypatch.setattr(torch.nn.Module, 'to', lambda self, *_a, **_kw: self)
+        orig_tensor = torch.tensor
+
+        def cpu_tensor(
+            data: Any, *args: Any, _orig: Any = orig_tensor, **kwargs: Any
+        ) -> Any:
+            kwargs['device'] = 'cpu'
+            return _orig(data, *args, **kwargs)
+
+        monkeypatch.setattr(torch, 'tensor', cpu_tensor)
+        _install_fake_runtime(monkeypatch)
+
+        rc = application.main([
+            'run',
+            '--config',
+            str(PROSPECTIVE_DBITNET_CONFIG_DIR / fname),
+            '--root',
+            str(tmp_path),
+            '--id',
+            run_id,
+        ])
+        assert rc == 0
+        assert 'CROSS_REP_FINAL_BUDGET_OK' in capsys.readouterr().out
+        saved = read_saved(tmp_path, run_id)
+        assert saved['status'] == 'SUCCEEDED'
+        report.verify_saved(saved, cfg)
+
+        summary = saved['summary']
+        assert isinstance(summary, dict)
+        slot_r0 = config.model_slot(cipher, 'R0')
+        slot_s2 = config.model_slot(cipher, stage2_mode)
+        assert summary['models'][slot_r0]['architecture'] == 'unified-rep-dbitnet-v1'
+        assert summary['models'][slot_r0]['effective_input_shape'] == [1, 128]
+        assert summary['models'][slot_r0]['dilation_rates'] == [63, 31, 15, 7, 3]
+        assert summary['models'][slot_r0]['parameter_count'] == 387_777
+        assert summary['models'][slot_s2]['parameter_count'] == exp_s2_params
+
+

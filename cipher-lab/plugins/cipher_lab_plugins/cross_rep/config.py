@@ -18,6 +18,8 @@ PROSPECTIVE_GPD_SPECK_MLP_METHOD = 'cross-rep-gpd-speck-mlp-src-v1'
 PROSPECTIVE_GPD_SKINNY_METHOD = 'cross-rep-gpd-skinny-src-v1'
 PROSPECTIVE_GPD_SKINNY_MLP_METHOD = 'cross-rep-gpd-skinny-mlp-src-v1'
 PROSPECTIVE_CHAM_ROT_METHOD = 'cross-rep-cham-rot-src-v1'
+PROSPECTIVE_DBITNET_SKINNY_METHOD = 'cross-rep-dbitnet-skinny-src-v1'
+PROSPECTIVE_DBITNET_SPECK_METHOD = 'cross-rep-dbitnet-speck-src-v1'
 SUPPORTED_METHODS: tuple[str, ...] = (
     METHOD,
     MLP_METHOD,
@@ -30,7 +32,13 @@ SUPPORTED_METHODS: tuple[str, ...] = (
     PROSPECTIVE_GPD_SKINNY_METHOD,
     PROSPECTIVE_GPD_SKINNY_MLP_METHOD,
     PROSPECTIVE_CHAM_ROT_METHOD,
+    PROSPECTIVE_DBITNET_SKINNY_METHOD,
+    PROSPECTIVE_DBITNET_SPECK_METHOD,
 )
+DBITNET_METHODS: frozenset[str] = frozenset({
+    PROSPECTIVE_DBITNET_SKINNY_METHOD,
+    PROSPECTIVE_DBITNET_SPECK_METHOD,
+})
 MLP_METHODS: frozenset[str] = frozenset({
     MLP_METHOD,
     PROSPECTIVE_4X16_MLP_METHOD,
@@ -80,6 +88,8 @@ PROSPECTIVE_CHAM_ROT_MODES: tuple[RepMode, ...] = ('R0+', 'R2_4x16', 'R2_rot4x16
 PROSPECTIVE_LEA128_MODES: tuple[RepMode, ...] = ('R0+_128', 'R2_4x32', 'R2_rot4x32')
 PROSPECTIVE_GPD_SPECK_MODES: tuple[RepMode, ...] = ('R0+', 'R2', 'R3_speck_gpd')
 PROSPECTIVE_GPD_SKINNY_MODES: tuple[RepMode, ...] = ('R0+', 'R2_4x16', 'R3_skinny_gpd')
+PROSPECTIVE_DBITNET_SKINNY_MODES: tuple[RepMode, ...] = ('R0', 'R0+', 'R2_4x16', 'R3_skinny_gpd')
+PROSPECTIVE_DBITNET_SPECK_MODES: tuple[RepMode, ...] = ('R0', 'R0+', 'R2', 'R3_speck_gpd')
 _MODE_TOKENS: dict[RepMode, str] = {
     'R0': 'R0',
     'R0+': 'R0plus',
@@ -100,6 +110,10 @@ def is_mlp_method(method: str) -> bool:
     return method in MLP_METHODS
 
 
+def is_dbitnet_method(method: str) -> bool:
+    return method in DBITNET_METHODS
+
+
 def projection_flat_for_method(method: str) -> int:
     return 1024 if method in PROSPECTIVE_LEA128_METHODS else 512
 
@@ -115,6 +129,10 @@ def expected_modes_for_method(method: str) -> tuple[RepMode, ...]:
         return PROSPECTIVE_GPD_SPECK_MODES
     if method in PROSPECTIVE_GPD_SKINNY_METHODS:
         return PROSPECTIVE_GPD_SKINNY_MODES
+    if method == PROSPECTIVE_DBITNET_SKINNY_METHOD:
+        return PROSPECTIVE_DBITNET_SKINNY_MODES
+    if method == PROSPECTIVE_DBITNET_SPECK_METHOD:
+        return PROSPECTIVE_DBITNET_SPECK_MODES
     return MODES
 
 
@@ -193,6 +211,20 @@ _OFFICIAL_CHAM_ROT_STAGE_TASKS: dict[
 ] = {
     (9_000_000, 1_000_000, 262_144, 10, 5_000, 4_096, 14_400, 28_800): frozenset({
         ('CHAM', 25),
+    }),
+}
+_OFFICIAL_DBITNET_SKINNY_STAGE_TASKS: dict[
+    tuple[int, int, int, int, int, int, int, int], frozenset[tuple[CipherName, int]]
+] = {
+    (9_000_000, 1_000_000, 262_144, 10, 5_000, 4_096, 14_400, 28_800): frozenset({
+        ('SKINNY', 7),
+    }),
+}
+_OFFICIAL_DBITNET_SPECK_STAGE_TASKS: dict[
+    tuple[int, int, int, int, int, int, int, int], frozenset[tuple[CipherName, int]]
+] = {
+    (9_000_000, 1_000_000, 262_144, 10, 5_000, 4_096, 14_400, 28_800): frozenset({
+        ('SPECK', 7),
     }),
 }
 _OFFICIAL_LR = 0.001
@@ -360,6 +392,10 @@ def parse(raw: object, *, allow_custom_budget: bool = False) -> Config:
             stage_registry = _OFFICIAL_GPD_SKINNY_STAGE_TASKS
         elif method in PROSPECTIVE_CHAM_ROT_METHODS:
             stage_registry = _OFFICIAL_CHAM_ROT_STAGE_TASKS
+        elif method == PROSPECTIVE_DBITNET_SKINNY_METHOD:
+            stage_registry = _OFFICIAL_DBITNET_SKINNY_STAGE_TASKS
+        elif method == PROSPECTIVE_DBITNET_SPECK_METHOD:
+            stage_registry = _OFFICIAL_DBITNET_SPECK_STAGE_TASKS
         elif method == MLP_METHOD:
             stage_registry = _OFFICIAL_MLP_STAGE_TASKS
         else:

@@ -30,6 +30,7 @@ _DESKTOP = frozenset(path.lower() for path in (
     r'C:\Users\1304Lijinlin\AppData\Local\Kingsoft\WPS Office\12.1.0.30321'
     r'\office6\promecefpluginhost.exe',
 ))
+_AUTHORIZED_STANDING_PYTHON = r'c:\python313\python.exe'
 
 
 def _query(physical_index: int, fields: str) -> list[list[str]]:
@@ -49,9 +50,20 @@ def _decimal(value: str) -> int:
     return int(value)
 
 
+def _authorized_standing_pid(physical_index: int) -> int | None:
+    raw = os.environ.get('CROSS_REP_ALLOW_STANDING_PID', '').strip()
+    if not raw or physical_index != 0:
+        return None
+    pid = _decimal(raw)
+    if not 0 < pid <= 0xFFFFFFFF:
+        raise ValueError
+    return pid
+
+
 def _check_processes(physical_index: int, expected_uuid: str) -> None:
     # WDDM does not reliably expose per-process memory. Never infer idle from N/A.
     own_pid = os.getpid()
+    standing_pid = _authorized_standing_pid(physical_index)
     for uuid, pid_text, name in _query(
         physical_index, '--query-compute-apps=gpu_uuid,pid,process_name',
     ):
@@ -66,6 +78,9 @@ def _check_processes(physical_index: int, expected_uuid: str) -> None:
         if pid == own_pid:
             continue
         if pid == _SYSTEM_KERNEL_PID and name == _INSUFFICIENT_PERMISSIONS:
+            continue
+        if (standing_pid is not None and pid == standing_pid
+                and name.isascii() and name.lower() == _AUTHORIZED_STANDING_PYTHON):
             continue
         if not name.isascii() or name.lower() not in _DESKTOP:
             raise ValueError

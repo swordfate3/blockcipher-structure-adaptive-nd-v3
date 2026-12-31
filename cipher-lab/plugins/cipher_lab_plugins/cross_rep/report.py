@@ -12,7 +12,14 @@ from typing import Any, TypeGuard
 from cipher_lab_plugins.innovation1.checkpoint import canonical
 
 from . import device_gate
-from .config import Config, is_mlp_method, model_slot, projection_flat_for_method
+from .config import Config, is_dbitnet_method, is_mlp_method, model_slot, projection_flat_for_method
+from .model import (
+    DBITNET_ADD_FILTERS,
+    DBITNET_BASE_FILTERS,
+    DBITNET_HEAD_DIMS,
+    dbitnet_dilation_rates,
+    dbitnet_effective_shape,
+)
 from .representations import REPRESENTATION_SHAPES, representation_identity
 from .training import (
     _detect_ln2_lock,
@@ -139,7 +146,18 @@ def verify_saved(saved: Record, cfg: Config) -> None:
             mode, permutation=perm, rotations=rotations, backstep_rounds=backstep_rounds
         )
         trunk_sha = fit.get('trunk_readout_sha256')
-        if is_mlp_method(cfg.method):
+        if is_dbitnet_method(cfg.method):
+            eff_c, eff_l = dbitnet_effective_shape(channels_in, length)
+            arch_ok = (
+                graph.get('architecture') == 'unified-rep-dbitnet-v1'
+                and graph.get('effective_input_shape') == [eff_c, eff_l]
+                and graph.get('dilation_rates') == list(dbitnet_dilation_rates(eff_l))
+                and graph.get('base_filters') == DBITNET_BASE_FILTERS
+                and graph.get('add_filters') == DBITNET_ADD_FILTERS
+                and graph.get('head_dims') == list(DBITNET_HEAD_DIMS)
+                and graph.get('norm') == 'BatchNorm1d'
+            )
+        elif is_mlp_method(cfg.method):
             arch_ok = (
                 graph.get('architecture') == 'unified-rep-mlp-v1'
                 and graph.get('input_dim') == channels_in * length

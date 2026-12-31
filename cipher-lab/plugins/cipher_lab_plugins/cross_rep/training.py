@@ -31,6 +31,8 @@ from .config import (
     PROSPECTIVE_4X16_METHOD,
     PROSPECTIVE_4X16_MLP_METHOD,
     PROSPECTIVE_CHAM_ROT_METHOD,
+    PROSPECTIVE_DBITNET_SKINNY_METHOD,
+    PROSPECTIVE_DBITNET_SPECK_METHOD,
     PROSPECTIVE_GPD_SKINNY_METHOD,
     PROSPECTIVE_GPD_SKINNY_METHODS,
     PROSPECTIVE_GPD_SKINNY_MLP_METHOD,
@@ -41,15 +43,20 @@ from .config import (
     Config,
     RepMode,
     Task,
+    is_dbitnet_method,
     is_mlp_method,
     mode_token,
     model_slot,
     projection_flat_for_method,
 )
 from .model import (
+    DBITNET_ADD_FILTERS,
+    DBITNET_BASE_FILTERS,
+    DBITNET_HEAD_DIMS,
     MLP_HIDDEN_DIM,
     MLP_STEM_DIM,
     MLP_TRUNK_BLOCKS,
+    UnifiedRepDBitNet,
     UnifiedRepMLP,
     UnifiedRepModel,
     UnifiedRepResNet,
@@ -127,6 +134,18 @@ _EXPECTED_PARAMETER_COUNTS_BY_METHOD: dict[str, dict[RepMode, int]] = {
         'R2_4x16': 110_881,
         'R2_rot4x16': 110_881,
     },
+    PROSPECTIVE_DBITNET_SKINNY_METHOD: {
+        'R0': 387_777,
+        'R0+': 296_193,
+        'R2_4x16': 168_417,
+        'R3_skinny_gpd': 168_417,
+    },
+    PROSPECTIVE_DBITNET_SPECK_METHOD: {
+        'R0': 387_777,
+        'R0+': 296_193,
+        'R2': 223_713,
+        'R3_speck_gpd': 223_713,
+    },
 }
 
 
@@ -164,9 +183,13 @@ def protocol(cfg: Config) -> Record:
         shuffle='SeedSequence([shuffle_seed,domain,epoch])',
         shuffle_domain=cfg.domain,
         init=(
-            'shared trunk+readout seed across modes; independent stem per mode'
-            if is_mlp_method(cfg.method)
-            else 'shared trunk+readout seed across modes; independent stem+projection per mode'
+            'shared readout tail seed across modes; independent dilated blocks+proj_head per mode'
+            if is_dbitnet_method(cfg.method)
+            else (
+                'shared trunk+readout seed across modes; independent stem per mode'
+                if is_mlp_method(cfg.method)
+                else 'shared trunk+readout seed across modes; independent stem+projection per mode'
+            )
         ),
         test='once per arm on shared fresh TEST panel after all persisted reloads and freezes',
         skinny_backstep=cfg.method in PROSPECTIVE_GPD_SKINNY_METHODS,
@@ -190,9 +213,11 @@ def _representation_args(mode: RepMode, task: Task) -> tuple[
 
 
 def _construct_model(channels_in: int, length: int, method: str = METHOD) -> UnifiedRepModel:
-    """Construct UnifiedRepResNet or UnifiedRepMLP on CPU without mutating global Torch RNG."""
+    """Construct UnifiedRepResNet, UnifiedRepMLP, or UnifiedRepDBitNet without mutating RNG."""
     with torch.random.fork_rng(devices=[]):
         with torch.device('cpu'):
+            if is_dbitnet_method(method):
+                return UnifiedRepDBitNet(channels_in=channels_in, length=length)
             if is_mlp_method(method):
                 return UnifiedRepMLP(channels_in=channels_in, length=length)
             return UnifiedRepResNet(
@@ -225,8 +250,29 @@ def _initialize_arm(
             bits, mode, permutation=perm, rotations=rotations, backstep_rounds=backstep_rounds
         )
 
-    if isinstance(model, UnifiedRepMLP):
+    if isinstance(model, UnifiedRepDBitNet):
         graph_body: Record = dict(
+            architecture='unified-rep-dbitnet-v1',
+            cipher=task.cipher,
+            variant=task.variant,
+            family=task.family,
+            rounds=task.rounds,
+            mode=mode,
+            pair_count=1,
+            input_shape=[channels_in, length],
+            effective_input_shape=[model.effective_channels, model.effective_length],
+            dilation_rates=list(model.dilation_rates),
+            base_filters=DBITNET_BASE_FILTERS,
+            add_filters=DBITNET_ADD_FILTERS,
+            head_dims=list(DBITNET_HEAD_DIMS),
+            norm='BatchNorm1d',
+            parameter_count=model.parameter_count(),
+            representation=rep_id,
+            trunk_readout_init_sha256=trunk_sha,
+            all_parameters_init_sha256=all_sha,
+        )
+    elif isinstance(model, UnifiedRepMLP):
+        graph_body = dict(
             architecture='unified-rep-mlp-v1',
             cipher=task.cipher,
             variant=task.variant,
