@@ -31,6 +31,8 @@ from .config import (
     PROSPECTIVE_4X16_METHOD,
     PROSPECTIVE_4X16_MLP_METHOD,
     PROSPECTIVE_CHAM_ROT_METHOD,
+    PROSPECTIVE_DBITNET_FULL40_SKINNY_METHOD,
+    PROSPECTIVE_DBITNET_FULL40_SPECK_METHOD,
     PROSPECTIVE_DBITNET_SKINNY_METHOD,
     PROSPECTIVE_DBITNET_SPECK_METHOD,
     PROSPECTIVE_GPD_SKINNY_METHOD,
@@ -43,6 +45,7 @@ from .config import (
     Config,
     RepMode,
     Task,
+    is_dbitnet_full40_method,
     is_dbitnet_method,
     is_mlp_method,
     mode_token,
@@ -146,6 +149,13 @@ _EXPECTED_PARAMETER_COUNTS_BY_METHOD: dict[str, dict[RepMode, int]] = {
         'R2': 223_713,
         'R3_speck_gpd': 223_713,
     },
+    PROSPECTIVE_DBITNET_FULL40_SKINNY_METHOD: {
+        'R0': 387_777,
+        'R3_skinny_gpd_flat128': 387_777,
+    },
+    PROSPECTIVE_DBITNET_FULL40_SPECK_METHOD: {
+        'R0': 387_777,
+    },
 }
 
 
@@ -169,15 +179,16 @@ def _settle_cuda_before_device_check(device: str) -> None:
 
 
 def protocol(cfg: Config) -> Record:
-    return dict(
+    full40 = is_dbitnet_full40_method(cfg.method)
+    base: Record = dict(
         precision='FP32',
         tf32=False,
-        optimizer='AdamW',
+        optimizer='Adam' if full40 else 'AdamW',
         weight_decay=cfg.weight_decay,
-        schedule='update cosine',
+        schedule='cyclic_10ep_bellini' if full40 else 'update cosine',
         start=cfg.lr,
-        stop=cfg.lr * 0.1,
-        gradient_clip_norm=1.0,
+        stop=1e-4 if full40 else cfg.lr * 0.1,
+        gradient_clip_norm=None if full40 else 1.0,
         retry=0,
         selection='minimum full DEV BCE; earliest tie',
         shuffle='SeedSequence([shuffle_seed,domain,epoch])',
@@ -192,8 +203,14 @@ def protocol(cfg: Config) -> Record:
             )
         ),
         test='once per arm on shared fresh TEST panel after all persisted reloads and freezes',
-        skinny_backstep=cfg.method in PROSPECTIVE_GPD_SKINNY_METHODS,
+        skinny_backstep=(
+            cfg.method in PROSPECTIVE_GPD_SKINNY_METHODS
+            or cfg.method == PROSPECTIVE_DBITNET_FULL40_SKINNY_METHOD
+        ),
     )
+    if full40:
+        base['loss'] = 'mse_sigmoid'
+    return base
 
 
 def _representation_args(mode: RepMode, task: Task) -> tuple[
@@ -205,7 +222,7 @@ def _representation_args(mode: RepMode, task: Task) -> tuple[
     if mode == 'R3' and task.cipher in ('SIMON', 'SIMECK'):
         a, b, c = WORD_ROTATIONS[task.cipher]
         return None, (int(a), int(b), int(c)), None
-    if mode == 'R3_skinny_gpd':
+    if mode in ('R3_skinny_gpd', 'R3_skinny_gpd_flat128'):
         if task.cipher != 'SKINNY':
             raise ValueError('R3_SKINNY_GPD_REQUIRES_SKINNY')
         return None, None, task.rounds
@@ -332,6 +349,12 @@ def _order_plan(cfg: Config, domain: int, check: Callable[[], None]) -> list[str
 
 
 def _make_optimizer(model: UnifiedRepModel, cfg: Config) -> Any:
+    if is_dbitnet_full40_method(cfg.method):
+        return torch.optim.Adam(
+            model.parameters(),
+            lr=cfg.lr,
+            weight_decay=cfg.weight_decay,
+        )
     return torch.optim.AdamW(
         model.parameters(),
         lr=cfg.lr,
@@ -347,6 +370,8 @@ def _train_batch(
     meter: Meter,
     *,
     lr: float,
+    use_mse: bool = False,
+    clip_grad: bool = True,
 ) -> float:
     for group in optimizer.param_groups:
         group['lr'] = lr
@@ -355,18 +380,25 @@ def _train_batch(
     meter.reserve('forward_rows', int(y.shape[0]))
     optimizer.zero_grad(set_to_none=True)
     logits = model(x)
-    loss = torch.nn.functional.binary_cross_entropy_with_logits(logits, y)
-    if not bool(torch.isfinite(loss).all()):
+    if use_mse:
+        loss = torch.nn.functional.mse_loss(torch.sigmoid(logits), y)
+        with torch.no_grad():
+            bce_val = torch.nn.functional.binary_cross_entropy_with_logits(logits.detach(), y)
+    else:
+        loss = torch.nn.functional.binary_cross_entropy_with_logits(logits, y)
+        bce_val = loss.detach()
+    if not bool(torch.isfinite(loss).all()) or not bool(torch.isfinite(bce_val).all()):
         raise ValueError('NONFINITE_LOSS')
     cast(Any, loss).backward()
-    torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+    if clip_grad:
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
     optimizer.step()
     if x.device.type == 'cuda':
         torch.cuda.synchronize(x.device)
     meter.complete('forward_rows', int(y.shape[0]))
     meter.complete('optimizer_updates', 1)
     meter.check()
-    return float(loss.detach().cpu().item())
+    return float(bce_val.cpu().item())
 
 
 def _predict_panel(
@@ -694,10 +726,21 @@ def run(
 
         updates_per_epoch = config.train // config.batch
         total_updates = config.epochs * updates_per_epoch
-        rates = [
-            config.lr * (0.1 + 0.45 * (1.0 + math.cos(math.pi * u / max(1, total_updates - 1))))
-            for u in range(total_updates)
-        ]
+        full40 = is_dbitnet_full40_method(config.method)
+        if full40:
+            # Exact Bellini ToSC 2023 / Gohr CRYPTO 2019 cyclic_lr(10, high=2e-3, low=1e-4)
+            low_lr = min(1e-4, config.lr * 0.1)
+            cycle = 10
+            rates = [
+                low_lr + ((cycle - 1 - ((u // updates_per_epoch) % cycle)) / (cycle - 1))
+                * (config.lr - low_lr)
+                for u in range(total_updates)
+            ]
+        else:
+            rates = [
+                config.lr * (0.1 + 0.45 * (1.0 + math.cos(math.pi * u / max(1, total_updates - 1))))
+                for u in range(total_updates)
+            ]
 
         expected_trunk_sha: str | None = None
         reloaded: list[
@@ -746,9 +789,26 @@ def run(
                     batch_bits = torch.tensor(train_bits[idx], dtype=torch.float32, device=device)
                     batch_y = torch.tensor(train_labels[idx], dtype=torch.float32, device=device)
                     batch_x = encode_fn(batch_bits)
-                    loss_val = _train_batch(
-                        model, optimizer, batch_x, batch_y, meter, lr=rates[step_index]
-                    )
+                    if full40:
+                        loss_val = _train_batch(
+                            model,
+                            optimizer,
+                            batch_x,
+                            batch_y,
+                            meter,
+                            lr=rates[step_index],
+                            use_mse=True,
+                            clip_grad=False,
+                        )
+                    else:
+                        loss_val = _train_batch(
+                            model,
+                            optimizer,
+                            batch_x,
+                            batch_y,
+                            meter,
+                            lr=rates[step_index],
+                        )
                     losses.append(loss_val)
                     step_index += 1
 

@@ -30,6 +30,7 @@ RepresentationKind = Literal[
     'R2_rot4x32',
     'R3_speck_gpd',
     'R3_skinny_gpd',
+    'R3_skinny_gpd_flat128',
 ]
 REPRESENTATION_KINDS: tuple[RepresentationKind, ...] = ('R0', 'R0+', 'R1', 'R2', 'R3')
 ALL_REPRESENTATION_KINDS: tuple[RepresentationKind, ...] = (
@@ -45,6 +46,7 @@ ALL_REPRESENTATION_KINDS: tuple[RepresentationKind, ...] = (
     'R2_rot4x32',
     'R3_speck_gpd',
     'R3_skinny_gpd',
+    'R3_skinny_gpd_flat128',
 )
 _BLOCK_128_KINDS: frozenset[RepresentationKind] = frozenset({
     'R0+_128', 'R2_4x32', 'R2_rot4x32',
@@ -69,6 +71,7 @@ REPRESENTATION_SHAPES: dict[RepresentationKind, tuple[int, int]] = {
     'R2_rot4x32': (12, 32),
     'R3_speck_gpd': (6, 32),
     'R3_skinny_gpd': (12, 16),
+    'R3_skinny_gpd_flat128': (2, 64),
 }
 
 
@@ -133,7 +136,7 @@ def encode_representation(
         if permutation is None or rotations is not None or backstep_rounds is not None:
             raise ValueError('R1_REQUIRES_PERMUTATION_ONLY')
         perm = validate_permutation(permutation)
-    elif kind == 'R3_skinny_gpd':
+    elif kind in ('R3_skinny_gpd', 'R3_skinny_gpd_flat128'):
         if (permutation is not None or rotations is not None
                 or type(backstep_rounds) is not int or not 1 <= backstep_rounds <= 32):
             raise ValueError('R3_SKINNY_GPD_REQUIRES_BACKSTEP_ROUNDS')
@@ -195,6 +198,10 @@ def encode_representation(
         cp_words = back[:, 0, 1].bool().reshape(-1, 4, 16)
         d_words = c_words ^ cp_words
         return torch.cat((c_words, cp_words, d_words), dim=1).float()
+    if kind == 'R3_skinny_gpd_flat128':
+        assert backstep_rounds is not None
+        back = public_backstep(bits, backstep_rounds, pair_count=1)
+        return back[:, 0].clone()
     if kind == 'R2_4x32':
         c_words = bits[:, 0, 0].bool().reshape(-1, 4, 32)
         cp_words = bits[:, 0, 1].bool().reshape(-1, 4, 32)
@@ -247,7 +254,7 @@ def representation_identity(
     record: dict[str, Any] = {
         'kind': kind,
         'shape': [channels_in, length],
-        'explicit_xor': kind != 'R0',
+        'explicit_xor': kind not in ('R0', 'R3_skinny_gpd_flat128'),
     }
     if kind == 'R1':
         if permutation is None or rotations is not None or backstep_rounds is not None:
@@ -263,11 +270,15 @@ def representation_identity(
             record['rotations'] = list(rot)
         else:
             record['seventh_channel'] = 'zero'
-    elif kind == 'R3_skinny_gpd':
+    elif kind in ('R3_skinny_gpd', 'R3_skinny_gpd_flat128'):
         if (permutation is not None or rotations is not None
                 or type(backstep_rounds) is not int or not 1 <= backstep_rounds <= 32):
             raise ValueError('R3_SKINNY_GPD_REQUIRES_BACKSTEP_ROUNDS')
-        record['gpd'] = 'skinny-public-backstep-4x16'
+        record['gpd'] = (
+            'skinny-public-backstep-flat128'
+            if kind == 'R3_skinny_gpd_flat128'
+            else 'skinny-public-backstep-4x16'
+        )
         record['backstep_rounds'] = backstep_rounds
     else:
         if permutation is not None or rotations is not None or backstep_rounds is not None:

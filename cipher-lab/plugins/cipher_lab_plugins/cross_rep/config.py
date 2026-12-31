@@ -20,6 +20,8 @@ PROSPECTIVE_GPD_SKINNY_MLP_METHOD = 'cross-rep-gpd-skinny-mlp-src-v1'
 PROSPECTIVE_CHAM_ROT_METHOD = 'cross-rep-cham-rot-src-v1'
 PROSPECTIVE_DBITNET_SKINNY_METHOD = 'cross-rep-dbitnet-skinny-src-v1'
 PROSPECTIVE_DBITNET_SPECK_METHOD = 'cross-rep-dbitnet-speck-src-v1'
+PROSPECTIVE_DBITNET_FULL40_SKINNY_METHOD = 'cross-rep-dbitnet-full40-skinny-src-v1'
+PROSPECTIVE_DBITNET_FULL40_SPECK_METHOD = 'cross-rep-dbitnet-full40-speck-src-v1'
 SUPPORTED_METHODS: tuple[str, ...] = (
     METHOD,
     MLP_METHOD,
@@ -34,10 +36,18 @@ SUPPORTED_METHODS: tuple[str, ...] = (
     PROSPECTIVE_CHAM_ROT_METHOD,
     PROSPECTIVE_DBITNET_SKINNY_METHOD,
     PROSPECTIVE_DBITNET_SPECK_METHOD,
+    PROSPECTIVE_DBITNET_FULL40_SKINNY_METHOD,
+    PROSPECTIVE_DBITNET_FULL40_SPECK_METHOD,
 )
+DBITNET_FULL40_METHODS: frozenset[str] = frozenset({
+    PROSPECTIVE_DBITNET_FULL40_SKINNY_METHOD,
+    PROSPECTIVE_DBITNET_FULL40_SPECK_METHOD,
+})
 DBITNET_METHODS: frozenset[str] = frozenset({
     PROSPECTIVE_DBITNET_SKINNY_METHOD,
     PROSPECTIVE_DBITNET_SPECK_METHOD,
+    PROSPECTIVE_DBITNET_FULL40_SKINNY_METHOD,
+    PROSPECTIVE_DBITNET_FULL40_SPECK_METHOD,
 })
 MLP_METHODS: frozenset[str] = frozenset({
     MLP_METHOD,
@@ -80,6 +90,7 @@ RepMode = Literal[
     'R2_rot4x32',
     'R3_speck_gpd',
     'R3_skinny_gpd',
+    'R3_skinny_gpd_flat128',
 ]
 
 MODES: tuple[RepMode, ...] = ('R0', 'R0+', 'R1', 'R2', 'R3')
@@ -90,6 +101,8 @@ PROSPECTIVE_GPD_SPECK_MODES: tuple[RepMode, ...] = ('R0+', 'R2', 'R3_speck_gpd')
 PROSPECTIVE_GPD_SKINNY_MODES: tuple[RepMode, ...] = ('R0+', 'R2_4x16', 'R3_skinny_gpd')
 PROSPECTIVE_DBITNET_SKINNY_MODES: tuple[RepMode, ...] = ('R0', 'R0+', 'R2_4x16', 'R3_skinny_gpd')
 PROSPECTIVE_DBITNET_SPECK_MODES: tuple[RepMode, ...] = ('R0', 'R0+', 'R2', 'R3_speck_gpd')
+PROSPECTIVE_DBITNET_FULL40_SKINNY_MODES: tuple[RepMode, ...] = ('R0', 'R3_skinny_gpd_flat128')
+PROSPECTIVE_DBITNET_FULL40_SPECK_MODES: tuple[RepMode, ...] = ('R0',)
 _MODE_TOKENS: dict[RepMode, str] = {
     'R0': 'R0',
     'R0+': 'R0plus',
@@ -103,6 +116,7 @@ _MODE_TOKENS: dict[RepMode, str] = {
     'R2_rot4x32': 'R2_rot4x32',
     'R3_speck_gpd': 'R3_speck_gpd',
     'R3_skinny_gpd': 'R3_skinny_gpd',
+    'R3_skinny_gpd_flat128': 'R3_skinny_gpd_flat128',
 }
 
 
@@ -112,6 +126,10 @@ def is_mlp_method(method: str) -> bool:
 
 def is_dbitnet_method(method: str) -> bool:
     return method in DBITNET_METHODS
+
+
+def is_dbitnet_full40_method(method: str) -> bool:
+    return method in DBITNET_FULL40_METHODS
 
 
 def projection_flat_for_method(method: str) -> int:
@@ -133,6 +151,10 @@ def expected_modes_for_method(method: str) -> tuple[RepMode, ...]:
         return PROSPECTIVE_DBITNET_SKINNY_MODES
     if method == PROSPECTIVE_DBITNET_SPECK_METHOD:
         return PROSPECTIVE_DBITNET_SPECK_MODES
+    if method == PROSPECTIVE_DBITNET_FULL40_SKINNY_METHOD:
+        return PROSPECTIVE_DBITNET_FULL40_SKINNY_MODES
+    if method == PROSPECTIVE_DBITNET_FULL40_SPECK_METHOD:
+        return PROSPECTIVE_DBITNET_FULL40_SPECK_MODES
     return MODES
 
 
@@ -227,7 +249,22 @@ _OFFICIAL_DBITNET_SPECK_STAGE_TASKS: dict[
         ('SPECK', 7),
     }),
 }
+_OFFICIAL_DBITNET_FULL40_SKINNY_STAGE_TASKS: dict[
+    tuple[int, int, int, int, int, int, int, int], frozenset[tuple[CipherName, int]]
+] = {
+    (9_000_000, 1_000_000, 262_144, 40, 5_000, 4_096, 28_800, 57_600): frozenset({
+        ('SKINNY', 7),
+    }),
+}
+_OFFICIAL_DBITNET_FULL40_SPECK_STAGE_TASKS: dict[
+    tuple[int, int, int, int, int, int, int, int], frozenset[tuple[CipherName, int]]
+] = {
+    (9_000_000, 1_000_000, 262_144, 40, 5_000, 4_096, 28_800, 57_600): frozenset({
+        ('SPECK', 7),
+    }),
+}
 _OFFICIAL_LR = 0.001
+_OFFICIAL_DBITNET_FULL40_LR = 0.002
 _OFFICIAL_WD = 1e-5
 _OFFICIAL_RSS = 8_589_934_592
 _OFFICIAL_OUTPUT = 2_147_483_648
@@ -396,14 +433,21 @@ def parse(raw: object, *, allow_custom_budget: bool = False) -> Config:
             stage_registry = _OFFICIAL_DBITNET_SKINNY_STAGE_TASKS
         elif method == PROSPECTIVE_DBITNET_SPECK_METHOD:
             stage_registry = _OFFICIAL_DBITNET_SPECK_STAGE_TASKS
+        elif method == PROSPECTIVE_DBITNET_FULL40_SKINNY_METHOD:
+            stage_registry = _OFFICIAL_DBITNET_FULL40_SKINNY_STAGE_TASKS
+        elif method == PROSPECTIVE_DBITNET_FULL40_SPECK_METHOD:
+            stage_registry = _OFFICIAL_DBITNET_FULL40_SPECK_STAGE_TASKS
         elif method == MLP_METHOD:
             stage_registry = _OFFICIAL_MLP_STAGE_TASKS
         else:
             stage_registry = _OFFICIAL_STAGE_TASKS
         allowed_tasks = stage_registry.get(profile)
+        expected_lr = (
+            _OFFICIAL_DBITNET_FULL40_LR if is_dbitnet_full40_method(method) else _OFFICIAL_LR
+        )
         if (allowed_tasks is None
                 or (task.cipher, task.rounds) not in allowed_tasks
-                or lr != _OFFICIAL_LR
+                or lr != expected_lr
                 or weight_decay != _OFFICIAL_WD
                 or rss_bytes != _OFFICIAL_RSS
                 or output_bytes != _OFFICIAL_OUTPUT

@@ -370,6 +370,7 @@ def _install_fake_runtime(
         meter: Any,
         *,
         lr: float,
+        **_kw: Any,
     ) -> float:
         meter.reserve('optimizer_updates', 1)
         meter.reserve('forward_rows', int(y.shape[0]))
@@ -1893,5 +1894,111 @@ def test_prospective_dbitnet_end_to_end_and_report(
         assert summary['models'][slot_r0]['dilation_rates'] == [63, 31, 15, 7, 3]
         assert summary['models'][slot_r0]['parameter_count'] == 387_777
         assert summary['models'][slot_s2]['parameter_count'] == exp_s2_params
+
+
+def test_prospective_dbitnet_full40_end_to_end_and_report(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import secrets
+
+    import torch
+    from cipher_lab_plugins.cross_rep import application, config, report, representations
+    from cipher_lab_plugins.innovation1 import resources
+
+    from cipher_lab.artifacts import read_saved
+
+    # Verify R3_skinny_gpd_flat128 matches public_backstep raw [B, 2, 64] bits exactly.
+    rng = np.random.default_rng(26123199)
+    raw_bits = torch.from_numpy(rng.integers(0, 2, size=(4, 1, 2, 64)).astype(np.float32))
+    flat128 = representations.encode_representation(
+        raw_bits, 'R3_skinny_gpd_flat128', backstep_rounds=7
+    )
+    folded = representations.encode_representation(
+        raw_bits, 'R3_skinny_gpd', backstep_rounds=7
+    )
+    assert tuple(flat128.shape) == (4, 2, 64)
+    np.testing.assert_array_equal(
+        flat128.reshape(4, 128).numpy(), folded[:, :8, :].reshape(4, 128).numpy()
+    )
+
+    monkeypatch.setattr(resources, 'production_rss_bytes', lambda: 1024)
+    cases: tuple[tuple[str, str, str, tuple[config.RepMode, ...]], ...] = (
+        (
+            'skinny-r7-full40.json',
+            'dbitnet-full40-skinny-e2e',
+            'SKINNY',
+            ('R0', 'R3_skinny_gpd_flat128'),
+        ),
+        (
+            'speck-r7-full40.json',
+            'dbitnet-full40-speck-e2e',
+            'SPECK',
+            ('R0',),
+        ),
+    )
+    for fname, run_id, cipher, exp_modes in cases:
+        raw = json.loads((PROSPECTIVE_DBITNET_CONFIG_DIR / fname).read_text(encoding='utf-8'))
+        parsed = config.parse(raw)
+        assert parsed.epochs == 40
+        assert parsed.lr == 0.002
+        assert parsed.modes == exp_modes
+        cfg = replace(
+            parsed,
+            device='cuda:0',
+            train=4,
+            dev=4,
+            test=4,
+            batch=2,
+            eval_batch=2,
+            epochs=3,
+        )
+        monkeypatch.setattr(application, 'load_config', lambda _p, _cfg=cfg: _cfg)
+        monkeypatch.setattr(secrets, 'token_bytes', lambda n: bytes(range(n)))
+        monkeypatch.setattr(application, 'validate_output_root', lambda p, **_kw: p)
+        monkeypatch.setattr(torch.cuda, 'is_available', lambda: False)
+        monkeypatch.setattr(
+            torch.cuda, 'get_device_properties', lambda _d: Mock(total_memory=48 * 1024**3)
+        )
+        monkeypatch.setattr(torch.cuda, 'set_per_process_memory_fraction', lambda _f, _d: None)
+        monkeypatch.setattr(torch.nn.Module, 'to', lambda self, *_a, **_kw: self)
+        orig_tensor = torch.tensor
+
+        def cpu_tensor(
+            data: Any, *args: Any, _orig: Any = orig_tensor, **kwargs: Any
+        ) -> Any:
+            kwargs['device'] = 'cpu'
+            return _orig(data, *args, **kwargs)
+
+        monkeypatch.setattr(torch, 'tensor', cpu_tensor)
+        _install_fake_runtime(monkeypatch)
+
+        rc = application.main([
+            'run',
+            '--config',
+            str(PROSPECTIVE_DBITNET_CONFIG_DIR / fname),
+            '--root',
+            str(tmp_path),
+            '--id',
+            run_id,
+        ])
+        assert rc == 0
+        assert 'CROSS_REP_FINAL_BUDGET_OK' in capsys.readouterr().out
+        saved = read_saved(tmp_path, run_id)
+        assert saved['status'] == 'SUCCEEDED'
+        report.verify_saved(saved, cfg)
+
+        summary = saved['summary']
+        assert isinstance(summary, dict)
+        assert summary['matched_policy']['optimizer'] == 'Adam'
+        assert summary['matched_policy']['loss'] == 'mse_sigmoid'
+        assert summary['matched_policy']['schedule'] == 'cyclic_10ep_bellini'
+        assert summary['matched_policy']['gradient_clip_norm'] is None
+        for mode in exp_modes:
+            slot = config.model_slot(cipher, mode)
+            assert summary['models'][slot]['effective_input_shape'] == [1, 128]
+            assert summary['models'][slot]['dilation_rates'] == [63, 31, 15, 7, 3]
+            assert summary['models'][slot]['parameter_count'] == 387_777
 
 
