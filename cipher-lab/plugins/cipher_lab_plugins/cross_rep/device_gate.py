@@ -31,6 +31,11 @@ _DESKTOP = frozenset(path.lower() for path in (
     r'\office6\promecefpluginhost.exe',
 ))
 _AUTHORIZED_STANDING_PYTHON = r'c:\python313\python.exe'
+_AUTHORIZED_GPU1_STRATA = (
+    r'c:\users\1304lijinlin\appdata\local\strata\components\shapes\q4_lite'
+    r'\engine\0.1.79-windows-x86_64-cuda-cuda13\strata-q4-lite.exe'
+)
+_MIN_FREE_MIB: dict[int, int] = {0: 24000, 1: 10000}
 
 
 def _query(physical_index: int, fields: str) -> list[list[str]]:
@@ -50,20 +55,27 @@ def _decimal(value: str) -> int:
     return int(value)
 
 
-def _authorized_standing_pid(physical_index: int) -> int | None:
-    raw = os.environ.get('CROSS_REP_ALLOW_STANDING_PID', '').strip()
-    if not raw or physical_index != 0:
+def _authorized_standing_pid(physical_index: int) -> tuple[int, str] | None:
+    if physical_index == 0:
+        raw = os.environ.get('CROSS_REP_ALLOW_STANDING_PID', '').strip()
+        expected_path = _AUTHORIZED_STANDING_PYTHON
+    elif physical_index == 1:
+        raw = os.environ.get('CROSS_REP_ALLOW_GPU1_STRATA_PID', '').strip()
+        expected_path = _AUTHORIZED_GPU1_STRATA
+    else:
+        return None
+    if not raw:
         return None
     pid = _decimal(raw)
     if not 0 < pid <= 0xFFFFFFFF:
         raise ValueError
-    return pid
+    return pid, expected_path
 
 
 def _check_processes(physical_index: int, expected_uuid: str) -> None:
     # WDDM does not reliably expose per-process memory. Never infer idle from N/A.
     own_pid = os.getpid()
-    standing_pid = _authorized_standing_pid(physical_index)
+    standing = _authorized_standing_pid(physical_index)
     for uuid, pid_text, name in _query(
         physical_index, '--query-compute-apps=gpu_uuid,pid,process_name',
     ):
@@ -79,8 +91,8 @@ def _check_processes(physical_index: int, expected_uuid: str) -> None:
             continue
         if pid == _SYSTEM_KERNEL_PID and name == _INSUFFICIENT_PERMISSIONS:
             continue
-        if (standing_pid is not None and pid == standing_pid
-                and name.isascii() and name.lower() == _AUTHORIZED_STANDING_PYTHON):
+        if (standing is not None and pid == standing[0]
+                and name.isascii() and name.lower() == standing[1]):
             continue
         if not name.isascii() or name.lower() not in _DESKTOP:
             raise ValueError
@@ -94,7 +106,8 @@ def validate_record(record: object) -> None:
             or record['physical_index'] not in _ALLOWED_GPUS
             or type(record['uuid']) is not str
             or record['uuid'] != _ALLOWED_GPUS[record['physical_index']]
-            or type(record['free_mib']) is not int or record['free_mib'] < 24000
+            or type(record['free_mib']) is not int
+            or record['free_mib'] < _MIN_FREE_MIB[record['physical_index']]
             or type(record['utilization_pct']) is not int
             or not 0 <= record['utilization_pct'] <= 30):
         raise ValueError('INVALID_CROSS_REP_DEVICE_RECORD')

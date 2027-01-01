@@ -2044,3 +2044,52 @@ def test_prospective_dbitnet_full40_end_to_end_and_report(
     assert saved_bce['summary']['matched_policy']['schedule'] == 'update cosine'
 
 
+def test_prospective_gpd_speck_r8_config_and_gpu1_strata_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from cipher_lab_plugins.cross_rep import config, device_gate
+
+    cfg_path = (
+        Path(__file__).resolve().parents[1] / 'configs' / 'cross-rep-gpd' / 'speck-r8.json'
+    )
+    parsed = config.load_config(cfg_path)
+    assert parsed.cipher == 'SPECK'
+    assert parsed.rounds == 8
+    assert parsed.modes == ('R0+', 'R2', 'R3_speck_gpd')
+    assert parsed.task.difference == (0x80, 0x80000000)
+
+    gpu1_uuid = 'GPU-f80e8056-5b1a-a0c7-9b34-fb86b20206d5'
+    strata_exe = (
+        r'C:\Users\1304Lijinlin\AppData\Local\Strata\components\shapes\q4_lite'
+        r'\engine\0.1.79-windows-x86_64-cuda-cuda13\strata-q4-lite.exe'
+    )
+    monkeypatch.setenv('CUDA_VISIBLE_DEVICES', gpu1_uuid)
+    monkeypatch.setenv('CROSS_REP_ALLOW_GPU1_STRATA_PID', '11792')
+
+    def fake_run(cmd: list[str], **_kw: Any) -> Any:
+        if '--query-gpu=' in cmd[3]:
+            return Mock(returncode=0, stderr='', stdout=f'1, {gpu1_uuid}, 14209, 0\n')
+        return Mock(
+            returncode=0,
+            stderr='',
+            stdout=(
+                f'{gpu1_uuid}, 4, [Insufficient Permissions]\n'
+                f'{gpu1_uuid}, 11792, {strata_exe}\n'
+            ),
+        )
+
+    monkeypatch.setattr(subprocess, 'run', fake_run)
+    rec = device_gate.check_device()
+    assert rec == {'physical_index': 1, 'uuid': gpu1_uuid, 'free_mib': 14209, 'utilization_pct': 0}
+
+    def fake_run_low_mem(cmd: list[str], **_kw: Any) -> Any:
+        if '--query-gpu=' in cmd[3]:
+            return Mock(returncode=0, stderr='', stdout=f'1, {gpu1_uuid}, 9999, 0\n')
+        return Mock(returncode=0, stderr='', stdout=f'{gpu1_uuid}, 11792, {strata_exe}\n')
+
+    monkeypatch.setattr(subprocess, 'run', fake_run_low_mem)
+    with pytest.raises(RuntimeError, match='CROSS_REP_DEVICE_DENIED'):
+        device_gate.check_device()
+
+
+

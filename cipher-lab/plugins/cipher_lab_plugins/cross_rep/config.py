@@ -227,6 +227,7 @@ _OFFICIAL_GPD_SPECK_STAGE_TASKS: dict[
 ] = {
     (9_000_000, 1_000_000, 262_144, 10, 5_000, 4_096, 14_400, 28_800): frozenset({
         ('SPECK', 7),
+        ('SPECK', 8),
     }),
 }
 _OFFICIAL_GPD_SKINNY_STAGE_TASKS: dict[
@@ -302,7 +303,7 @@ _TASK_SPECS: dict[CipherName, tuple[str, FamilyName, tuple[int, ...], tuple[int,
     'SKINNY': ('SKINNY64/64', 'SPN', (7, 8), (0, 0x2000), 32),
     'SIMON': ('SIMON64/128', 'Feistel', (12, 13), (0, 0x40), 32),
     'SIMECK': ('SIMECK64/128', 'Feistel', (16,), (0, 0x40), 32),
-    'SPECK': ('SPECK64/128', 'ARX', (7,), (0x80, 0x80000000), 32),
+    'SPECK': ('SPECK64/128', 'ARX', (7, 8), (0x80, 0x80000000), 32),
     'CHAM': ('CHAM64/128-80', 'ARX', (25,), (0x8000, 0x4000, 0, 0), 16),
     'LEA': ('LEA128/128', 'ARX', (10,), (0x80000000, 0x80000000, 0x80000000, 0x80000004), 32),
 }
