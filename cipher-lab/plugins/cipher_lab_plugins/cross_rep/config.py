@@ -22,6 +22,7 @@ PROSPECTIVE_DBITNET_SKINNY_METHOD = 'cross-rep-dbitnet-skinny-src-v1'
 PROSPECTIVE_DBITNET_SPECK_METHOD = 'cross-rep-dbitnet-speck-src-v1'
 PROSPECTIVE_DBITNET_FULL40_SKINNY_METHOD = 'cross-rep-dbitnet-full40-skinny-src-v1'
 PROSPECTIVE_DBITNET_FULL40_SPECK_METHOD = 'cross-rep-dbitnet-full40-speck-src-v1'
+PROSPECTIVE_DBITNET_FULL40_SPECK_BCE_METHOD = 'cross-rep-dbitnet-full40-speck-bce-src-v1'
 SUPPORTED_METHODS: tuple[str, ...] = (
     METHOD,
     MLP_METHOD,
@@ -38,6 +39,7 @@ SUPPORTED_METHODS: tuple[str, ...] = (
     PROSPECTIVE_DBITNET_SPECK_METHOD,
     PROSPECTIVE_DBITNET_FULL40_SKINNY_METHOD,
     PROSPECTIVE_DBITNET_FULL40_SPECK_METHOD,
+    PROSPECTIVE_DBITNET_FULL40_SPECK_BCE_METHOD,
 )
 DBITNET_FULL40_METHODS: frozenset[str] = frozenset({
     PROSPECTIVE_DBITNET_FULL40_SKINNY_METHOD,
@@ -48,6 +50,7 @@ DBITNET_METHODS: frozenset[str] = frozenset({
     PROSPECTIVE_DBITNET_SPECK_METHOD,
     PROSPECTIVE_DBITNET_FULL40_SKINNY_METHOD,
     PROSPECTIVE_DBITNET_FULL40_SPECK_METHOD,
+    PROSPECTIVE_DBITNET_FULL40_SPECK_BCE_METHOD,
 })
 MLP_METHODS: frozenset[str] = frozenset({
     MLP_METHOD,
@@ -91,6 +94,7 @@ RepMode = Literal[
     'R3_speck_gpd',
     'R3_skinny_gpd',
     'R3_skinny_gpd_flat128',
+    'R3_speck_gpd_flat128',
 ]
 
 MODES: tuple[RepMode, ...] = ('R0', 'R0+', 'R1', 'R2', 'R3')
@@ -103,6 +107,7 @@ PROSPECTIVE_DBITNET_SKINNY_MODES: tuple[RepMode, ...] = ('R0', 'R0+', 'R2_4x16',
 PROSPECTIVE_DBITNET_SPECK_MODES: tuple[RepMode, ...] = ('R0', 'R0+', 'R2', 'R3_speck_gpd')
 PROSPECTIVE_DBITNET_FULL40_SKINNY_MODES: tuple[RepMode, ...] = ('R0', 'R3_skinny_gpd_flat128')
 PROSPECTIVE_DBITNET_FULL40_SPECK_MODES: tuple[RepMode, ...] = ('R0',)
+PROSPECTIVE_DBITNET_FULL40_SPECK_BCE_MODES: tuple[RepMode, ...] = ('R0', 'R3_speck_gpd_flat128')
 _MODE_TOKENS: dict[RepMode, str] = {
     'R0': 'R0',
     'R0+': 'R0plus',
@@ -117,6 +122,7 @@ _MODE_TOKENS: dict[RepMode, str] = {
     'R3_speck_gpd': 'R3_speck_gpd',
     'R3_skinny_gpd': 'R3_skinny_gpd',
     'R3_skinny_gpd_flat128': 'R3_skinny_gpd_flat128',
+    'R3_speck_gpd_flat128': 'R3_speck_gpd_flat128',
 }
 
 
@@ -155,6 +161,8 @@ def expected_modes_for_method(method: str) -> tuple[RepMode, ...]:
         return PROSPECTIVE_DBITNET_FULL40_SKINNY_MODES
     if method == PROSPECTIVE_DBITNET_FULL40_SPECK_METHOD:
         return PROSPECTIVE_DBITNET_FULL40_SPECK_MODES
+    if method == PROSPECTIVE_DBITNET_FULL40_SPECK_BCE_METHOD:
+        return PROSPECTIVE_DBITNET_FULL40_SPECK_BCE_MODES
     return MODES
 
 
@@ -436,6 +444,8 @@ def parse(raw: object, *, allow_custom_budget: bool = False) -> Config:
         elif method == PROSPECTIVE_DBITNET_FULL40_SKINNY_METHOD:
             stage_registry = _OFFICIAL_DBITNET_FULL40_SKINNY_STAGE_TASKS
         elif method == PROSPECTIVE_DBITNET_FULL40_SPECK_METHOD:
+            stage_registry = _OFFICIAL_DBITNET_FULL40_SPECK_STAGE_TASKS
+        elif method == PROSPECTIVE_DBITNET_FULL40_SPECK_BCE_METHOD:
             stage_registry = _OFFICIAL_DBITNET_FULL40_SPECK_STAGE_TASKS
         elif method == MLP_METHOD:
             stage_registry = _OFFICIAL_MLP_STAGE_TASKS

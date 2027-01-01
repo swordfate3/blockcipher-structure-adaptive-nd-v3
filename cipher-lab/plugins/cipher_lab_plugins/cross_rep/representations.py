@@ -31,6 +31,7 @@ RepresentationKind = Literal[
     'R3_speck_gpd',
     'R3_skinny_gpd',
     'R3_skinny_gpd_flat128',
+    'R3_speck_gpd_flat128',
 ]
 REPRESENTATION_KINDS: tuple[RepresentationKind, ...] = ('R0', 'R0+', 'R1', 'R2', 'R3')
 ALL_REPRESENTATION_KINDS: tuple[RepresentationKind, ...] = (
@@ -47,6 +48,7 @@ ALL_REPRESENTATION_KINDS: tuple[RepresentationKind, ...] = (
     'R3_speck_gpd',
     'R3_skinny_gpd',
     'R3_skinny_gpd_flat128',
+    'R3_speck_gpd_flat128',
 )
 _BLOCK_128_KINDS: frozenset[RepresentationKind] = frozenset({
     'R0+_128', 'R2_4x32', 'R2_rot4x32',
@@ -72,6 +74,7 @@ REPRESENTATION_SHAPES: dict[RepresentationKind, tuple[int, int]] = {
     'R3_speck_gpd': (6, 32),
     'R3_skinny_gpd': (12, 16),
     'R3_skinny_gpd_flat128': (2, 64),
+    'R3_speck_gpd_flat128': (2, 64),
 }
 
 
@@ -129,6 +132,7 @@ def encode_representation(
         'R2_4x32',
         'R2_rot4x32',
         'R3_speck_gpd',
+        'R3_speck_gpd_flat128',
     ):
         if permutation is not None or rotations is not None or backstep_rounds is not None:
             raise ValueError('UNEXPECTED_REPRESENTATION_PARAMETERS')
@@ -167,6 +171,13 @@ def encode_representation(
         other_y_prev = torch.roll(other_left ^ other_right, shifts=SPECK_INVERSE_Y_SHIFT, dims=-1)
         dl, dy_prev = left ^ other_left, y_prev ^ other_y_prev
         return torch.stack((left, y_prev, other_left, other_y_prev, dl, dy_prev), dim=1).float()
+    if kind == 'R3_speck_gpd_flat128':
+        left, right, other_left, other_right = bits.bool().reshape(-1, 4, 32).unbind(1)
+        y_prev = torch.roll(left ^ right, shifts=SPECK_INVERSE_Y_SHIFT, dims=-1)
+        other_y_prev = torch.roll(other_left ^ other_right, shifts=SPECK_INVERSE_Y_SHIFT, dims=-1)
+        c0 = torch.cat((left, y_prev), dim=-1)
+        c1 = torch.cat((other_left, other_y_prev), dim=-1)
+        return torch.stack((c0, c1), dim=1).float()
     if kind == 'R2_4x16':
         c_words = bits[:, 0, 0].bool().reshape(-1, 4, 16)
         cp_words = bits[:, 0, 1].bool().reshape(-1, 4, 16)
@@ -254,7 +265,7 @@ def representation_identity(
     record: dict[str, Any] = {
         'kind': kind,
         'shape': [channels_in, length],
-        'explicit_xor': kind not in ('R0', 'R3_skinny_gpd_flat128'),
+        'explicit_xor': kind not in ('R0', 'R3_skinny_gpd_flat128', 'R3_speck_gpd_flat128'),
     }
     if kind == 'R1':
         if permutation is None or rotations is not None or backstep_rounds is not None:
@@ -289,6 +300,9 @@ def representation_identity(
             record['word_rotations'] = list(CHAM_INVERSE_WORD_SHIFTS)
         elif kind == 'R3_speck_gpd':
             record['gpd'] = 'speck-keyless-y-prev-ror3'
+            record['y_inverse_shift'] = SPECK_INVERSE_Y_SHIFT
+        elif kind == 'R3_speck_gpd_flat128':
+            record['gpd'] = 'speck-keyless-y-prev-ror3-flat128'
             record['y_inverse_shift'] = SPECK_INVERSE_Y_SHIFT
     body = dumps(record, sort_keys=True, separators=(',', ':')).encode('ascii')
     return dict(record, sha256=sha256(body).hexdigest())

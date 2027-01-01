@@ -2001,4 +2001,46 @@ def test_prospective_dbitnet_full40_end_to_end_and_report(
             assert summary['models'][slot]['dilation_rates'] == [63, 31, 15, 7, 3]
             assert summary['models'][slot]['parameter_count'] == 387_777
 
+    # Also verify R3_speck_gpd_flat128 and 40-epoch BCE SPECK config E2E.
+    flat_speck = representations.encode_representation(raw_bits, 'R3_speck_gpd_flat128')
+    fold_speck = representations.encode_representation(raw_bits, 'R3_speck_gpd')
+    assert tuple(flat_speck.shape) == (4, 2, 64)
+    np.testing.assert_array_equal(
+        flat_speck.reshape(4, 128).numpy(), fold_speck[:, :4, :].reshape(4, 128).numpy()
+    )
+    raw_bce = json.loads(
+        (PROSPECTIVE_DBITNET_CONFIG_DIR / 'speck-r7-full40-bce.json').read_text(encoding='utf-8')
+    )
+    parsed_bce = config.parse(raw_bce)
+    assert parsed_bce.epochs == 40
+    assert parsed_bce.lr == 0.001
+    assert parsed_bce.modes == ('R0', 'R3_speck_gpd_flat128')
+    cfg_bce = replace(
+        parsed_bce,
+        device='cuda:0',
+        train=4,
+        dev=4,
+        test=4,
+        batch=2,
+        eval_batch=2,
+        epochs=3,
+    )
+    monkeypatch.setattr(application, 'load_config', lambda _p, _cfg=cfg_bce: _cfg)
+    rc_bce = application.main([
+        'run',
+        '--config',
+        str(PROSPECTIVE_DBITNET_CONFIG_DIR / 'speck-r7-full40-bce.json'),
+        '--root',
+        str(tmp_path),
+        '--id',
+        'dbitnet-full40-speck-bce-e2e',
+    ])
+    assert rc_bce == 0
+    assert 'CROSS_REP_FINAL_BUDGET_OK' in capsys.readouterr().out
+    saved_bce = read_saved(tmp_path, 'dbitnet-full40-speck-bce-e2e')
+    assert saved_bce['status'] == 'SUCCEEDED'
+    report.verify_saved(saved_bce, cfg_bce)
+    assert saved_bce['summary']['matched_policy']['optimizer'] == 'AdamW'
+    assert saved_bce['summary']['matched_policy']['schedule'] == 'update cosine'
+
 
